@@ -160,7 +160,15 @@ export function useRole(): RoleHelpers {
 
   // Team mode: use actual stored role + permissions
   const role = (user?.role ?? 'operator') as string;
-  const permissions = ((user?.permissions ?? []) as PagePermission[]);
+  const storedPermissions = ((user?.permissions ?? []) as PagePermission[]);
+  // Fall back to role defaults when stored array is empty or only has ['dashboard']
+  // while the role should have more — catches legacy/broken DB documents
+  const roleDefaults = (ROLE_DEFAULT_PERMISSIONS[role] ?? []) as PagePermission[];
+  const permissions: PagePermission[] =
+    storedPermissions.length === 0 ||
+    (storedPermissions.length === 1 && storedPermissions[0] === 'dashboard' && roleDefaults.length > 1)
+      ? roleDefaults
+      : storedPermissions;
   const isSuperAdmin = role === 'super_admin';
   const isAdminRole = role === 'admin' || role === 'super_admin';
   const hasAdminBypass = isAdminRole && adminAccessMode === 'super';

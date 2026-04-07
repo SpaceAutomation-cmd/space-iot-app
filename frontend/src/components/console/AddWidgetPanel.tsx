@@ -1,6 +1,6 @@
 'use client';
 
-import { X, Gauge, Hash, LineChart, Zap, ToggleLeft, SlidersHorizontal, Circle, Terminal } from 'lucide-react';
+import { X, Gauge, Hash, LineChart, Zap, ToggleLeft, SlidersHorizontal, Circle, Terminal, BarChart2, TrendingUp, Percent, MapPin } from 'lucide-react';
 import { useDispatch } from 'react-redux';
 import { AppDispatch } from '@/store/store';
 import { addWidget } from '@/store/slices/consoleSlice';
@@ -19,7 +19,11 @@ const WIDGET_TYPES: { type: WidgetType; icon: React.ElementType; label: string; 
   { type: 'switch',   icon: ToggleLeft,        label: 'Switch',   desc: 'Toggle ON/OFF, bidirectional',          defaultW: 3, defaultH: 2 },
   { type: 'slider',   icon: SlidersHorizontal, label: 'Slider',   desc: 'Range value, sends on release',         defaultW: 4, defaultH: 2 },
   { type: 'led',      icon: Circle,            label: 'LED',      desc: 'Color indicator, shows online state',   defaultW: 2, defaultH: 2 },
-  { type: 'terminal', icon: Terminal,          label: 'Terminal', desc: 'Scrolling log of received events',      defaultW: 6, defaultH: 4 },
+  { type: 'terminal',  icon: Terminal,   label: 'Terminal',   desc: 'Scrolling log of received events',       defaultW: 6, defaultH: 4 },
+  { type: 'stat',      icon: TrendingUp, label: 'Stat',       desc: 'KPI number with sparkline trend',        defaultW: 3, defaultH: 3 },
+  { type: 'bar-chart', icon: BarChart2,  label: 'Bar Chart',  desc: 'Vertical bars, last N readings',         defaultW: 6, defaultH: 4 },
+  { type: 'progress',  icon: Percent,    label: 'Progress',   desc: 'Animated fill bar, tank/battery level',  defaultW: 3, defaultH: 3 },
+  { type: 'map',       icon: MapPin,     label: 'Map',        desc: 'Leaflet marker at lat/lng position',     defaultW: 6, defaultH: 5 },
 ];
 
 export function AddWidgetPanel({ dashboardId, onClose }: Props) {

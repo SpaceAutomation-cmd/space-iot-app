@@ -15,7 +15,7 @@ const WIDGET_UPDATABLE_FIELDS = [
   'label', 'color', 'backgroundColor', 'unit', 'min', 'max',
   'warningThreshold', 'criticalThreshold', 'trueColor', 'falseColor',
   'onValue', 'onPress', 'dataSource', 'chartMaxPoints',
-  'sliderMin', 'sliderMax', 'sliderStep', 'layout',
+  'sliderMin', 'sliderMax', 'sliderStep', 'notes', 'layout',
 ] as const;
 
 // ─── Static Templates ────────────────────────────────────────────────────────
@@ -142,6 +142,53 @@ const CONSOLE_TEMPLATES = [
       { type: 'chart', label: 'Data History', color: '#00e5ff', chartMaxPoints: 50,
         dataSource: { path: 'value' },
         layout: { i: '__REPLACE__', x: 0, y: 6, w: 12, h: 4, minW: 6, minH: 3 } },
+    ],
+  },
+  {
+    slug: 'kpi-overview',
+    name: 'KPI Overview',
+    description: 'Stat tiles with sparklines, progress bars, and a bar chart for KPI monitoring',
+    deviceType: 'mqtt',
+    widgets: [
+      { type: 'stat', label: 'Temperature', color: '#00e5ff', unit: '°C', min: 0, max: 100,
+        dataSource: { path: 'temperature', unit: '°C' },
+        layout: { i: '__REPLACE__', x: 0, y: 0, w: 3, h: 3, minW: 2, minH: 3 } },
+      { type: 'stat', label: 'Humidity', color: '#7c3aed', unit: '%', min: 0, max: 100,
+        dataSource: { path: 'humidity', unit: '%' },
+        layout: { i: '__REPLACE__', x: 3, y: 0, w: 3, h: 3, minW: 2, minH: 3 } },
+      { type: 'stat', label: 'Sensor Value', color: '#f59e0b', unit: '', min: 0, max: 1000,
+        dataSource: { path: 'value' },
+        layout: { i: '__REPLACE__', x: 6, y: 0, w: 3, h: 3, minW: 2, minH: 3 } },
+      { type: 'progress', label: 'Battery', color: '#22c55e', min: 0, max: 100, unit: '%',
+        dataSource: { path: 'battery', unit: '%' },
+        layout: { i: '__REPLACE__', x: 9, y: 0, w: 3, h: 3, minW: 2, minH: 2 } },
+      { type: 'bar-chart', label: 'Sensor History', color: '#00e5ff', chartMaxPoints: 20,
+        dataSource: { path: 'value' },
+        layout: { i: '__REPLACE__', x: 0, y: 3, w: 7, h: 4, minW: 4, minH: 3 } },
+      { type: 'progress', label: 'Signal Strength', color: '#3b82f6', min: -100, max: 0, unit: 'dBm',
+        dataSource: { path: 'rssi', unit: 'dBm' },
+        layout: { i: '__REPLACE__', x: 7, y: 3, w: 5, h: 4, minW: 3, minH: 2 } },
+    ],
+  },
+  {
+    slug: 'env-kpi',
+    name: 'Environmental KPI',
+    description: 'Stats and progress bars for environmental monitoring stations',
+    deviceType: 'ttn',
+    widgets: [
+      { type: 'stat', label: 'Temperature', color: '#00e5ff', unit: '°C', min: -10, max: 60,
+        warningThreshold: 40, criticalThreshold: 50,
+        dataSource: { path: 'decodedPayload.temperature', unit: '°C' },
+        layout: { i: '__REPLACE__', x: 0, y: 0, w: 4, h: 3, minW: 3, minH: 3 } },
+      { type: 'stat', label: 'Humidity', color: '#7c3aed', unit: '%', min: 0, max: 100,
+        dataSource: { path: 'decodedPayload.humidity', unit: '%' },
+        layout: { i: '__REPLACE__', x: 4, y: 0, w: 4, h: 3, minW: 3, minH: 3 } },
+      { type: 'progress', label: 'Battery', color: '#22c55e', min: 0, max: 100, unit: '%',
+        dataSource: { path: 'decodedPayload.battery', unit: '%' },
+        layout: { i: '__REPLACE__', x: 8, y: 0, w: 4, h: 3, minW: 3, minH: 2 } },
+      { type: 'bar-chart', label: 'Temperature Bars', color: '#00e5ff', chartMaxPoints: 15,
+        dataSource: { path: 'decodedPayload.temperature' },
+        layout: { i: '__REPLACE__', x: 0, y: 3, w: 12, h: 4, minW: 6, minH: 3 } },
     ],
   },
 ];
@@ -303,6 +350,35 @@ export const deleteDashboard = async (req: Request, res: Response) => {
     const dashboard = await ConsoleDashboard.findOneAndDelete({ _id: req.params.id, owner: (req as any).user._id });
     if (!dashboard) return res.status(404).json({ error: 'Dashboard not found' });
     res.json({ message: 'Dashboard deleted' });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+};
+
+export const duplicateDashboard = async (req: Request, res: Response) => {
+  try {
+    const original = await ConsoleDashboard.findOne({
+      _id: req.params.id,
+      owner: (req as any).user._id,
+    }).lean();
+    if (!original) return res.status(404).json({ error: 'Dashboard not found' });
+
+    const newWidgets = (original.widgets as any[]).map((w: any) => {
+      const newId = randomUUID();
+      return { ...w, widgetId: newId, layout: { ...w.layout, i: newId } };
+    });
+
+    const copy = await ConsoleDashboard.create({
+      owner: original.owner,
+      name: `Copy of ${original.name}`,
+      description: original.description,
+      icon: original.icon,
+      color: original.color,
+      deviceRef: original.deviceRef,
+      widgets: newWidgets,
+      isPublic: false,
+    });
+    res.status(201).json({ dashboard: copy });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }

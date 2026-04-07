@@ -23,7 +23,7 @@ const dataSourceSchema = new mongoose.Schema({
 
 const widgetSchema = new mongoose.Schema({
   widgetId:         { type: String, required: true },
-  type:             { type: String, required: true, enum: ['gauge','value','chart','button','switch','slider','led','terminal'] },
+  type:             { type: String, required: true, enum: ['gauge','value','chart','button','switch','slider','led','terminal','bar-chart','stat','progress','map'] },
   label:            { type: String, default: '' },
   color:            { type: String, default: '#00e5ff' },
   backgroundColor:  { type: String },
@@ -51,6 +51,7 @@ const widgetSchema = new mongoose.Schema({
   sliderMin:  { type: Number, default: 0 },
   sliderMax:  { type: Number, default: 100 },
   sliderStep: { type: Number, default: 1 },
+  notes:      { type: String, maxlength: 500 },
   layout:     { type: gridLayoutSchema, required: true },
 }, { _id: false });
 

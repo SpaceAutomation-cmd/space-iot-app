@@ -7,8 +7,7 @@ import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useDispatch, useSelector } from 'react-redux';
 import { AnimatePresence, motion } from 'framer-motion';
-import { GridLayout } from 'react-grid-layout';
-import type { LayoutItem } from 'react-grid-layout';
+import ReactGridLayout, { type Layout, type LayoutItem } from 'react-grid-layout';
 import {
   ArrowLeft, Edit2, Check, Plus, Settings2, Wifi, Radio,
   Activity, Cpu, Loader2, Trash2, LayoutGrid,
@@ -20,11 +19,13 @@ import { RootState, AppDispatch } from '@/store/store';
 import {
   fetchDashboard, saveDashboardLayout, deleteDashboard,
   setEditMode, clearWidgetValues, updateWidgetLayout, clearActiveDashboard,
+  updateDashboardMeta,
 } from '@/store/slices/consoleSlice';
 import type { ConsoleWidget } from '@/store/slices/consoleSlice';
 import { WidgetRenderer } from '@/components/console/WidgetRenderer';
 import { WidgetConfigPanel } from '@/components/console/WidgetConfigPanel';
 import { AddWidgetPanel } from '@/components/console/AddWidgetPanel';
+import { ConsoleAlertToast } from '@/components/console/ConsoleAlertToast';
 import { useConsoleSocket } from '@/hooks/useConsoleSocket';
 
 const DEVICE_TYPE_ICONS: Record<string, React.ElementType> = {
@@ -58,9 +59,9 @@ function widgetsToLayout(widgets: ConsoleWidget[]): LayoutItem[] {
   }));
 }
 
-function applyLayoutToWidgets(widgets: ConsoleWidget[], layouts: readonly LayoutItem[]): ConsoleWidget[] {
+function applyLayoutToWidgets(widgets: ConsoleWidget[], layouts: Layout): ConsoleWidget[] {
   return widgets.map(w => {
-    const l = layouts.find(item => item.i === w.widgetId);
+    const l = layouts.find((item: LayoutItem) => item.i === w.widgetId);
     if (!l) return w;
     return { ...w, layout: { ...w.layout, x: l.x, y: l.y, w: l.w, h: l.h } };
   });
@@ -81,6 +82,8 @@ export default function ConsoleDashboardPage() {
 
   const [showAddWidget, setShowAddWidget] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [showMetaEdit, setShowMetaEdit] = useState(false);
+  const [metaForm, setMetaForm] = useState({ name: '', description: '', color: '#00e5ff' });
   const [containerWidth, setContainerWidth] = useState(1200);
   const [gridContainer, setGridContainer] = useState<HTMLDivElement | null>(null);
 
@@ -97,6 +100,17 @@ export default function ConsoleDashboardPage() {
     };
   }, [id, dispatch]);
 
+  // Sync meta form when dashboard loads
+  useEffect(() => {
+    if (dashboard) {
+      setMetaForm({
+        name: dashboard.name,
+        description: dashboard.description ?? '',
+        color: dashboard.color ?? '#00e5ff',
+      });
+    }
+  }, [dashboard?._id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Measure container width for grid
   useEffect(() => {
     if (!gridContainer) return;
@@ -110,7 +124,7 @@ export default function ConsoleDashboardPage() {
     return () => ro.disconnect();
   }, [gridContainer]);
 
-  const handleLayoutChange = (layout: readonly LayoutItem[]) => {
+  const handleLayoutChange = (layout: Layout) => {
     if (!dashboard || !isEditMode) return;
     const updated = applyLayoutToWidgets(dashboard.widgets, layout);
     dispatch(updateWidgetLayout(updated));
@@ -125,6 +139,18 @@ export default function ConsoleDashboardPage() {
   const handleDelete = async () => {
     await dispatch(deleteDashboard(id));
     router.push('/console');
+  };
+
+  const handleMetaSave = () => {
+    dispatch(updateDashboardMeta({
+      id,
+      fields: {
+        name: metaForm.name,
+        description: metaForm.description || undefined,
+        color: metaForm.color,
+      },
+    }));
+    setShowMetaEdit(false);
   };
 
   if (loading && !dashboard) {
@@ -236,6 +262,13 @@ export default function ConsoleDashboardPage() {
                     <Edit2 className="h-3.5 w-3.5" /> Edit
                   </Button>
                   <button
+                    onClick={() => setShowMetaEdit(true)}
+                    className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/50 transition-colors"
+                    title="Dashboard settings"
+                  >
+                    <Settings2 className="h-4 w-4" />
+                  </button>
+                  <button
                     onClick={() => setShowDeleteConfirm(true)}
                     className="p-1.5 rounded-lg text-muted-foreground hover:text-red-400 hover:bg-red-500/10 transition-colors"
                     title="Delete dashboard"
@@ -270,9 +303,9 @@ export default function ConsoleDashboardPage() {
                 )}
               </motion.div>
             ) : (
-              <GridLayout
-                layout={layout}
+              <ReactGridLayout
                 width={containerWidth}
+                layout={layout}
                 gridConfig={{ cols: COLS, rowHeight: ROW_HEIGHT, margin: MARGIN }}
                 dragConfig={{ enabled: isEditMode, handle: '.drag-handle' }}
                 resizeConfig={{ enabled: isEditMode, handles: ['se'] }}
@@ -288,7 +321,7 @@ export default function ConsoleDashboardPage() {
                     />
                   </div>
                 ))}
-              </GridLayout>
+              </ReactGridLayout>
             )}
           </div>
         </div>
@@ -301,6 +334,68 @@ export default function ConsoleDashboardPage() {
         {/* ── Add Widget Panel ── */}
         {showAddWidget && (
           <AddWidgetPanel dashboardId={id} onClose={() => setShowAddWidget(false)} />
+        )}
+
+        {/* ── Dashboard Meta Edit Modal ── */}
+        {showMetaEdit && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4" onClick={() => setShowMetaEdit(false)}>
+            <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" />
+            <div
+              className="relative bg-card border border-border/40 rounded-2xl shadow-2xl w-full max-w-sm p-6 z-10 space-y-4"
+              onClick={e => e.stopPropagation()}
+            >
+              <p className="font-semibold text-base">Dashboard Settings</p>
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <label className="text-[10px] uppercase tracking-wider text-muted-foreground/60">Name</label>
+                  <input
+                    value={metaForm.name}
+                    onChange={e => setMetaForm(f => ({ ...f, name: e.target.value }))}
+                    className="w-full h-8 rounded-lg border border-border/50 bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-brand-500/40"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] uppercase tracking-wider text-muted-foreground/60">Description</label>
+                  <input
+                    value={metaForm.description}
+                    onChange={e => setMetaForm(f => ({ ...f, description: e.target.value }))}
+                    placeholder="Optional description…"
+                    className="w-full h-8 rounded-lg border border-border/50 bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-brand-500/40"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] uppercase tracking-wider text-muted-foreground/60">Color</label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={metaForm.color}
+                      onChange={e => setMetaForm(f => ({ ...f, color: e.target.value }))}
+                      className="h-8 w-10 rounded border border-border/50 bg-background cursor-pointer p-0.5"
+                    />
+                    <input
+                      value={metaForm.color}
+                      onChange={e => setMetaForm(f => ({ ...f, color: e.target.value }))}
+                      className="flex-1 h-8 rounded-lg border border-border/50 bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-brand-500/40"
+                      placeholder="#hex"
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <Button variant="outline" size="sm" onClick={() => setShowMetaEdit(false)} className="flex-1">
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={handleMetaSave}
+                  disabled={!metaForm.name.trim()}
+                  className="flex-1 bg-brand-500 hover:bg-brand-600 text-white"
+                >
+                  Save
+                </Button>
+              </div>
+            </div>
+          </div>
         )}
 
         {/* ── Delete Confirm ── */}
@@ -326,6 +421,9 @@ export default function ConsoleDashboardPage() {
             </div>
           </div>
         )}
+
+        {/* ── Alert Toasts ── */}
+        <ConsoleAlertToast />
       </RoleGuard>
     </MainLayout>
   );

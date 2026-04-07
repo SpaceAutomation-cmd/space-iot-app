@@ -9,6 +9,7 @@ import {
   updateDashboard,
   saveDashboardLayout,
   deleteDashboard,
+  duplicateDashboard,
   addWidget,
   updateWidget,
   deleteWidget,
@@ -26,6 +27,7 @@ router.get('/:id',                             getDashboard);
 router.patch('/:id',                           updateDashboard);
 router.put('/:id/layout',                      saveDashboardLayout);
 router.delete('/:id',                          deleteDashboard);
+router.post('/:id/duplicate',                  duplicateDashboard);
 router.post('/:id/widgets',                    addWidget);
 router.patch('/:id/widgets/:widgetId',         updateWidget);
 router.delete('/:id/widgets/:widgetId',        deleteWidget);

@@ -5,7 +5,7 @@ import { API_ENDPOINTS } from '@/lib/config';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-export type WidgetType = 'gauge' | 'value' | 'chart' | 'button' | 'switch' | 'slider' | 'led' | 'terminal';
+export type WidgetType = 'gauge' | 'value' | 'chart' | 'button' | 'switch' | 'slider' | 'led' | 'terminal' | 'bar-chart' | 'stat' | 'progress' | 'map';
 export type DeviceType = 'ttn' | 'wifi' | 'manifold' | 'mqtt';
 export type ApiType = 'mqtt' | 'ttn-downlink' | 'valve' | 'none';
 
@@ -54,6 +54,7 @@ export interface ConsoleWidget {
   sliderMin?: number;
   sliderMax?: number;
   sliderStep?: number;
+  notes?: string;
   layout: WidgetLayout;
 }
 
@@ -80,6 +81,17 @@ export interface ConsoleDashboard {
   updatedAt: string;
 }
 
+export type AlertSeverity = 'warning' | 'critical';
+
+export interface ConsoleAlert {
+  id: string;
+  widgetId: string;
+  label: string;
+  value: number;
+  severity: AlertSeverity;
+  timestamp: number;
+}
+
 export interface ConsoleTemplate {
   slug: string;
   name: string;
@@ -99,6 +111,7 @@ interface ConsoleState {
   activeDashboard: ConsoleDashboard | null;
   templates: ConsoleTemplate[];
   widgetValues: Record<string, WidgetLiveValue>;
+  activeAlerts: ConsoleAlert[];
   isEditMode: boolean;
   editingWidgetId: string | null;
   loading: boolean;
@@ -222,6 +235,18 @@ export const deleteDashboard = createAsyncThunk(
   }
 );
 
+export const duplicateDashboard = createAsyncThunk(
+  'console/duplicateDashboard',
+  async (id: string, { rejectWithValue }) => {
+    const res = await fetch(API_ENDPOINTS.CONSOLE_DASHBOARD_DUPLICATE(id), {
+      method: 'POST', headers: getAuthHeaders(),
+    });
+    const d = await res.json();
+    if (!res.ok) return rejectWithValue(d.error || 'Failed');
+    return d.dashboard as ConsoleDashboard;
+  }
+);
+
 // ─── Slice ────────────────────────────────────────────────────────────────────
 
 const initialState: ConsoleState = {
@@ -229,6 +254,7 @@ const initialState: ConsoleState = {
   activeDashboard: null,
   templates: [],
   widgetValues: {},
+  activeAlerts: [],
   isEditMode: false,
   editingWidgetId: null,
   loading: false,
@@ -266,7 +292,7 @@ const consoleSlice = createSlice({
 
       // Find widget to determine type and chartMaxPoints
       const widget = state.activeDashboard?.widgets.find(w => w.widgetId === widgetId);
-      const isChart = widget?.type === 'chart';
+      const isChart = widget?.type === 'chart' || widget?.type === 'bar-chart' || widget?.type === 'stat';
       const isTerminal = widget?.type === 'terminal';
       const maxPoints = widget?.chartMaxPoints ?? 50;
 
@@ -297,6 +323,12 @@ const consoleSlice = createSlice({
           history: [...existing.history.slice(-2), newHistoryEntry],
         };
       }
+    },
+    pushAlert(state, action: PayloadAction<ConsoleAlert>) {
+      state.activeAlerts = [action.payload, ...state.activeAlerts].slice(0, 10);
+    },
+    dismissAlert(state, action: PayloadAction<string>) {
+      state.activeAlerts = state.activeAlerts.filter(a => a.id !== action.payload);
     },
     clearActiveDashboard(state) {
       state.activeDashboard = null;
@@ -368,12 +400,18 @@ const consoleSlice = createSlice({
       s.dashboards = s.dashboards.filter(d => d._id !== a.payload);
       if (s.activeDashboard?._id === a.payload) s.activeDashboard = null;
     });
+
+    // duplicateDashboard
+    builder.addCase(duplicateDashboard.fulfilled, (s, a) => {
+      s.dashboards.unshift(a.payload);
+    });
   },
 });
 
 export const {
   setEditMode, setEditingWidget, clearWidgetValues,
   updateWidgetLayout, setWidgetValue, clearActiveDashboard,
+  pushAlert, dismissAlert,
 } = consoleSlice.actions;
 
 export default consoleSlice.reducer;

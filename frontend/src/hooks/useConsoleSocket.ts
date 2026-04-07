@@ -1,12 +1,12 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type MutableRefObject } from 'react';
 import { useDispatch } from 'react-redux';
 import type { Socket } from 'socket.io-client';
 import { AppDispatch } from '@/store/store';
 import { createAuthenticatedSocket } from '@/lib/socket';
-import { setWidgetValue } from '@/store/slices/consoleSlice';
-import type { ConsoleDashboard, ConsoleWidget } from '@/store/slices/consoleSlice';
+import { setWidgetValue, pushAlert } from '@/store/slices/consoleSlice';
+import type { ConsoleDashboard, ConsoleWidget, ConsoleAlert } from '@/store/slices/consoleSlice';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -17,6 +17,43 @@ function getNestedValue(obj: Record<string, unknown>, path: string): unknown {
     }
     return undefined;
   }, obj);
+}
+
+function checkThresholds(
+  widget: ConsoleWidget,
+  displayValue: string | number,
+  dispatch: AppDispatch,
+  alerted: MutableRefObject<Set<string>>
+): void {
+  const num = typeof displayValue === 'number' ? displayValue : parseFloat(String(displayValue));
+  if (isNaN(num)) return;
+
+  let severity: ConsoleAlert['severity'] | null = null;
+  if (widget.criticalThreshold !== undefined && num >= widget.criticalThreshold) {
+    severity = 'critical';
+  } else if (widget.warningThreshold !== undefined && num >= widget.warningThreshold) {
+    severity = 'warning';
+  }
+
+  if (!severity) {
+    alerted.current.delete(`${widget.widgetId}-warning`);
+    alerted.current.delete(`${widget.widgetId}-critical`);
+    return;
+  }
+
+  const alertKey = `${widget.widgetId}-${severity}`;
+  if (alerted.current.has(alertKey)) return;
+
+  alerted.current.add(alertKey);
+  const alert: ConsoleAlert = {
+    id: `${widget.widgetId}-${severity}-${Date.now()}`,
+    widgetId: widget.widgetId,
+    label: widget.label,
+    value: num,
+    severity,
+    timestamp: Date.now(),
+  };
+  dispatch(pushAlert(alert));
 }
 
 function applyTransform(raw: unknown, widget: ConsoleWidget): string | number {
@@ -42,6 +79,7 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
   const socketRef = useRef<Socket | null>(null);
   const prevRoomRef = useRef<{ type: string; id: string } | null>(null);
   const widgetsRef = useRef<ConsoleWidget[]>([]);
+  const alertedRef = useRef<Set<string>>(new Set());
 
   // Keep widgetsRef current so the socket handlers always see the latest widget list
   // without needing to re-subscribe the socket when widgets are added/edited.
@@ -51,6 +89,8 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
 
   useEffect(() => {
     if (!dashboard) return;
+
+    alertedRef.current.clear();
 
     if (!socketRef.current) {
       socketRef.current = createAuthenticatedSocket();
@@ -101,6 +141,7 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
         if (rawValue === undefined) continue;
         const displayValue = applyTransform(rawValue, widget);
         dispatch(setWidgetValue({ widgetId: widget.widgetId, rawValue, displayValue, timestamp: Date.now() }));
+        checkThresholds(widget, displayValue, dispatch, alertedRef);
       }
     };
 

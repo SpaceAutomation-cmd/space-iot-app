@@ -82,7 +82,7 @@ export function WidgetConfigPanel({ dashboardId }: Props) {
   };
 
   const apiType = form.onPress?.apiType ?? 'none';
-  const hasDataSource = !['button'].includes(form.type ?? widget.type);
+  const hasDataSource = !['button', 'map'].includes(form.type ?? widget.type);
   const hasControl = ['button','switch','slider'].includes(form.type ?? widget.type);
 
   return (
@@ -149,11 +149,74 @@ export function WidgetConfigPanel({ dashboardId }: Props) {
           <Field label="Unit"><Input value={form.unit ?? ''} onChange={v => update('unit', v)} placeholder="°C, %, bar…" /></Field>
         )}
 
+        {/* Stat-specific */}
+        {(form.type ?? widget.type) === 'stat' && (
+          <div className="space-y-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/50">Stat</p>
+            <Field label="Unit"><Input value={form.unit ?? ''} onChange={v => update('unit', v)} placeholder="°C, %, bar…" /></Field>
+            <div className="grid grid-cols-2 gap-2">
+              <Field label="Warning">
+                <Input type="number" value={form.warningThreshold ?? ''} onChange={v => update('warningThreshold', v ? Number(v) : undefined)} placeholder="optional" />
+              </Field>
+              <Field label="Critical">
+                <Input type="number" value={form.criticalThreshold ?? ''} onChange={v => update('criticalThreshold', v ? Number(v) : undefined)} placeholder="optional" />
+              </Field>
+            </div>
+          </div>
+        )}
+
+        {/* Progress-specific */}
+        {(form.type ?? widget.type) === 'progress' && (
+          <div className="space-y-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/50">Progress Bar</p>
+            <div className="grid grid-cols-2 gap-2">
+              <Field label="Min"><Input type="number" value={form.min ?? 0} onChange={v => update('min', Number(v))} /></Field>
+              <Field label="Max"><Input type="number" value={form.max ?? 100} onChange={v => update('max', Number(v))} /></Field>
+            </div>
+            <Field label="Unit"><Input value={form.unit ?? ''} onChange={v => update('unit', v)} placeholder="%, L, bar…" /></Field>
+            <div className="grid grid-cols-2 gap-2">
+              <Field label="Warning">
+                <Input type="number" value={form.warningThreshold ?? ''} onChange={v => update('warningThreshold', v ? Number(v) : undefined)} placeholder="optional" />
+              </Field>
+              <Field label="Critical">
+                <Input type="number" value={form.criticalThreshold ?? ''} onChange={v => update('criticalThreshold', v ? Number(v) : undefined)} placeholder="optional" />
+              </Field>
+            </div>
+          </div>
+        )}
+
         {/* Chart-specific */}
         {(form.type ?? widget.type) === 'chart' && (
           <Field label="Max data points">
             <Input type="number" value={form.chartMaxPoints ?? 50} onChange={v => update('chartMaxPoints', Number(v))} />
           </Field>
+        )}
+
+        {/* Bar-chart-specific */}
+        {(form.type ?? widget.type) === 'bar-chart' && (
+          <Field label="Max data points">
+            <Input type="number" value={form.chartMaxPoints ?? 20} onChange={v => update('chartMaxPoints', Number(v))} />
+          </Field>
+        )}
+
+        {/* Map-specific */}
+        {(form.type ?? widget.type) === 'map' && (
+          <div className="space-y-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/50">Map</p>
+            <p className="text-[10px] text-muted-foreground/50 leading-relaxed">
+              Set the field path to the parent object containing{' '}
+              <code className="text-brand-400">lat</code> and{' '}
+              <code className="text-brand-400">lng</code> keys (e.g.{' '}
+              <code className="text-brand-400">location</code>).
+            </p>
+            <Field label="Parent path">
+              <Input
+                value={form.dataSource?.path ?? ''}
+                onChange={v => updateDS('path', v)}
+                placeholder="e.g. location or gps"
+              />
+            </Field>
+          </div>
         )}
 
         {/* LED-specific */}
@@ -245,6 +308,19 @@ export function WidgetConfigPanel({ dashboardId }: Props) {
             )}
           </div>
         )}
+        {/* Notes */}
+        <div className="space-y-3">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/50">Notes</p>
+          <Field label="Notes / Description">
+            <textarea
+              value={form.notes ?? ''}
+              onChange={e => update('notes', e.target.value || undefined)}
+              placeholder="Optional notes about this widget…"
+              rows={3}
+              className="w-full rounded-lg border border-border/50 bg-background px-2.5 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-brand-500/40 resize-none"
+            />
+          </Field>
+        </div>
       </div>
 
       {/* Footer */}
