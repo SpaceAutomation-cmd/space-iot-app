@@ -8,15 +8,29 @@ export const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 
 // API Endpoints
 export const API_ENDPOINTS = {
-  // Auth
+  // Auth — core
   LOGIN: `${API_BASE_URL}/api/auth/login`,
   REGISTER: `${API_BASE_URL}/api/auth/register`,
   GOOGLE_AUTH: `${API_BASE_URL}/api/auth/google`,
   ME: `${API_BASE_URL}/api/auth/me`,
   LOGOUT: `${API_BASE_URL}/api/auth/logout`,
-  SETUP: `${API_BASE_URL}/api/auth/setup`,   // First-time individual mode setup
+  SETUP: `${API_BASE_URL}/api/auth/setup`,
   AUTH_PROFILE: `${API_BASE_URL}/api/auth/profile`,
   AUTH_PASSWORD: `${API_BASE_URL}/api/auth/password`,
+  AUTH_REFRESH: `${API_BASE_URL}/api/auth/refresh`,
+  // Auth — OTP
+  SEND_OTP: `${API_BASE_URL}/api/auth/send-otp`,
+  VERIFY_OTP: `${API_BASE_URL}/api/auth/verify-otp`,
+  SEND_PHONE_OTP: `${API_BASE_URL}/api/auth/send-phone-otp`,
+  VERIFY_PHONE_OTP: `${API_BASE_URL}/api/auth/verify-phone-otp`,
+  // Auth — Password reset
+  FORGOT_PASSWORD: `${API_BASE_URL}/api/auth/forgot-password`,
+  RESET_PASSWORD: `${API_BASE_URL}/api/auth/reset-password`,
+  // Auth — 2FA
+  SETUP_2FA: `${API_BASE_URL}/api/auth/setup-2fa`,
+  VERIFY_2FA: `${API_BASE_URL}/api/auth/verify-2fa`,
+  DISABLE_2FA: `${API_BASE_URL}/api/auth/disable-2fa`,
+  LOGIN_2FA: `${API_BASE_URL}/api/auth/login-2fa`,
 
   // Devices
   DEVICES: `${API_BASE_URL}/api/devices`,
@@ -129,6 +143,7 @@ export const API_ENDPOINTS = {
   CONSOLE_DASHBOARD_WIDGETS: (id: string) => `${API_BASE_URL}/api/console/dashboards/${id}/widgets`,
   CONSOLE_DASHBOARD_WIDGET: (id: string, wId: string) => `${API_BASE_URL}/api/console/dashboards/${id}/widgets/${wId}`,
   CONSOLE_TEMPLATES: `${API_BASE_URL}/api/console/dashboards/templates`,
+  CONSOLE_DASHBOARD_DUPLICATE: (id: string) => `${API_BASE_URL}/api/console/dashboards/${id}/duplicate`,
 };
 
 // Socket.io Configuration

@@ -18,6 +18,9 @@ interface User {
   purposeType?: string;
   purposeDescription?: string;
   subpagePermissions?: string[];
+  isEmailVerified?: boolean;
+  isPhoneVerified?: boolean;
+  twoFactorEnabled?: boolean;
   createdAt: string;
 }
 
@@ -44,16 +47,18 @@ const getStoredUser = (): User | null => {
   try { return JSON.parse(userStr); } catch { return null; }
 };
 
-const saveAuthData = (token: string, user: User) => {
+const saveAuthData = (token: string, user: User, refreshToken?: string) => {
   if (!isBrowser) return;
   localStorage.setItem('token', token);
   localStorage.setItem('user', JSON.stringify(user));
+  if (refreshToken) localStorage.setItem('refreshToken', refreshToken);
 };
 
 const clearAuthData = () => {
   if (!isBrowser) return;
   localStorage.removeItem('token');
   localStorage.removeItem('user');
+  localStorage.removeItem('refreshToken');
 };
 
 // Initialize with null to avoid hydration mismatches
@@ -87,9 +92,10 @@ export const login = createAsyncThunk(
         return rejectWithValue(data.message || 'Login failed');
       }
 
-      // Save to localStorage
-      saveAuthData(data.token, data.user);
+      // 2FA required — don't save auth yet
+      if (data.require2FA) return data;
 
+      saveAuthData(data.token, data.user, data.refreshToken);
       return data;
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Network error';
@@ -126,7 +132,7 @@ export const setupSystem = createAsyncThunk(
  */
 export const register = createAsyncThunk(
   'auth/register',
-  async (userData: { name: string; email: string; password: string; userType?: string; purposeType?: string; purposeDescription?: string }, { rejectWithValue }) => {
+  async (userData: { name: string; email: string; password: string; phone?: string; userType?: string; purposeType?: string; purposeDescription?: string }, { rejectWithValue }) => {
     try {
       const response = await fetch(API_ENDPOINTS.REGISTER, {
         method: 'POST',
@@ -142,9 +148,10 @@ export const register = createAsyncThunk(
         return rejectWithValue(data.message || 'Registration failed');
       }
 
-      // Save to localStorage
-      saveAuthData(data.token, data.user);
+      // Email verification required — don't log in yet
+      if (data.requireEmailVerification) return data;
 
+      saveAuthData(data.token, data.user, data.refreshToken);
       return data;
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Network error';
@@ -175,9 +182,7 @@ export const googleLogin = createAsyncThunk(
         return rejectWithValue(data.message || 'Google login failed');
       }
 
-      // Save to localStorage
-      saveAuthData(data.token, data.user);
-
+      saveAuthData(data.token, data.user, data.refreshToken);
       return data;
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Network error';
@@ -206,10 +211,30 @@ export const getCurrentUser = createAsyncThunk(
         },
       });
 
+      // Token expired — attempt a silent refresh before giving up
+      if (response.status === 401) {
+        const storedRefresh = isBrowser ? localStorage.getItem('refreshToken') : null;
+        if (storedRefresh) {
+          try {
+            const refreshRes = await fetch(API_ENDPOINTS.AUTH_REFRESH, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ refreshToken: storedRefresh }),
+            });
+            if (refreshRes.ok) {
+              const refreshData = await refreshRes.json();
+              saveAuthData(refreshData.token, refreshData.user, refreshData.refreshToken);
+              return refreshData;
+            }
+          } catch { /* refresh attempt failed, fall through to clear */ }
+        }
+        clearAuthData();
+        return rejectWithValue('SESSION_EXPIRED');
+      }
+
       const data = await response.json();
 
       if (!response.ok) {
-        // Token is invalid (401/403) — clear storage and force re-login
         clearAuthData();
         return rejectWithValue('SESSION_EXPIRED');
       }
@@ -261,6 +286,188 @@ export const updateProfile = createAsyncThunk(
 );
 
 /**
+ * Send OTP (email verification or resend)
+ */
+export const sendOTP = createAsyncThunk(
+  'auth/sendOTP',
+  async (payload: { email?: string; phone?: string; type: string }, { rejectWithValue }) => {
+    try {
+      const response = await fetch(API_ENDPOINTS.SEND_OTP, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json();
+      if (!response.ok) return rejectWithValue(data.message || 'Failed to send OTP');
+      return data;
+    } catch (error) {
+      return rejectWithValue(error instanceof Error ? error.message : 'Network error');
+    }
+  }
+);
+
+/**
+ * Verify OTP — email verification returns JWT + user
+ */
+export const verifyOTP = createAsyncThunk(
+  'auth/verifyOTP',
+  async (payload: { identifier: string; otp: string; type: string }, { rejectWithValue }) => {
+    try {
+      const response = await fetch(API_ENDPOINTS.VERIFY_OTP, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json();
+      if (!response.ok) return rejectWithValue(data.message || 'Verification failed');
+      if (data.token && data.user) {
+        saveAuthData(data.token, data.user, data.refreshToken);
+      }
+      return data;
+    } catch (error) {
+      return rejectWithValue(error instanceof Error ? error.message : 'Network error');
+    }
+  }
+);
+
+/**
+ * Forgot password — sends reset email
+ */
+export const forgotPassword = createAsyncThunk(
+  'auth/forgotPassword',
+  async (payload: { email: string }, { rejectWithValue }) => {
+    try {
+      const response = await fetch(API_ENDPOINTS.FORGOT_PASSWORD, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json();
+      if (!response.ok) return rejectWithValue(data.message || 'Failed');
+      return data;
+    } catch (error) {
+      return rejectWithValue(error instanceof Error ? error.message : 'Network error');
+    }
+  }
+);
+
+/**
+ * Reset password with token
+ */
+export const resetPassword = createAsyncThunk(
+  'auth/resetPassword',
+  async (payload: { token: string; newPassword: string }, { rejectWithValue }) => {
+    try {
+      const response = await fetch(API_ENDPOINTS.RESET_PASSWORD, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json();
+      if (!response.ok) return rejectWithValue(data.message || 'Reset failed');
+      return data;
+    } catch (error) {
+      return rejectWithValue(error instanceof Error ? error.message : 'Network error');
+    }
+  }
+);
+
+/**
+ * Login 2FA — verify TOTP code with tempToken
+ */
+export const login2FA = createAsyncThunk(
+  'auth/login2FA',
+  async (payload: { tempToken: string; code: string }, { rejectWithValue }) => {
+    try {
+      const response = await fetch(API_ENDPOINTS.LOGIN_2FA, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json();
+      if (!response.ok) return rejectWithValue(data.message || '2FA verification failed');
+      saveAuthData(data.token, data.user, data.refreshToken);
+      return data;
+    } catch (error) {
+      return rejectWithValue(error instanceof Error ? error.message : 'Network error');
+    }
+  }
+);
+
+/**
+ * Setup 2FA — get secret + QR code
+ */
+export const setup2FA = createAsyncThunk(
+  'auth/setup2FA',
+  async (_, { getState, rejectWithValue }) => {
+    try {
+      const state = getState() as { auth: AuthState };
+      const token = state.auth.token;
+      if (!token) return rejectWithValue('Not authenticated');
+      const response = await fetch(API_ENDPOINTS.SETUP_2FA, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${token}` },
+      });
+      const data = await response.json();
+      if (!response.ok) return rejectWithValue(data.message || 'Setup failed');
+      return data;
+    } catch (error) {
+      return rejectWithValue(error instanceof Error ? error.message : 'Network error');
+    }
+  }
+);
+
+/**
+ * Verify 2FA setup — confirm TOTP code to enable 2FA
+ */
+export const verify2FA = createAsyncThunk(
+  'auth/verify2FA',
+  async (payload: { code: string; backupCodes?: string[] }, { getState, rejectWithValue }) => {
+    try {
+      const state = getState() as { auth: AuthState };
+      const token = state.auth.token;
+      if (!token) return rejectWithValue('Not authenticated');
+      const response = await fetch(API_ENDPOINTS.VERIFY_2FA, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json();
+      if (!response.ok) return rejectWithValue(data.message || 'Verification failed');
+      if (data.user && isBrowser) localStorage.setItem('user', JSON.stringify(data.user));
+      return data;
+    } catch (error) {
+      return rejectWithValue(error instanceof Error ? error.message : 'Network error');
+    }
+  }
+);
+
+/**
+ * Disable 2FA
+ */
+export const disable2FA = createAsyncThunk(
+  'auth/disable2FA',
+  async (payload: { password: string; code?: string }, { getState, rejectWithValue }) => {
+    try {
+      const state = getState() as { auth: AuthState };
+      const token = state.auth.token;
+      if (!token) return rejectWithValue('Not authenticated');
+      const response = await fetch(API_ENDPOINTS.DISABLE_2FA, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json();
+      if (!response.ok) return rejectWithValue(data.message || 'Failed to disable 2FA');
+      if (data.user && isBrowser) localStorage.setItem('user', JSON.stringify(data.user));
+      return data;
+    } catch (error) {
+      return rejectWithValue(error instanceof Error ? error.message : 'Network error');
+    }
+  }
+);
+
+/**
  * Change current user's password
  */
 export const updatePassword = createAsyncThunk(
@@ -286,6 +493,31 @@ export const updatePassword = createAsyncThunk(
     } catch (error) {
       return rejectWithValue(error instanceof Error ? error.message : 'Network error');
     }
+  }
+);
+
+/**
+ * Logout — revokes refresh token server-side then clears local state
+ */
+export const logoutUser = createAsyncThunk(
+  'auth/logoutUser',
+  async (_, { getState, dispatch }) => {
+    const state = getState() as { auth: AuthState };
+    const token = state.auth.token;
+    if (token) {
+      try {
+        const storedRefresh = isBrowser ? localStorage.getItem('refreshToken') : null;
+        await fetch(API_ENDPOINTS.LOGOUT, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`,
+          },
+          body: JSON.stringify({ refreshToken: storedRefresh }),
+        });
+      } catch { /* ignore network errors — always clear local state */ }
+    }
+    dispatch(logout());
   }
 );
 
@@ -323,10 +555,12 @@ const authSlice = createSlice({
       })
       .addCase(login.fulfilled, (state, action) => {
         state.loading = false;
+        state.error = null;
+        // 2FA required — don't set auth yet, caller handles navigation
+        if (action.payload.require2FA) return;
         state.user = action.payload.user;
         state.token = action.payload.token;
         state.isAuthenticated = true;
-        state.error = null;
       })
       .addCase(login.rejected, (state, action) => {
         state.loading = false;
@@ -357,10 +591,12 @@ const authSlice = createSlice({
       })
       .addCase(register.fulfilled, (state, action) => {
         state.loading = false;
+        state.error = null;
+        // Email verification required — caller redirects to /verify-otp
+        if (action.payload.requireEmailVerification) return;
         state.user = action.payload.user;
         state.token = action.payload.token;
         state.isAuthenticated = true;
-        state.error = null;
       })
       .addCase(register.rejected, (state, action) => {
         state.loading = false;
@@ -430,6 +666,86 @@ const authSlice = createSlice({
       .addCase(updatePassword.rejected, (state, action) => {
         state.loading = false;
         state.error = action.payload as string || 'Password update failed';
+      })
+      // Verify OTP — on email verification, issues JWT
+      .addCase(verifyOTP.pending, (state) => { state.loading = true; state.error = null; })
+      .addCase(verifyOTP.fulfilled, (state, action) => {
+        state.loading = false;
+        state.error = null;
+        if (action.payload.token && action.payload.user) {
+          state.user = action.payload.user;
+          state.token = action.payload.token;
+          state.isAuthenticated = true;
+        }
+      })
+      .addCase(verifyOTP.rejected, (state, action) => {
+        state.loading = false;
+        state.error = action.payload as string || 'Verification failed';
+      })
+      // Login 2FA
+      .addCase(login2FA.pending, (state) => { state.loading = true; state.error = null; })
+      .addCase(login2FA.fulfilled, (state, action) => {
+        state.loading = false;
+        state.user = action.payload.user;
+        state.token = action.payload.token;
+        state.isAuthenticated = true;
+        state.error = null;
+      })
+      .addCase(login2FA.rejected, (state, action) => {
+        state.loading = false;
+        state.error = action.payload as string || '2FA verification failed';
+      })
+      // Verify 2FA setup (enable)
+      .addCase(verify2FA.pending, (state) => { state.loading = true; state.error = null; })
+      .addCase(verify2FA.fulfilled, (state, action) => {
+        state.loading = false;
+        state.error = null;
+        if (action.payload.user && state.user) {
+          state.user = { ...state.user, twoFactorEnabled: true };
+        }
+      })
+      .addCase(verify2FA.rejected, (state, action) => {
+        state.loading = false;
+        state.error = action.payload as string || '2FA setup failed';
+      })
+      // Disable 2FA
+      .addCase(disable2FA.pending, (state) => { state.loading = true; state.error = null; })
+      .addCase(disable2FA.fulfilled, (state) => {
+        state.loading = false;
+        state.error = null;
+        if (state.user) state.user = { ...state.user, twoFactorEnabled: false };
+      })
+      .addCase(disable2FA.rejected, (state, action) => {
+        state.loading = false;
+        state.error = action.payload as string || 'Failed to disable 2FA';
+      })
+      // Send OTP
+      .addCase(sendOTP.pending, (state) => { state.loading = true; state.error = null; })
+      .addCase(sendOTP.fulfilled, (state) => { state.loading = false; state.error = null; })
+      .addCase(sendOTP.rejected, (state, action) => {
+        state.loading = false;
+        state.error = action.payload as string || 'Failed to send OTP';
+      })
+      // Forgot Password
+      .addCase(forgotPassword.pending, (state) => { state.loading = true; state.error = null; })
+      .addCase(forgotPassword.fulfilled, (state) => { state.loading = false; state.error = null; })
+      .addCase(forgotPassword.rejected, (state, action) => {
+        state.loading = false;
+        state.error = action.payload as string || 'Failed to send reset email';
+      })
+      // Reset Password
+      .addCase(resetPassword.pending, (state) => { state.loading = true; state.error = null; })
+      .addCase(resetPassword.fulfilled, (state) => { state.loading = false; state.error = null; })
+      .addCase(resetPassword.rejected, (state, action) => {
+        state.loading = false;
+        state.error = action.payload as string || 'Password reset failed';
+      })
+      // Setup 2FA
+      .addCase(setup2FA.pending, (state) => { state.loading = true; state.error = null; })
+      .addCase(setup2FA.fulfilled, (state) => { state.loading = false; state.error = null; })
+      .addCase(setup2FA.rejected, (state, action) => {
+        state.loading = false;
+        state.error = action.payload as string || '2FA setup failed';
       });
   },
 });

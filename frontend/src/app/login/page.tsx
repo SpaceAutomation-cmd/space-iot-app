@@ -5,12 +5,13 @@ import { useDispatch, useSelector } from 'react-redux';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
-import { login, clearError } from '@/store/slices/authSlice';
+import { login, login2FA, clearError } from '@/store/slices/authSlice';
+import { OtpInput } from '@/components/OtpInput';
 import { GoogleAuthButton } from '@/components/GoogleAuthButton';
 import { RootState, AppDispatch } from '@/store/store';
 import {
   ArrowRight, Lock, Mail, AlertCircle, Eye, EyeOff,
-  Shield, Users, Activity, Radio, BarChart3, Ticket,
+  Shield, Users, Activity, Radio, BarChart3, Ticket, Smartphone,
 } from 'lucide-react';
 
 // ─── Brand panel features ─────────────────────────────────────────────────────
@@ -86,6 +87,11 @@ function LoginForm() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [focused, setFocused] = useState<string | null>(null);
+  // 2FA state
+  const [twoFARequired, setTwoFARequired] = useState(false);
+  const [tempToken, setTempToken] = useState('');
+  const [twoFACode, setTwoFACode] = useState('');
+  const [twoFALoading, setTwoFALoading] = useState(false);
   const [loginMode, setLoginMode] = useState<'individual' | 'team'>(() => {
     if (isBrowser) {
       const stored = localStorage.getItem('preferred_login_mode');
@@ -121,10 +127,35 @@ function LoginForm() {
     e.preventDefault();
     dispatch(clearError());
     try {
-      await dispatch(login({ email, password })).unwrap();
-      router.push(redirectTo);
+      const result = await dispatch(login({ email, password })).unwrap();
+      if (result.require2FA) {
+        setTempToken(result.tempToken);
+        setTwoFARequired(true);
+      } else {
+        router.push(redirectTo);
+      }
     } catch { /* error shown via state */ }
   };
+
+  const handle2FASubmit = async () => {
+    if (twoFACode.length !== 6) return;
+    dispatch(clearError());
+    setTwoFALoading(true);
+    try {
+      await dispatch(login2FA({ tempToken, code: twoFACode })).unwrap();
+      router.push(redirectTo);
+    } catch {
+      setTwoFACode('');
+    } finally {
+      setTwoFALoading(false);
+    }
+  };
+
+  // Auto-submit 2FA when all 6 digits filled
+  useEffect(() => {
+    if (twoFACode.length === 6 && twoFARequired) handle2FASubmit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [twoFACode, twoFARequired]);
 
   return (
     <div className="min-h-screen flex">
@@ -363,6 +394,13 @@ function LoginForm() {
                 </div>
               </div>
 
+              {/* Forgot password */}
+              <div className="flex justify-end -mt-1">
+                <Link href="/forgot-password" className="text-xs font-medium hover:opacity-80 transition-colors" style={{ color: '#00e5ff' }}>
+                  Forgot password?
+                </Link>
+              </div>
+
               {/* Submit */}
               <button
                 type="submit"
@@ -391,6 +429,66 @@ function LoginForm() {
                 </span>
               </button>
             </form>
+
+            {/* ── 2FA Challenge Overlay ────────────────────────────────────── */}
+            <AnimatePresence>
+              {twoFARequired && (
+                <motion.div
+                  className="fixed inset-0 z-50 flex items-center justify-center px-6"
+                  style={{ background: 'rgba(6,11,24,0.92)', backdropFilter: 'blur(8px)' }}
+                  initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                >
+                  <motion.div
+                    className="w-full max-w-[380px] rounded-2xl border border-[#00e5ff]/15 bg-[#0d1525] p-8 shadow-2xl"
+                    initial={{ scale: 0.95, y: 16 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.95, y: 16 }}
+                  >
+                    <div className="text-center mb-7">
+                      <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl border border-[#00e5ff]/20 bg-[#00e5ff]/5 mb-4">
+                        <Smartphone className="w-6 h-6" style={{ color: '#00e5ff' }} />
+                      </div>
+                      <h2 className="text-xl font-bold text-white mb-2">Two-factor authentication</h2>
+                      <p className="text-sm text-white/45">Enter the 6-digit code from your authenticator app.</p>
+                    </div>
+
+                    <AnimatePresence>
+                      {error && (
+                        <motion.div
+                          className="flex items-center gap-2.5 px-4 py-3 bg-destructive/8 border border-destructive/20 text-destructive text-sm rounded-xl mb-5"
+                          initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}
+                        >
+                          <AlertCircle className="w-4 h-4 shrink-0" />
+                          <span>{error}</span>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+
+                    <div className="mb-6">
+                      <OtpInput value={twoFACode} onChange={setTwoFACode} disabled={twoFALoading} autoFocus />
+                    </div>
+
+                    <button
+                      onClick={handle2FASubmit}
+                      disabled={twoFACode.length !== 6 || twoFALoading}
+                      className="relative w-full py-3 rounded-xl font-semibold text-sm text-white disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 group overflow-hidden mb-4"
+                      style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
+                    >
+                      <span className="relative z-10 flex items-center justify-center gap-2">
+                        {twoFALoading ? (
+                          <><motion.div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full" animate={{ rotate: 360 }} transition={{ duration: 0.8, repeat: Infinity, ease: 'linear' }} /> Verifying…</>
+                        ) : 'Verify'}
+                      </span>
+                    </button>
+
+                    <button
+                      onClick={() => { setTwoFARequired(false); setTwoFACode(''); setTempToken(''); dispatch(clearError()); }}
+                      className="w-full text-center text-xs text-white/30 hover:text-white/60 transition-colors"
+                    >
+                      Cancel — back to login
+                    </button>
+                  </motion.div>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             {/* Account type selector */}
             <div>

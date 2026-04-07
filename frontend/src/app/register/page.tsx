@@ -11,7 +11,7 @@ import { PasswordStrength } from '@/components/PasswordStrength';
 import { RootState, AppDispatch } from '@/store/store';
 import {
   ArrowRight, Lock, Mail, User, AlertCircle, Eye, EyeOff,
-  CheckCircle, Shield, Users, Activity, Radio, BarChart3, Ticket,
+  CheckCircle, Shield, Users, Activity, Radio, BarChart3, Ticket, Phone,
 } from 'lucide-react';
 
 // ─── Brand panel features ─────────────────────────────────────────────────────
@@ -186,6 +186,7 @@ function RegisterForm() {
   const searchParams = useSearchParams();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [validationError, setValidationError] = useState('');
@@ -205,6 +206,7 @@ function RegisterForm() {
 
   useEffect(() => { setMode(systemMode === 'single' ? 'individual' : 'team'); }, [systemMode]);
   useEffect(() => { dispatch(clearError()); }, [dispatch]);
+  // Only redirect on auth if user is already logged in (e.g. direct visit while authenticated)
   useEffect(() => { if (isAuthenticated) router.push(redirectTo); }, [isAuthenticated, router, redirectTo]);
 
   const validate = (): boolean => {
@@ -227,21 +229,32 @@ function RegisterForm() {
         try {
           await dispatch(setupSystem({ name, email, password, userType: 'individual' })).unwrap();
           setSuccessMsg('System configured! You are now the administrator.');
+          router.push(redirectTo);
         } catch (err: unknown) {
           const msg = typeof err === 'string' ? err : (err as { message?: string })?.message ?? '';
           if (msg.toLowerCase().includes('already') || msg.toLowerCase().includes('complete')) {
-            await dispatch(register({ name, email, password, userType: 'individual' })).unwrap();
+            const result = await dispatch(register({ name, email, password, userType: 'individual' })).unwrap();
+            if (result.requireEmailVerification) {
+              router.push(`/verify-otp?email=${encodeURIComponent(email)}&type=email_verification&redirect=${encodeURIComponent(redirectTo)}`);
+            } else {
+              router.push(redirectTo);
+            }
           } else throw err;
         }
       } else {
-        await dispatch(register({
+        const result = await dispatch(register({
           name, email, password,
+          phone: phone.trim() || undefined,
           userType: 'team',
           purposeType,
           purposeDescription: purposeDescription.trim() || undefined,
         })).unwrap();
+        if (result.requireEmailVerification) {
+          router.push(`/verify-otp?email=${encodeURIComponent(email)}&type=email_verification&redirect=${encodeURIComponent(redirectTo)}`);
+        } else {
+          router.push(redirectTo);
+        }
       }
-      router.push(redirectTo);
     } catch { /* shown via state */ }
   };
 
@@ -518,6 +531,13 @@ function RegisterForm() {
                 placeholder="you@company.com" autoComplete="username"
                 focused={focused === 'email'}
                 onFocus={() => setFocused('email')} onBlur={() => setFocused(null)}
+              />
+              <Field
+                id="phone" label="Phone (optional)" icon={Phone} type="tel"
+                value={phone} onChange={e => setPhone(e.target.value)}
+                placeholder="+1 234 567 8900" autoComplete="tel"
+                focused={focused === 'phone'}
+                onFocus={() => setFocused('phone')} onBlur={() => setFocused(null)}
               />
               <PasswordField
                 id="password" label="Password" value={password}

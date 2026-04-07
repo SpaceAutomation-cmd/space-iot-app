@@ -1,76 +1,83 @@
 import { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
+import crypto from 'crypto';
+import speakeasy from 'speakeasy';
+import QRCode from 'qrcode';
 import { User, ADMIN_EMAIL_CONST, UserRole, SUBPAGE_DEFINITIONS } from '../models/User';
+import { OTPModel, generateOTP, hashOTP, OTPType } from '../models/OTP';
 import bcrypt from 'bcryptjs';
 import { OAuth2Client } from 'google-auth-library';
 import { SystemConfig, invalidateSystemModeCache } from '../models/SystemConfig';
+import { sendOTPEmail, sendPasswordResetEmail, sendSMSOTP } from '../services/emailService';
 
-// Initialize Google OAuth client
+// ─── Google OAuth client ──────────────────────────────────────────────────────
+
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
-/**
- * Validate email format
- */
-const isValidEmail = (email: string): boolean => {
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  return emailRegex.test(email);
-};
+// ─── Helpers ──────────────────────────────────────────────────────────────────
 
-/**
- * Generate JWT token
- */
-const generateToken = (userId: string): string => {
-  return jwt.sign(
-    { _id: userId },
-    process.env.JWT_SECRET!,
-    { expiresIn: '7d' }
-  );
-};
+const isValidEmail = (email: string): boolean =>
+  /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+
+const isValidPhone = (phone: string): boolean =>
+  /^\+?[1-9]\d{6,14}$/.test(phone.replace(/[\s\-().]/g, ''));
 
 import { ROLE_DEFAULT_PERMISSIONS } from '../models/User';
-
 const SUPER_ADMIN_PERMISSIONS: string[] = ROLE_DEFAULT_PERMISSIONS['super_admin'];
 
-/**
- * Ensure legacy users always have required auth fields.
- * Some older documents may miss role/permissions/isActive.
- */
+/** 7-day access token (keeps backward-compat with existing localStorage clients) */
+const generateAccessToken = (userId: string): string =>
+  jwt.sign({ _id: userId }, process.env.JWT_SECRET!, { expiresIn: '7d' });
+
+/** 30-day rolling refresh token */
+const generateRefreshToken = (userId: string): string =>
+  jwt.sign({ _id: userId, type: 'refresh' }, process.env.JWT_SECRET!, { expiresIn: '30d' });
+
+/** 5-minute temp token issued during 2FA challenge */
+const generateTempToken = (userId: string): string =>
+  jwt.sign({ _id: userId, type: 'totp_challenge' }, process.env.JWT_SECRET!, { expiresIn: '5m' });
+
+/** SHA-256 hash a raw token string for safe DB storage */
+const hashToken = (raw: string): string =>
+  crypto.createHash('sha256').update(raw).digest('hex');
+
+/** Password rules — at least 8 chars, 1 upper, 1 lower, 1 digit */
+function validatePassword(password: string): string | null {
+  if (password.length < 8) return 'Password must be at least 8 characters long';
+  if (!/[A-Z]/.test(password)) return 'Password must contain at least one uppercase letter';
+  if (!/[a-z]/.test(password)) return 'Password must contain at least one lowercase letter';
+  if (!/[0-9]/.test(password)) return 'Password must contain at least one number';
+  return null;
+}
+
+// ─── Legacy / migration helpers ───────────────────────────────────────────────
+
 async function ensureUserDefaults(user: any): Promise<void> {
   let changed = false;
-
-  if (user.isActive === undefined) {
-    user.isActive = true;
-    changed = true;
-  }
-
+  if (user.isActive === undefined) { user.isActive = true; changed = true; }
   if (!user.role) {
     user.role = user.email === ADMIN_EMAIL_CONST ? 'super_admin' : 'admin';
     changed = true;
   }
-
-  if (!Array.isArray(user.permissions) || user.permissions.length === 0) {
-    const role = user.role as UserRole;
-    user.permissions = ROLE_DEFAULT_PERMISSIONS[role] || ['dashboard'];
+  const roleDefaults = ROLE_DEFAULT_PERMISSIONS[user.role as UserRole] || ['dashboard'];
+  if (
+    !Array.isArray(user.permissions) ||
+    user.permissions.length === 0 ||
+    (user.permissions.length === 1 && user.permissions[0] === 'dashboard' && roleDefaults.length > 1)
+  ) {
+    user.permissions = roleDefaults;
     changed = true;
   }
-
-  if (!Array.isArray(user.subpagePermissions)) {
-    user.subpagePermissions = [];
-    changed = true;
-  }
-
-  if (changed) {
-    await user.save();
-  }
+  if (!Array.isArray(user.subpagePermissions)) { user.subpagePermissions = []; changed = true; }
+  if (changed) await user.save();
 }
 
-/**
- * Enforce designated super admin email always has role=super_admin and full permissions.
- * Silently updates DB if needed — no error thrown.
- */
 async function enforceSuperAdminIfNeeded(user: any): Promise<void> {
   if (user.email !== ADMIN_EMAIL_CONST) return;
-  const needsUpdate = user.role !== 'super_admin' || !user.permissions || user.permissions.length < SUPER_ADMIN_PERMISSIONS.length;
+  const needsUpdate =
+    user.role !== 'super_admin' ||
+    !user.permissions ||
+    user.permissions.length < SUPER_ADMIN_PERMISSIONS.length;
   if (needsUpdate) {
     user.role = 'super_admin';
     user.permissions = SUPER_ADMIN_PERMISSIONS;
@@ -78,9 +85,22 @@ async function enforceSuperAdminIfNeeded(user: any): Promise<void> {
   }
 }
 
-/**
- * Build safe user response object (includes role)
- */
+/** Attach a new refresh token to the user, evicting the oldest if >5 exist. */
+async function attachRefreshToken(user: any, rawToken: string): Promise<void> {
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days
+  const entry = { token: hashToken(rawToken), expiresAt };
+  // Keep only the 5 most-recent tokens (remove expired + oldest if overflow)
+  const now = new Date();
+  user.refreshTokens = [
+    ...user.refreshTokens
+      .filter((t: any) => t.expiresAt > now)
+      .slice(-4),
+    entry,
+  ];
+  await user.save();
+}
+
+/** Safe user object sent to clients — never includes secrets. */
 const buildUserResponse = (user: any) => ({
   _id: user._id,
   email: user.email,
@@ -98,238 +118,212 @@ const buildUserResponse = (user: any) => ({
   purposeType: user.purposeType,
   purposeDescription: user.purposeDescription,
   subpagePermissions: user.subpagePermissions || [],
-  createdAt: user.createdAt
+  isEmailVerified: user.isEmailVerified ?? false,
+  isPhoneVerified: user.isPhoneVerified ?? false,
+  twoFactorEnabled: user.twoFactorEnabled ?? false,
+  createdAt: user.createdAt,
 });
 
+// ─── MAX_ATTEMPTS before lockout ──────────────────────────────────────────────
+const MAX_LOGIN_ATTEMPTS = 5;
+const LOCK_DURATION_MS = 15 * 60 * 1000; // 15 minutes
+const OTP_EXPIRY_MINUTES = 10;
+const OTP_MAX_ATTEMPTS = 5;
+
+// ─── Register ─────────────────────────────────────────────────────────────────
+
 /**
- * Register new user
  * POST /api/auth/register
+ * Creates a new user, sends email OTP.
+ * Returns requireEmailVerification:true (no JWT until verified).
  */
 export const register = async (req: Request, res: Response) => {
   try {
-    const { email, password, name, userType, purposeType, purposeDescription } = req.body;
+    const { email, password, name, phone, userType, purposeType, purposeDescription } = req.body;
 
-    // Validation
     if (!email || !password || !name) {
-      return res.status(400).json({
-        error: 'Missing required fields',
-        message: 'Please provide name, email, and password'
-      });
+      return res.status(400).json({ error: 'Missing required fields', message: 'Please provide name, email, and password' });
     }
-
     if (!isValidEmail(email)) {
-      return res.status(400).json({
-        error: 'Invalid email',
-        message: 'Please provide a valid email address'
-      });
+      return res.status(400).json({ error: 'Invalid email', message: 'Please provide a valid email address' });
     }
 
-    // Enhanced password validation
-    if (password.length < 8) {
-      return res.status(400).json({
-        error: 'Password too short',
-        message: 'Password must be at least 8 characters long'
-      });
-    }
-
-    const hasUpperCase = /[A-Z]/.test(password);
-    const hasLowerCase = /[a-z]/.test(password);
-    const hasNumber = /[0-9]/.test(password);
-
-    if (!hasUpperCase || !hasLowerCase || !hasNumber) {
-      return res.status(400).json({
-        error: 'Weak password',
-        message: 'Password must contain at least one uppercase letter, one lowercase letter, and one number'
-      });
-    }
+    const pwdError = validatePassword(password);
+    if (pwdError) return res.status(400).json({ error: 'Weak password', message: pwdError });
 
     if (name.trim().length < 2) {
-      return res.status(400).json({
-        error: 'Invalid name',
-        message: 'Name must be at least 2 characters long'
-      });
+      return res.status(400).json({ error: 'Invalid name', message: 'Name must be at least 2 characters long' });
+    }
+    if (phone && !isValidPhone(phone)) {
+      return res.status(400).json({ error: 'Invalid phone', message: 'Please provide a valid phone number' });
     }
 
-    // Check if user already exists
     const existingUser = await User.findOne({ email: email.toLowerCase() });
     if (existingUser) {
-      return res.status(400).json({
-        error: 'Email already registered',
-        message: 'An account with this email already exists'
-      });
+      return res.status(400).json({ error: 'Email already registered', message: 'An account with this email already exists' });
     }
 
-    // Determine role:
-    //  1. Designated super admin email → always super_admin
-    //  2. All other public registrations → admin (default)
-    //  3. Single (individual) mode → also admin (no change needed)
     const isAdminEmail = email.toLowerCase() === ADMIN_EMAIL_CONST;
-    let role: UserRole = 'admin';
-    if (isAdminEmail) {
-      role = 'super_admin';
-    }
+    const role: UserRole = isAdminEmail ? 'super_admin' : 'admin';
 
-    // Create new user
     const user = new User({
       email: email.toLowerCase(),
       password,
       name: name.trim(),
+      phone: phone ? String(phone).trim() : undefined,
       authProvider: 'local',
       role,
+      permissions: ROLE_DEFAULT_PERMISSIONS[role] || ['dashboard'],
       userType: userType || 'team',
       purposeType: purposeType || undefined,
       purposeDescription: purposeDescription ? purposeDescription.trim().substring(0, 500) : undefined,
+      isEmailVerified: false,
     });
-
     await user.save();
 
-    // Generate JWT token
-    const token = generateToken(user._id.toString());
+    // Send email OTP
+    await _sendOTPToEmail(email.toLowerCase());
 
-    console.log(`New user registered: ${user.email} (role: ${user.role})`);
+    console.log(`New user registered (pending verification): ${user.email} (role: ${user.role})`);
 
     res.status(201).json({
       success: true,
-      token,
-      user: buildUserResponse(user)
+      requireEmailVerification: true,
+      email: user.email,
+      message: 'Account created. Please check your email for a verification code.',
     });
   } catch (error: any) {
     console.error('Registration error:', error);
-
     if (error.code === 11000) {
-      return res.status(400).json({
-        error: 'Email already registered',
-        message: 'An account with this email already exists'
-      });
+      return res.status(400).json({ error: 'Email already registered', message: 'An account with this email already exists' });
     }
-
-    res.status(500).json({
-      error: 'Registration failed',
-      message: 'An error occurred while creating your account'
-    });
+    res.status(500).json({ error: 'Registration failed', message: 'An error occurred while creating your account' });
   }
 };
 
+// ─── Login ────────────────────────────────────────────────────────────────────
+
 /**
- * Login user
  * POST /api/auth/login
+ * Returns JWT + refreshToken on success.
+ * If 2FA is enabled: returns { require2FA: true, tempToken } instead.
  */
 export const login = async (req: Request, res: Response) => {
   try {
     const { email, password } = req.body;
 
     if (!email || !password) {
-      return res.status(400).json({
-        error: 'Missing credentials',
-        message: 'Please provide email and password'
-      });
+      return res.status(400).json({ error: 'Missing credentials', message: 'Please provide email and password' });
     }
-
     if (!isValidEmail(email)) {
-      return res.status(400).json({
-        error: 'Invalid email',
-        message: 'Please provide a valid email address'
-      });
+      return res.status(400).json({ error: 'Invalid email', message: 'Please provide a valid email address' });
     }
 
     const user = await User.findOne({ email: email.toLowerCase() });
-
     if (!user) {
-      return res.status(401).json({
-        error: 'Invalid credentials',
-        message: 'Email or password is incorrect'
-      });
+      return res.status(401).json({ error: 'Invalid credentials', message: 'Email or password is incorrect' });
     }
 
     if (user.authProvider === 'google') {
-      return res.status(401).json({
-        error: 'Invalid login method',
-        message: 'This account uses Google Sign-In. Please login with Google.'
-      });
+      return res.status(401).json({ error: 'Invalid login method', message: 'This account uses Google Sign-In. Please login with Google.' });
     }
 
     if (user.isActive === false) {
-      return res.status(403).json({
-        error: 'Account disabled',
-        message: 'Your account has been disabled. Please contact the administrator.'
+      return res.status(403).json({ error: 'Account disabled', message: 'Your account has been disabled. Please contact the administrator.' });
+    }
+
+    // ── Brute-force check ──────────────────────────────────────────────────────
+    if (user.isLocked()) {
+      const msLeft = user.lockUntil!.getTime() - Date.now();
+      const minsLeft = Math.ceil(msLeft / 60000);
+      return res.status(423).json({
+        error: 'Account locked',
+        message: `Too many failed attempts. Account locked for ${minsLeft} more minute${minsLeft === 1 ? '' : 's'}.`,
+        lockUntil: user.lockUntil,
       });
     }
 
     await ensureUserDefaults(user);
 
     const isMatch = await user.comparePassword(password);
-
     if (!isMatch) {
+      // Increment attempts; lock if threshold reached
+      user.loginAttempts = (user.loginAttempts || 0) + 1;
+      if (user.loginAttempts >= MAX_LOGIN_ATTEMPTS) {
+        user.lockUntil = new Date(Date.now() + LOCK_DURATION_MS);
+        user.loginAttempts = 0;
+        await user.save();
+        return res.status(423).json({
+          error: 'Account locked',
+          message: `Too many failed attempts. Account locked for ${LOCK_DURATION_MS / 60000} minutes.`,
+          lockUntil: user.lockUntil,
+        });
+      }
+      await user.save();
+      const remaining = MAX_LOGIN_ATTEMPTS - user.loginAttempts;
       return res.status(401).json({
         error: 'Invalid credentials',
-        message: 'Email or password is incorrect'
+        message: `Email or password is incorrect. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
       });
     }
 
+    // Reset lockout on success
+    user.loginAttempts = 0;
+    user.lockUntil = undefined;
+
     await enforceSuperAdminIfNeeded(user);
 
-    const token = generateToken(user._id.toString());
+    // ── 2FA challenge ──────────────────────────────────────────────────────────
+    if (user.twoFactorEnabled) {
+      await user.save();
+      const tempToken = generateTempToken(user._id.toString());
+      console.log(`2FA challenge issued: ${user.email}`);
+      return res.json({ success: true, require2FA: true, tempToken });
+    }
+
+    // Issue tokens
+    const accessToken = generateAccessToken(user._id.toString());
+    const rawRefresh = generateRefreshToken(user._id.toString());
+    await attachRefreshToken(user, rawRefresh);
 
     console.log(`User logged in: ${user.email} (role: ${user.role})`);
 
     res.json({
       success: true,
-      token,
-      user: buildUserResponse(user)
+      token: accessToken,
+      refreshToken: rawRefresh,
+      user: buildUserResponse(user),
     });
   } catch (error) {
     console.error('Login error:', error);
-    res.status(500).json({
-      error: 'Login failed',
-      message: 'An error occurred while logging in'
-    });
+    res.status(500).json({ error: 'Login failed', message: 'An error occurred while logging in' });
   }
 };
 
-/**
- * Get current user
- * GET /api/auth/me
- */
+// ─── Get current user ─────────────────────────────────────────────────────────
+
 export const getMe = async (req: Request, res: Response) => {
   try {
     const user = await User.findById(req.user._id);
-
     if (!user) {
-      return res.status(404).json({
-        error: 'User not found',
-        message: 'User account not found'
-      });
+      return res.status(404).json({ error: 'User not found', message: 'User account not found' });
     }
-
     await ensureUserDefaults(user);
     await enforceSuperAdminIfNeeded(user);
-
-    res.json({
-      success: true,
-      user: buildUserResponse(user)
-    });
+    res.json({ success: true, user: buildUserResponse(user) });
   } catch (error) {
     console.error('Get user error:', error);
-    res.status(500).json({
-      error: 'Failed to get user',
-      message: 'An error occurred while fetching user data'
-    });
+    res.status(500).json({ error: 'Failed to get user', message: 'An error occurred while fetching user data' });
   }
 };
 
-/**
- * Google OAuth callback
- * POST /api/auth/google
- */
+// ─── Google OAuth ─────────────────────────────────────────────────────────────
+
 export const googleAuth = async (req: Request, res: Response) => {
   try {
     const { credential } = req.body;
-
     if (!credential) {
-      return res.status(400).json({
-        error: 'Missing credential',
-        message: 'Google ID token is required'
-      });
+      return res.status(400).json({ error: 'Missing credential', message: 'Google ID token is required' });
     }
 
     let payload;
@@ -339,16 +333,10 @@ export const googleAuth = async (req: Request, res: Response) => {
         audience: process.env.GOOGLE_CLIENT_ID!,
       });
       payload = ticket.getPayload();
-
-      if (!payload) {
-        throw new Error('Invalid token payload');
-      }
+      if (!payload) throw new Error('Invalid token payload');
     } catch (verifyError: any) {
       console.error('Google token verification failed:', verifyError.message);
-      return res.status(401).json({
-        error: 'Invalid Google token',
-        message: 'Failed to verify Google authentication. Please try again.'
-      });
+      return res.status(401).json({ error: 'Invalid Google token', message: 'Failed to verify Google authentication. Please try again.' });
     }
 
     const googleId = payload.sub;
@@ -357,10 +345,7 @@ export const googleAuth = async (req: Request, res: Response) => {
     const avatar = payload.picture;
 
     if (!payload.email_verified) {
-      return res.status(400).json({
-        error: 'Email not verified',
-        message: 'Please verify your email with Google first'
-      });
+      return res.status(400).json({ error: 'Email not verified', message: 'Please verify your email with Google first' });
     }
 
     let user = await User.findOne({ googleId });
@@ -370,21 +355,16 @@ export const googleAuth = async (req: Request, res: Response) => {
 
       if (user) {
         if (user.authProvider === 'local') {
-          return res.status(400).json({
-            error: 'Email already registered',
-            message: 'An account with this email exists. Please login with email and password.'
-          });
+          return res.status(400).json({ error: 'Email already registered', message: 'An account with this email exists. Please login with email and password.' });
         }
         user.googleId = googleId;
         user.avatar = avatar || user.avatar;
         user.name = name || user.name;
+        user.isEmailVerified = true; // Google has already verified the email
         await user.save();
       } else {
-        // Determine role for new Google users (same logic as register)
         let role: UserRole = 'admin';
-        if (email!.toLowerCase() === ADMIN_EMAIL_CONST) {
-          role = 'super_admin';
-        }
+        if (email!.toLowerCase() === ADMIN_EMAIL_CONST) role = 'super_admin';
 
         user = new User({
           email: email!.toLowerCase(),
@@ -393,126 +373,77 @@ export const googleAuth = async (req: Request, res: Response) => {
           avatar,
           authProvider: 'google',
           role,
-          // userType intentionally omitted — onboarding page will prompt the user to set it
+          permissions: ROLE_DEFAULT_PERMISSIONS[role] || ['dashboard'],
+          isEmailVerified: true, // Google verified
         });
         await user.save();
-        console.log(`New user registered via Google: ${user.email} (role: ${user.role})`);
+        console.log(`New user registered via Google: ${user.email}`);
 
         await enforceSuperAdminIfNeeded(user);
-        const token = generateToken(user._id.toString());
-        console.log(`User logged in via Google (new): ${user.email} (role: ${user.role})`);
-        return res.json({
-          success: true,
-          token,
-          isNewUser: true,
-          user: buildUserResponse(user)
-        });
+        const accessToken = generateAccessToken(user._id.toString());
+        const rawRefresh = generateRefreshToken(user._id.toString());
+        await attachRefreshToken(user, rawRefresh);
+        console.log(`Google login (new): ${user.email}`);
+        return res.json({ success: true, token: accessToken, refreshToken: rawRefresh, isNewUser: true, user: buildUserResponse(user) });
       }
     } else {
       if (user.isActive === false) {
-        return res.status(403).json({
-          error: 'Account disabled',
-          message: 'Your account has been disabled. Please contact the administrator.'
-        });
+        return res.status(403).json({ error: 'Account disabled', message: 'Your account has been disabled. Please contact the administrator.' });
       }
       await ensureUserDefaults(user);
       user.name = name;
       user.avatar = avatar || user.avatar;
+      user.isEmailVerified = true;
       await user.save();
     }
 
     await enforceSuperAdminIfNeeded(user);
+    const accessToken = generateAccessToken(user._id.toString());
+    const rawRefresh = generateRefreshToken(user._id.toString());
+    await attachRefreshToken(user, rawRefresh);
+    console.log(`Google login: ${user.email}`);
 
-    const token = generateToken(user._id.toString());
-
-    console.log(`User logged in via Google: ${user.email} (role: ${user.role})`);
-
-    res.json({
-      success: true,
-      token,
-      isNewUser: false,
-      user: buildUserResponse(user)
-    });
+    res.json({ success: true, token: accessToken, refreshToken: rawRefresh, isNewUser: false, user: buildUserResponse(user) });
   } catch (error: any) {
     console.error('Google auth error:', error);
-
     if (error.code === 11000) {
-      return res.status(400).json({
-        error: 'Account already exists',
-        message: 'An account with this Google ID already exists'
-      });
+      return res.status(400).json({ error: 'Account already exists', message: 'An account with this Google ID already exists' });
     }
-
-    res.status(500).json({
-      error: 'Google authentication failed',
-      message: 'An error occurred during Google authentication'
-    });
+    res.status(500).json({ error: 'Google authentication failed', message: 'An error occurred during Google authentication' });
   }
 };
 
-/**
- * First-time system setup — Individual mode
- * POST /api/auth/setup
- *
- * Sets system mode to 'single' and registers the first user as Admin.
- * Only works when NO admin user exists in the database (first-time setup).
- * After setup, subsequent logins work normally.
- */
+// ─── Individual mode setup ────────────────────────────────────────────────────
+
 export const setupSystem = async (req: Request, res: Response) => {
   try {
     const { name, email, password, userType, purposeType, purposeDescription } = req.body;
 
     if (!name || !email || !password) {
-      return res.status(400).json({
-        error: 'Missing required fields',
-        message: 'Please provide name, email, and password'
-      });
+      return res.status(400).json({ error: 'Missing required fields', message: 'Please provide name, email, and password' });
     }
-
     if (!isValidEmail(email)) {
       return res.status(400).json({ error: 'Invalid email', message: 'Please provide a valid email address' });
     }
+    const pwdError = validatePassword(password);
+    if (pwdError) return res.status(400).json({ error: 'Weak password', message: pwdError });
 
-    if (password.length < 8) {
-      return res.status(400).json({ error: 'Password too short', message: 'Password must be at least 8 characters' });
-    }
-
-    const hasUpper = /[A-Z]/.test(password);
-    const hasLower = /[a-z]/.test(password);
-    const hasNum   = /[0-9]/.test(password);
-    if (!hasUpper || !hasLower || !hasNum) {
-      return res.status(400).json({
-        error: 'Weak password',
-        message: 'Password must contain uppercase, lowercase, and a number'
-      });
-    }
-
-    // Guard: only allowed if no admin exists yet
     const adminExists = await User.findOne({ role: 'admin' });
     if (adminExists) {
-      return res.status(403).json({
-        error: 'Setup already complete',
-        message: 'An admin already exists. Use the normal registration form.'
-      });
+      return res.status(403).json({ error: 'Setup already complete', message: 'An admin already exists. Use the normal registration form.' });
     }
 
-    // Check if email is already registered
     const existing = await User.findOne({ email: email.toLowerCase() });
     if (existing) {
-      return res.status(400).json({
-        error: 'Email already registered',
-        message: 'An account with this email already exists'
-      });
+      return res.status(400).json({ error: 'Email already registered', message: 'An account with this email already exists' });
     }
 
-    // Switch system mode to 'single' (Individual)
     let cfg = await SystemConfig.findOne();
     if (!cfg) cfg = new SystemConfig({ mode: 'single' });
     cfg.mode = 'single';
     await cfg.save();
     invalidateSystemModeCache();
 
-    // Create first user — super_admin if designated email, otherwise admin
     const firstRole: UserRole = email.toLowerCase() === ADMIN_EMAIL_CONST ? 'super_admin' : 'admin';
     const user = new User({
       email: email.toLowerCase(),
@@ -520,20 +451,25 @@ export const setupSystem = async (req: Request, res: Response) => {
       name: name.trim(),
       authProvider: 'local',
       role: firstRole,
+      permissions: ROLE_DEFAULT_PERMISSIONS[firstRole] || ['dashboard'],
       userType: 'individual',
       purposeType: purposeType || undefined,
       purposeDescription: purposeDescription ? purposeDescription.trim().substring(0, 500) : undefined,
+      isEmailVerified: true, // Admin setup — skip email verification
     });
     await user.save();
 
-    const token = generateToken(user._id.toString());
-    console.log(`System setup complete. First admin created: ${user.email}`);
+    const accessToken = generateAccessToken(user._id.toString());
+    const rawRefresh = generateRefreshToken(user._id.toString());
+    await attachRefreshToken(user, rawRefresh);
 
+    console.log(`System setup complete. First admin: ${user.email}`);
     res.status(201).json({
       success: true,
-      token,
+      token: accessToken,
+      refreshToken: rawRefresh,
       user: buildUserResponse(user),
-      message: 'Individual mode configured. You are the system administrator.'
+      message: 'Individual mode configured. You are the system administrator.',
     });
   } catch (error: any) {
     console.error('Setup error:', error);
@@ -544,16 +480,513 @@ export const setupSystem = async (req: Request, res: Response) => {
   }
 };
 
+// ─── OTP — send ───────────────────────────────────────────────────────────────
+
+/** Internal helper: create + store + send an email OTP. */
+async function _sendOTPToEmail(email: string): Promise<void> {
+  // Invalidate any existing un-used OTP for this identifier+type
+  await OTPModel.deleteMany({ identifier: email, type: 'email_verification' });
+
+  const otp = generateOTP();
+  const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000);
+  await OTPModel.create({ identifier: email, type: 'email_verification', otpHash: hashOTP(otp), expiresAt });
+  await sendOTPEmail(email, otp, OTP_EXPIRY_MINUTES);
+}
+
 /**
- * Update current user's profile
- * PUT /api/auth/profile
+ * POST /api/auth/send-otp
+ * Sends an OTP to email or phone.
  */
+export const sendOTP = async (req: Request, res: Response) => {
+  try {
+    const { email, phone, type } = req.body as { email?: string; phone?: string; type: OTPType };
+
+    const validTypes: OTPType[] = ['email_verification', 'phone_verification', 'password_reset'];
+    if (!type || !validTypes.includes(type)) {
+      return res.status(400).json({ error: 'Invalid type', message: 'OTP type must be email_verification, phone_verification, or password_reset' });
+    }
+
+    if (type === 'phone_verification') {
+      // Protected endpoint logic — phone verification requires auth (handled at route level)
+      if (!phone) return res.status(400).json({ error: 'Missing phone', message: 'Phone number is required' });
+      if (!isValidPhone(phone)) return res.status(400).json({ error: 'Invalid phone', message: 'Please provide a valid phone number' });
+
+      await OTPModel.deleteMany({ identifier: phone, type: 'phone_verification' });
+      const otp = generateOTP();
+      const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000);
+      await OTPModel.create({ identifier: phone, type: 'phone_verification', otpHash: hashOTP(otp), expiresAt });
+      await sendSMSOTP(phone, otp);
+      return res.json({ success: true, message: 'OTP sent to your phone number' });
+    }
+
+    if (!email) return res.status(400).json({ error: 'Missing email', message: 'Email is required' });
+    if (!isValidEmail(email)) return res.status(400).json({ error: 'Invalid email', message: 'Please provide a valid email address' });
+
+    const user = await User.findOne({ email: email.toLowerCase() });
+    if (!user) {
+      // Don't reveal whether email exists — always return 200
+      return res.json({ success: true, message: 'If an account with that email exists, we sent a code.' });
+    }
+
+    if (type === 'email_verification' && user.isEmailVerified) {
+      return res.status(400).json({ error: 'Already verified', message: 'Your email is already verified' });
+    }
+
+    await OTPModel.deleteMany({ identifier: email.toLowerCase(), type });
+    const otp = generateOTP();
+    const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000);
+    await OTPModel.create({ identifier: email.toLowerCase(), type, otpHash: hashOTP(otp), expiresAt });
+    await sendOTPEmail(email.toLowerCase(), otp, OTP_EXPIRY_MINUTES);
+
+    res.json({ success: true, message: 'Verification code sent to your email' });
+  } catch (error) {
+    console.error('Send OTP error:', error);
+    res.status(500).json({ error: 'Failed to send OTP', message: 'An error occurred while sending the verification code' });
+  }
+};
+
+// ─── OTP — verify ─────────────────────────────────────────────────────────────
+
+/**
+ * POST /api/auth/verify-otp
+ * Verifies OTP. On email_verification: issues JWT + user.
+ * On phone_verification: marks phone verified (protected).
+ */
+export const verifyOTP = async (req: Request, res: Response) => {
+  try {
+    const { identifier, otp, type } = req.body as { identifier: string; otp: string; type: OTPType };
+
+    if (!identifier || !otp || !type) {
+      return res.status(400).json({ error: 'Missing fields', message: 'identifier, otp, and type are required' });
+    }
+    if (otp.length !== 6 || !/^\d{6}$/.test(otp)) {
+      return res.status(400).json({ error: 'Invalid OTP', message: 'OTP must be a 6-digit number' });
+    }
+
+    const record = await OTPModel.findOne({
+      identifier: identifier.toLowerCase(),
+      type,
+      used: false,
+    });
+
+    if (!record) {
+      return res.status(400).json({ error: 'Invalid or expired OTP', message: 'The verification code is invalid or has expired. Please request a new one.' });
+    }
+
+    if (record.expiresAt < new Date()) {
+      await record.deleteOne();
+      return res.status(400).json({ error: 'OTP expired', message: 'The verification code has expired. Please request a new one.' });
+    }
+
+    // Brute-force guard
+    if (record.attempts >= OTP_MAX_ATTEMPTS) {
+      await record.deleteOne();
+      return res.status(429).json({ error: 'Too many attempts', message: 'Too many failed attempts. Please request a new verification code.' });
+    }
+
+    if (record.otpHash !== hashOTP(otp)) {
+      record.attempts += 1;
+      await record.save();
+      const remaining = OTP_MAX_ATTEMPTS - record.attempts;
+      return res.status(400).json({
+        error: 'Invalid OTP',
+        message: `Incorrect code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
+      });
+    }
+
+    // Mark OTP as used
+    record.used = true;
+    await record.save();
+
+    // ── Email verification ─────────────────────────────────────────────────────
+    if (type === 'email_verification') {
+      const user = await User.findOne({ email: identifier.toLowerCase() });
+      if (!user) {
+        return res.status(404).json({ error: 'User not found', message: 'Account not found for this email' });
+      }
+
+      user.isEmailVerified = true;
+      await ensureUserDefaults(user);
+      await enforceSuperAdminIfNeeded(user);
+      await user.save();
+
+      const accessToken = generateAccessToken(user._id.toString());
+      const rawRefresh = generateRefreshToken(user._id.toString());
+      await attachRefreshToken(user, rawRefresh);
+
+      console.log(`Email verified: ${user.email}`);
+      return res.json({ success: true, token: accessToken, refreshToken: rawRefresh, user: buildUserResponse(user) });
+    }
+
+    // ── Phone verification ─────────────────────────────────────────────────────
+    if (type === 'phone_verification') {
+      if (!req.user) {
+        return res.status(401).json({ error: 'Unauthorized', message: 'Authentication required' });
+      }
+      const user = await User.findById(req.user._id);
+      if (!user) return res.status(404).json({ error: 'User not found', message: 'Account not found' });
+
+      user.phone = identifier;
+      user.isPhoneVerified = true;
+      await user.save();
+
+      console.log(`Phone verified: ${user.email} → ${identifier}`);
+      return res.json({ success: true, message: 'Phone number verified successfully', user: buildUserResponse(user) });
+    }
+
+    res.status(400).json({ error: 'Invalid type', message: 'Unknown OTP type' });
+  } catch (error) {
+    console.error('Verify OTP error:', error);
+    res.status(500).json({ error: 'Verification failed', message: 'An error occurred during verification' });
+  }
+};
+
+// ─── Forgot password ──────────────────────────────────────────────────────────
+
+/**
+ * POST /api/auth/forgot-password
+ * Sends a password-reset link to the email (if it exists).
+ */
+export const forgotPassword = async (req: Request, res: Response) => {
+  try {
+    const { email } = req.body;
+    if (!email || !isValidEmail(email)) {
+      return res.status(400).json({ error: 'Invalid email', message: 'Please provide a valid email address' });
+    }
+
+    // Always 200 to avoid email enumeration
+    const user = await User.findOne({ email: email.toLowerCase() });
+    if (!user || user.authProvider === 'google') {
+      return res.json({ success: true, message: 'If an account with that email exists, we sent a reset link.' });
+    }
+
+    // Generate a cryptographically random reset token
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    user.passwordResetToken = hashToken(rawToken);
+    user.passwordResetExpires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
+    await user.save();
+
+    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:4000';
+    const resetLink = `${frontendUrl}/reset-password?token=${rawToken}`;
+
+    await sendPasswordResetEmail(user.email, resetLink);
+
+    console.log(`Password reset email sent: ${user.email}`);
+    res.json({ success: true, message: 'If an account with that email exists, we sent a reset link.' });
+  } catch (error) {
+    console.error('Forgot password error:', error);
+    res.status(500).json({ error: 'Failed', message: 'An error occurred. Please try again.' });
+  }
+};
+
+// ─── Reset password ───────────────────────────────────────────────────────────
+
+/**
+ * POST /api/auth/reset-password
+ * Validates token, resets password.
+ */
+export const resetPassword = async (req: Request, res: Response) => {
+  try {
+    const { token, newPassword } = req.body;
+    if (!token || !newPassword) {
+      return res.status(400).json({ error: 'Missing fields', message: 'Token and new password are required' });
+    }
+
+    const pwdError = validatePassword(newPassword);
+    if (pwdError) return res.status(400).json({ error: 'Weak password', message: pwdError });
+
+    const tokenHash = hashToken(token);
+    const user = await User.findOne({
+      passwordResetToken: tokenHash,
+      passwordResetExpires: { $gt: new Date() },
+    });
+
+    if (!user) {
+      return res.status(400).json({ error: 'Invalid or expired token', message: 'The password reset link is invalid or has expired. Please request a new one.' });
+    }
+
+    user.password = newPassword;
+    user.passwordResetToken = undefined;
+    user.passwordResetExpires = undefined;
+    user.loginAttempts = 0;
+    user.lockUntil = undefined;
+    // Revoke all refresh tokens on password reset
+    user.refreshTokens = [];
+    await user.save();
+
+    console.log(`Password reset: ${user.email}`);
+    res.json({ success: true, message: 'Password has been reset successfully. You can now log in.' });
+  } catch (error) {
+    console.error('Reset password error:', error);
+    res.status(500).json({ error: 'Reset failed', message: 'An error occurred while resetting your password' });
+  }
+};
+
+// ─── Token refresh ────────────────────────────────────────────────────────────
+
+/**
+ * POST /api/auth/refresh
+ * Validates refresh token, issues new access + refresh tokens (rolling).
+ */
+export const refreshTokens = async (req: Request, res: Response) => {
+  try {
+    const { refreshToken } = req.body;
+    if (!refreshToken) {
+      return res.status(401).json({ error: 'Missing token', message: 'Refresh token is required' });
+    }
+
+    let payload: any;
+    try {
+      payload = jwt.verify(refreshToken, process.env.JWT_SECRET!);
+    } catch {
+      return res.status(401).json({ error: 'Invalid token', message: 'Refresh token is invalid or expired' });
+    }
+
+    if (payload.type !== 'refresh') {
+      return res.status(401).json({ error: 'Invalid token type', message: 'Not a refresh token' });
+    }
+
+    const user = await User.findById(payload._id);
+    if (!user || user.isActive === false) {
+      return res.status(401).json({ error: 'User not found', message: 'Account not found or disabled' });
+    }
+
+    const incomingHash = hashToken(refreshToken);
+    const now = new Date();
+    const storedToken = user.refreshTokens.find(t => t.token === incomingHash && t.expiresAt > now);
+    if (!storedToken) {
+      return res.status(401).json({ error: 'Token revoked', message: 'Refresh token has been revoked or expired' });
+    }
+
+    // Rotate: remove old, issue new
+    user.refreshTokens = user.refreshTokens.filter(t => t.token !== incomingHash);
+
+    const newAccess = generateAccessToken(user._id.toString());
+    const newRawRefresh = generateRefreshToken(user._id.toString());
+    await attachRefreshToken(user, newRawRefresh);
+
+    res.json({ success: true, token: newAccess, refreshToken: newRawRefresh });
+  } catch (error) {
+    console.error('Refresh token error:', error);
+    res.status(500).json({ error: 'Refresh failed', message: 'An error occurred while refreshing your session' });
+  }
+};
+
+// ─── 2FA — setup ─────────────────────────────────────────────────────────────
+
+/**
+ * POST /api/auth/setup-2fa  [protected]
+ * Generates TOTP secret + QR code URL. Does NOT enable 2FA yet.
+ */
+export const setup2FA = async (req: Request, res: Response) => {
+  try {
+    const user = await User.findById(req.user._id);
+    if (!user) return res.status(404).json({ error: 'User not found', message: 'Account not found' });
+
+    if (user.twoFactorEnabled) {
+      return res.status(400).json({ error: '2FA already enabled', message: 'Two-factor authentication is already enabled on your account' });
+    }
+
+    // Generate TOTP secret
+    const secret = speakeasy.generateSecret({
+      name: `SpaceIoT (${user.email})`,
+      length: 20,
+    });
+
+    // Persist the pending secret (enabled=false until user confirms with a code)
+    user.twoFactorSecret = secret.base32;
+    await user.save();
+
+    // Generate QR code as data URL
+    const qrCodeUrl = await QRCode.toDataURL(secret.otpauth_url!);
+
+    // Generate 8 one-time backup codes
+    const backupCodes = Array.from({ length: 8 }, () =>
+      `${crypto.randomBytes(3).toString('hex')}-${crypto.randomBytes(3).toString('hex')}`
+    );
+
+    res.json({
+      success: true,
+      secret: secret.base32,
+      qrCodeUrl,
+      backupCodes, // shown once — frontend must prompt user to save these
+    });
+  } catch (error) {
+    console.error('Setup 2FA error:', error);
+    res.status(500).json({ error: 'Setup failed', message: 'An error occurred while setting up 2FA' });
+  }
+};
+
+// ─── 2FA — verify & enable ────────────────────────────────────────────────────
+
+/**
+ * POST /api/auth/verify-2fa  [protected]
+ * Verifies TOTP code and enables 2FA on the account.
+ */
+export const verify2FA = async (req: Request, res: Response) => {
+  try {
+    const { code, backupCodes } = req.body as { code: string; backupCodes?: string[] };
+    if (!code) return res.status(400).json({ error: 'Missing code', message: '6-digit authenticator code is required' });
+
+    const user = await User.findById(req.user._id);
+    if (!user) return res.status(404).json({ error: 'User not found', message: 'Account not found' });
+
+    if (!user.twoFactorSecret) {
+      return res.status(400).json({ error: 'Not set up', message: 'Please start 2FA setup first' });
+    }
+
+    const valid = speakeasy.totp.verify({
+      secret: user.twoFactorSecret,
+      encoding: 'base32',
+      token: code,
+      window: 1, // ±30s tolerance
+    });
+
+    if (!valid) {
+      return res.status(400).json({ error: 'Invalid code', message: 'Incorrect authenticator code. Please try again.' });
+    }
+
+    // Hash and store backup codes
+    const hashedBackups = (backupCodes || []).map(c => hashToken(c));
+
+    user.twoFactorEnabled = true;
+    user.twoFactorBackupCodes = hashedBackups;
+    await user.save();
+
+    console.log(`2FA enabled: ${user.email}`);
+    res.json({ success: true, message: 'Two-factor authentication enabled successfully', user: buildUserResponse(user) });
+  } catch (error) {
+    console.error('Verify 2FA error:', error);
+    res.status(500).json({ error: 'Verification failed', message: 'An error occurred while enabling 2FA' });
+  }
+};
+
+// ─── 2FA — disable ────────────────────────────────────────────────────────────
+
+/**
+ * POST /api/auth/disable-2fa  [protected]
+ * Disables 2FA. Requires current password confirmation.
+ */
+export const disable2FA = async (req: Request, res: Response) => {
+  try {
+    const { password, code } = req.body;
+    if (!password) return res.status(400).json({ error: 'Missing password', message: 'Current password is required to disable 2FA' });
+
+    const user = await User.findById(req.user._id);
+    if (!user) return res.status(404).json({ error: 'User not found', message: 'Account not found' });
+
+    if (!user.twoFactorEnabled) {
+      return res.status(400).json({ error: 'Not enabled', message: 'Two-factor authentication is not enabled on your account' });
+    }
+
+    // Confirm password
+    if (user.authProvider === 'local') {
+      const isMatch = await user.comparePassword(password);
+      if (!isMatch) return res.status(401).json({ error: 'Wrong password', message: 'Current password is incorrect' });
+    }
+
+    // Optionally verify current TOTP code as second factor
+    if (code && user.twoFactorSecret) {
+      const valid = speakeasy.totp.verify({
+        secret: user.twoFactorSecret,
+        encoding: 'base32',
+        token: code,
+        window: 1,
+      });
+      if (!valid) {
+        // Also allow backup code
+        const codeHash = hashToken(code);
+        const backupIdx = user.twoFactorBackupCodes.findIndex(h => h === codeHash);
+        if (backupIdx === -1) {
+          return res.status(400).json({ error: 'Invalid code', message: 'Incorrect authenticator or backup code' });
+        }
+        user.twoFactorBackupCodes.splice(backupIdx, 1);
+      }
+    }
+
+    user.twoFactorEnabled = false;
+    user.twoFactorSecret = undefined;
+    user.twoFactorBackupCodes = [];
+    await user.save();
+
+    console.log(`2FA disabled: ${user.email}`);
+    res.json({ success: true, message: 'Two-factor authentication disabled', user: buildUserResponse(user) });
+  } catch (error) {
+    console.error('Disable 2FA error:', error);
+    res.status(500).json({ error: 'Failed', message: 'An error occurred while disabling 2FA' });
+  }
+};
+
+// ─── 2FA — login challenge ────────────────────────────────────────────────────
+
+/**
+ * POST /api/auth/login-2fa
+ * Validates tempToken + TOTP code, issues full JWT on success.
+ */
+export const login2FA = async (req: Request, res: Response) => {
+  try {
+    const { tempToken, code } = req.body;
+    if (!tempToken || !code) {
+      return res.status(400).json({ error: 'Missing fields', message: 'tempToken and code are required' });
+    }
+
+    let payload: any;
+    try {
+      payload = jwt.verify(tempToken, process.env.JWT_SECRET!);
+    } catch {
+      return res.status(401).json({ error: 'Invalid or expired token', message: 'The authentication session has expired. Please log in again.' });
+    }
+
+    if (payload.type !== 'totp_challenge') {
+      return res.status(401).json({ error: 'Invalid token type', message: 'Invalid authentication token' });
+    }
+
+    const user = await User.findById(payload._id);
+    if (!user || user.isActive === false) {
+      return res.status(401).json({ error: 'User not found', message: 'Account not found or disabled' });
+    }
+    if (!user.twoFactorEnabled || !user.twoFactorSecret) {
+      return res.status(400).json({ error: '2FA not enabled', message: '2FA is not enabled on this account' });
+    }
+
+    // Verify TOTP
+    const valid = speakeasy.totp.verify({
+      secret: user.twoFactorSecret,
+      encoding: 'base32',
+      token: code,
+      window: 1,
+    });
+
+    if (!valid) {
+      // Try backup code
+      const codeHash = hashToken(code);
+      const backupIdx = user.twoFactorBackupCodes.findIndex(h => h === codeHash);
+      if (backupIdx === -1) {
+        return res.status(401).json({ error: 'Invalid code', message: 'Incorrect authenticator code. Please try again.' });
+      }
+      // Consume the backup code (one-time use)
+      user.twoFactorBackupCodes.splice(backupIdx, 1);
+      await user.save();
+    }
+
+    const accessToken = generateAccessToken(user._id.toString());
+    const rawRefresh = generateRefreshToken(user._id.toString());
+    await attachRefreshToken(user, rawRefresh);
+
+    console.log(`2FA verified, logged in: ${user.email}`);
+    res.json({ success: true, token: accessToken, refreshToken: rawRefresh, user: buildUserResponse(user) });
+  } catch (error) {
+    console.error('Login 2FA error:', error);
+    res.status(500).json({ error: 'Authentication failed', message: 'An error occurred during 2FA verification' });
+  }
+};
+
+// ─── Update profile ───────────────────────────────────────────────────────────
+
 export const updateProfile = async (req: Request, res: Response) => {
   try {
     const user = await User.findById(req.user._id);
-    if (!user) {
-      return res.status(404).json({ error: 'User not found', message: 'User account not found' });
-    }
+    if (!user) return res.status(404).json({ error: 'User not found', message: 'User account not found' });
 
     const { name, phone, department, village, project, userType, purposeType, purposeDescription } = req.body;
 
@@ -567,72 +1000,49 @@ export const updateProfile = async (req: Request, res: Response) => {
     if (department !== undefined) user.department = department ? String(department).trim() : undefined;
     if (village !== undefined) user.village = village ? String(village).trim() : undefined;
     if (project !== undefined) user.project = project ? String(project).trim() : undefined;
-    if (userType !== undefined && ['individual', 'team'].includes(userType)) {
-      user.userType = userType as any;
-    }
+    if (userType !== undefined && ['individual', 'team'].includes(userType)) user.userType = userType as any;
     if (purposeType !== undefined) {
-      const validPurposes = ['water_management', 'agriculture', 'industrial_iot', 'smart_city', 'research', 'other'];
-      if (validPurposes.includes(purposeType)) user.purposeType = purposeType as any;
+      const valid = ['water_management', 'agriculture', 'industrial_iot', 'smart_city', 'research', 'other'];
+      if (valid.includes(purposeType)) user.purposeType = purposeType as any;
     }
     if (purposeDescription !== undefined) {
       user.purposeDescription = purposeDescription ? String(purposeDescription).trim().substring(0, 500) : undefined;
     }
 
     await user.save();
-
-    // Issue a fresh token (never echo back the client's own token)
-    const token = generateToken(user._id.toString());
-    res.json({
-      success: true,
-      token,
-      user: buildUserResponse(user)
-    });
+    const token = generateAccessToken(user._id.toString());
+    res.json({ success: true, token, user: buildUserResponse(user) });
   } catch (error) {
     console.error('Update profile error:', error);
     res.status(500).json({ error: 'Update failed', message: 'An error occurred while updating your profile' });
   }
 };
 
-/**
- * Change current user's password
- * PUT /api/auth/password
- */
+// ─── Update password ──────────────────────────────────────────────────────────
+
 export const updatePassword = async (req: Request, res: Response) => {
   try {
     const user = await User.findById(req.user._id);
-    if (!user) {
-      return res.status(404).json({ error: 'User not found', message: 'User account not found' });
-    }
+    if (!user) return res.status(404).json({ error: 'User not found', message: 'User account not found' });
 
     if (user.authProvider === 'google') {
-      return res.status(400).json({
-        error: 'Not supported',
-        message: 'Password change is not available for Google Sign-In accounts'
-      });
+      return res.status(400).json({ error: 'Not supported', message: 'Password change is not available for Google Sign-In accounts' });
     }
 
     const { currentPassword, newPassword } = req.body;
-
     if (!currentPassword || !newPassword) {
       return res.status(400).json({ error: 'Missing fields', message: 'Both current and new password are required' });
     }
 
     const isMatch = await user.comparePassword(currentPassword);
-    if (!isMatch) {
-      return res.status(401).json({ error: 'Wrong password', message: 'Current password is incorrect' });
-    }
+    if (!isMatch) return res.status(401).json({ error: 'Wrong password', message: 'Current password is incorrect' });
 
-    if (newPassword.length < 8) {
-      return res.status(400).json({ error: 'Password too short', message: 'New password must be at least 8 characters' });
-    }
-    if (!/[A-Z]/.test(newPassword) || !/[a-z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
-      return res.status(400).json({
-        error: 'Weak password',
-        message: 'Password must contain uppercase, lowercase, and a number'
-      });
-    }
+    const pwdError = validatePassword(newPassword);
+    if (pwdError) return res.status(400).json({ error: 'Weak password', message: pwdError });
 
     user.password = newPassword;
+    // Revoke all refresh tokens on password change
+    user.refreshTokens = [];
     await user.save();
 
     res.json({ success: true, message: 'Password updated successfully' });
@@ -642,20 +1052,22 @@ export const updatePassword = async (req: Request, res: Response) => {
   }
 };
 
-/**
- * Logout user (client-side token removal)
- * POST /api/auth/logout
- */
+// ─── Logout ───────────────────────────────────────────────────────────────────
+
 export const logout = async (req: Request, res: Response) => {
   try {
-    res.json({
-      success: true,
-      message: 'Logged out successfully'
-    });
+    // Optionally revoke the specific refresh token if sent
+    const { refreshToken } = req.body;
+    if (refreshToken) {
+      const user = await User.findById(req.user._id);
+      if (user) {
+        const incomingHash = hashToken(refreshToken);
+        user.refreshTokens = user.refreshTokens.filter(t => t.token !== incomingHash);
+        await user.save();
+      }
+    }
+    res.json({ success: true, message: 'Logged out successfully' });
   } catch (error) {
-    res.status(500).json({
-      error: 'Logout failed',
-      message: 'An error occurred while logging out'
-    });
+    res.status(500).json({ error: 'Logout failed', message: 'An error occurred while logging out' });
   }
 };

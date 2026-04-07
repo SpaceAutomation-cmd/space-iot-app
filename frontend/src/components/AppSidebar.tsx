@@ -11,7 +11,7 @@ import {
   Menu, X, Settings, LayoutGrid,
 } from 'lucide-react';
 import { RootState, AppDispatch } from '@/store/store';
-import { logout } from '@/store/slices/authSlice';
+import { logoutUser } from '@/store/slices/authSlice';
 import { useRole, PagePermission, ROLE_LABELS } from '@/hooks/useRole';
 import { ThemeToggle } from '@/components/ThemeToggle';
 
@@ -149,7 +149,7 @@ export function AppSidebar() {
   useEffect(() => { setMobileOpen(false); }, [pathname]);
 
   const handleLogout = () => {
-    dispatch(logout());
+    dispatch(logoutUser());
     router.push('/login');
   };
 

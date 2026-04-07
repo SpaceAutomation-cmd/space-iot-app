@@ -3,7 +3,8 @@
 import React, { useState, useEffect } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { motion, AnimatePresence } from 'framer-motion';
-import { updateProfile, updatePassword } from '@/store/slices/authSlice';
+import { updateProfile, updatePassword, setup2FA, verify2FA, disable2FA } from '@/store/slices/authSlice';
+import { OtpInput } from '@/components/OtpInput';
 import { RootState, AppDispatch } from '@/store/store';
 import { RoleBadge } from '@/components/RoleBadge';
 import { PasswordStrength } from '@/components/PasswordStrength';
@@ -11,7 +12,7 @@ import { useTheme } from 'next-themes';
 import {
   User, Lock, Info, Palette, CheckCircle, AlertCircle,
   Eye, EyeOff, Sun, Moon, Monitor, Shield, Users, Mail,
-  Phone, Building2, MapPin, Briefcase, Calendar,
+  Phone, Building2, MapPin, Briefcase, Calendar, Smartphone, Copy, KeyRound,
 } from 'lucide-react';
 
 const PURPOSE_LABELS: Record<string, string> = {
@@ -171,6 +172,15 @@ export default function SettingsPage() {
   const [confirmPwd, setConfirmPwd] = useState('');
   const [securityMsg, setSecurityMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [securityLoading, setSecurityLoading] = useState(false);
+
+  // 2FA state
+  const [twoFAStep, setTwoFAStep] = useState<'idle' | 'qr' | 'confirm' | 'disable'>('idle');
+  const [twoFASetupData, setTwoFASetupData] = useState<{ secret: string; qrCodeUrl: string; backupCodes: string[] } | null>(null);
+  const [twoFACode, setTwoFACode] = useState('');
+  const [twoFADisablePwd, setTwoFADisablePwd] = useState('');
+  const [twoFAMsg, setTwoFAMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [twoFALoading, setTwoFALoading] = useState(false);
+  const [backupCodesCopied, setBackupCodesCopied] = useState(false);
 
   // Sync user data into form when user changes
   useEffect(() => {
@@ -364,6 +374,192 @@ export default function SettingsPage() {
                   </form>
                 </>
               )}
+
+              {/* ── 2FA Section ──────────────────────────────────────── */}
+              <div className="pt-5 border-t border-border/40">
+                <div className="flex items-start justify-between gap-4 mb-4">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl border border-border/60 bg-muted/20 flex items-center justify-center shrink-0">
+                      <Smartphone className="w-4 h-4 text-muted-foreground" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-semibold">Two-Factor Authentication</p>
+                      <p className="text-xs text-muted-foreground/60 mt-0.5">
+                        {user?.twoFactorEnabled ? 'Enabled — your account is protected with 2FA' : 'Add an extra layer of security with Google Authenticator'}
+                      </p>
+                    </div>
+                  </div>
+                  {user?.twoFactorEnabled ? (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shrink-0">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                      Enabled
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-muted/40 text-muted-foreground border border-border/50 shrink-0">
+                      Off
+                    </span>
+                  )}
+                </div>
+
+                <AnimatePresence>
+                  {twoFAMsg && (
+                    <motion.div className="mb-4" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                      <Alert type={twoFAMsg.type} message={twoFAMsg.text} />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
+                {/* Not enabled — show setup flow */}
+                {!user?.twoFactorEnabled && twoFAStep === 'idle' && (
+                  <button
+                    onClick={async () => {
+                      setTwoFAMsg(null); setTwoFALoading(true);
+                      try {
+                        const result = await dispatch(setup2FA()).unwrap();
+                        setTwoFASetupData(result);
+                        setTwoFAStep('qr');
+                      } catch (err) {
+                        setTwoFAMsg({ type: 'error', text: typeof err === 'string' ? err : 'Failed to start 2FA setup' });
+                      } finally { setTwoFALoading(false); }
+                    }}
+                    disabled={twoFALoading}
+                    className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium border border-[#00e5ff]/30 bg-[#00e5ff]/5 hover:bg-[#00e5ff]/10 transition-colors disabled:opacity-50"
+                    style={{ color: '#00e5ff' }}
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    {twoFALoading ? 'Setting up…' : 'Enable 2FA'}
+                  </button>
+                )}
+
+                {/* QR code step */}
+                {twoFAStep === 'qr' && twoFASetupData && (
+                  <motion.div className="space-y-4" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+                    <div className="rounded-xl border border-border/50 bg-muted/10 p-4 space-y-4">
+                      <p className="text-sm text-muted-foreground">
+                        1. Install <strong className="text-foreground">Google Authenticator</strong> or <strong className="text-foreground">Authy</strong> on your phone.
+                      </p>
+                      <p className="text-sm text-muted-foreground">2. Scan this QR code:</p>
+                      <div className="flex justify-center">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={twoFASetupData.qrCodeUrl} alt="2FA QR Code" className="w-40 h-40 rounded-xl border border-border/50" />
+                      </div>
+                      <p className="text-xs text-muted-foreground/60 text-center">Can&apos;t scan? Enter this code manually:</p>
+                      <div className="flex items-center gap-2 bg-muted/30 border border-border/50 rounded-xl px-3 py-2">
+                        <code className="flex-1 text-xs font-mono text-muted-foreground break-all">{twoFASetupData.secret}</code>
+                      </div>
+
+                      {/* Backup codes */}
+                      <div>
+                        <p className="text-sm font-medium mb-2 flex items-center gap-2">
+                          Backup codes
+                          <span className="text-xs text-muted-foreground/60 font-normal">(save these somewhere safe — each can only be used once)</span>
+                        </p>
+                        <div className="grid grid-cols-2 gap-1.5 mb-2">
+                          {twoFASetupData.backupCodes.map((code, i) => (
+                            <code key={i} className="text-xs font-mono bg-muted/30 border border-border/40 rounded-lg px-2.5 py-1.5 text-center text-muted-foreground">{code}</code>
+                          ))}
+                        </div>
+                        <button
+                          onClick={() => {
+                            navigator.clipboard.writeText(twoFASetupData.backupCodes.join('\n'));
+                            setBackupCodesCopied(true);
+                            setTimeout(() => setBackupCodesCopied(false), 2000);
+                          }}
+                          className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          {backupCodesCopied ? 'Copied!' : 'Copy all backup codes'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      onClick={() => setTwoFAStep('confirm')}
+                      className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium border border-[#00e5ff]/30 bg-[#00e5ff]/5 hover:bg-[#00e5ff]/10 transition-colors"
+                      style={{ color: '#00e5ff' }}
+                    >
+                      I&apos;ve scanned the QR code →
+                    </button>
+                    <button onClick={() => setTwoFAStep('idle')} className="text-xs text-muted-foreground/50 hover:text-muted-foreground transition-colors">
+                      Cancel
+                    </button>
+                  </motion.div>
+                )}
+
+                {/* Confirm TOTP step */}
+                {twoFAStep === 'confirm' && twoFASetupData && (
+                  <motion.div className="space-y-4" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+                    <p className="text-sm text-muted-foreground">Enter the 6-digit code from your authenticator app to confirm:</p>
+                    <OtpInput value={twoFACode} onChange={setTwoFACode} disabled={twoFALoading} />
+                    <div className="flex items-center gap-3">
+                      <button
+                        onClick={async () => {
+                          if (twoFACode.length !== 6) return;
+                          setTwoFAMsg(null); setTwoFALoading(true);
+                          try {
+                            await dispatch(verify2FA({ code: twoFACode, backupCodes: twoFASetupData.backupCodes })).unwrap();
+                            setTwoFAMsg({ type: 'success', text: '2FA enabled successfully! Your account is now protected.' });
+                            setTwoFAStep('idle'); setTwoFACode(''); setTwoFASetupData(null);
+                          } catch (err) {
+                            setTwoFAMsg({ type: 'error', text: typeof err === 'string' ? err : 'Invalid code. Please try again.' });
+                            setTwoFACode('');
+                          } finally { setTwoFALoading(false); }
+                        }}
+                        disabled={twoFACode.length !== 6 || twoFALoading}
+                        className="px-4 py-2 rounded-xl text-sm font-medium text-white disabled:opacity-50 transition-all"
+                        style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
+                      >
+                        {twoFALoading ? 'Verifying…' : 'Enable 2FA'}
+                      </button>
+                      <button onClick={() => { setTwoFAStep('qr'); setTwoFACode(''); }} className="text-xs text-muted-foreground/50 hover:text-muted-foreground transition-colors">
+                        ← Back
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+
+                {/* Enabled — show disable option */}
+                {user?.twoFactorEnabled && twoFAStep === 'idle' && (
+                  <button
+                    onClick={() => { setTwoFAMsg(null); setTwoFAStep('disable'); }}
+                    className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium border border-destructive/30 bg-destructive/5 hover:bg-destructive/10 text-destructive transition-colors"
+                  >
+                    Disable 2FA
+                  </button>
+                )}
+
+                {/* Disable confirmation */}
+                {twoFAStep === 'disable' && (
+                  <motion.div className="space-y-4" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+                    <p className="text-sm text-muted-foreground">Enter your password to disable two-factor authentication:</p>
+                    <div className="space-y-1.5">
+                      <PasswordField label="Current Password" value={twoFADisablePwd} onChange={setTwoFADisablePwd} placeholder="Your account password" autoComplete="current-password" />
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <button
+                        onClick={async () => {
+                          if (!twoFADisablePwd) return;
+                          setTwoFAMsg(null); setTwoFALoading(true);
+                          try {
+                            await dispatch(disable2FA({ password: twoFADisablePwd })).unwrap();
+                            setTwoFAMsg({ type: 'success', text: '2FA has been disabled.' });
+                            setTwoFAStep('idle'); setTwoFADisablePwd('');
+                          } catch (err) {
+                            setTwoFAMsg({ type: 'error', text: typeof err === 'string' ? err : 'Failed to disable 2FA' });
+                          } finally { setTwoFALoading(false); }
+                        }}
+                        disabled={!twoFADisablePwd || twoFALoading}
+                        className="px-4 py-2 rounded-xl text-sm font-medium text-white bg-destructive/80 hover:bg-destructive disabled:opacity-50 transition-colors"
+                      >
+                        {twoFALoading ? 'Disabling…' : 'Disable 2FA'}
+                      </button>
+                      <button onClick={() => { setTwoFAStep('idle'); setTwoFADisablePwd(''); }} className="text-xs text-muted-foreground/50 hover:text-muted-foreground transition-colors">
+                        Cancel
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+              </div>
             </div>
           )}
 

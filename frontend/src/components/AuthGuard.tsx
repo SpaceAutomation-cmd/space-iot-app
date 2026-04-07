@@ -29,7 +29,7 @@ export function AuthGuard({ children }: AuthGuardProps) {
   const router = useRouter();
   const pathname = usePathname();
   const dispatch = useDispatch<AppDispatch>();
-  const { isAuthenticated, token, loading } = useSelector((state: RootState) => state.auth);
+  const { isAuthenticated, token, loading, user } = useSelector((state: RootState) => state.auth);
   const [isInitialized, setIsInitialized] = useState(false);
   const validatedTokenRef = useRef<string | null>(null);
 
@@ -70,11 +70,15 @@ export function AuthGuard({ children }: AuthGuardProps) {
     if (isProtectedRoute && !storedToken && !loading) {
       router.push(`/login?redirect=${encodeURIComponent(pathname || '/dashboard')}`);
     }
+    // Redirect unverified users to OTP page (edge case: cached token with unverified email)
+    else if (isProtectedRoute && storedToken && user?.isEmailVerified === false) {
+      router.replace(`/verify-otp?email=${encodeURIComponent(user.email)}&type=email_verification`);
+    }
     // Redirect to dashboard if already authenticated and trying to access auth routes
     else if (isAuthRoute && storedToken) {
       router.push('/dashboard');
     }
-  }, [isAuthenticated, isProtectedRoute, isAdminRoute, isAuthRoute, token, pathname, router, loading, isInitialized]);
+  }, [isAuthenticated, isProtectedRoute, isAdminRoute, isAuthRoute, token, pathname, router, loading, isInitialized, user]);
 
   // Show nothing while initializing to prevent flash
   if (!isInitialized && isProtectedRoute) {

@@ -7,7 +7,7 @@ import Link from 'next/link'
 import { Menu, X, ChevronRight, ChevronDown, LogOut, Settings, LayoutDashboard, Crown } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ThemeToggle } from '@/components/ThemeToggle'
-import { logout } from '@/store/slices/authSlice'
+import { logoutUser } from '@/store/slices/authSlice'
 import { RootState } from '@/store/store'
 import { AppDispatch } from '@/store/store'
 import { motion, AnimatePresence, useMotionValue, useSpring, useScroll } from 'framer-motion'
@@ -113,7 +113,7 @@ export function Navbar() {
   }, [isUserMenuOpen])
 
   const handleLogout = () => {
-    dispatch(logout())
+    dispatch(logoutUser())
     router.push('/')
   }
 

@@ -100,6 +100,11 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   operator:              'OWS',
 };
 
+export interface IRefreshToken {
+  token: string;   // SHA-256 hash of the raw token
+  expiresAt: Date;
+}
+
 export interface IUser extends mongoose.Document {
   email: string;
   password?: string;
@@ -120,9 +125,25 @@ export interface IUser extends mongoose.Document {
   purposeType?: PurposeType;
   purposeDescription?: string;
   subpagePermissions: string[];
+  // ── Email / phone verification ──────────────────────────────────────────
+  isEmailVerified: boolean;
+  isPhoneVerified: boolean;
+  // ── Two-factor authentication (TOTP) ────────────────────────────────────
+  twoFactorEnabled: boolean;
+  twoFactorSecret?: string;       // TOTP secret (never sent to client)
+  twoFactorBackupCodes: string[]; // hashed backup codes (never sent to client)
+  // ── Password reset ───────────────────────────────────────────────────────
+  passwordResetToken?: string;    // SHA-256 hash of raw token
+  passwordResetExpires?: Date;
+  // ── Refresh tokens (max 5 rolling) ──────────────────────────────────────
+  refreshTokens: IRefreshToken[];
+  // ── Brute-force lockout ──────────────────────────────────────────────────
+  loginAttempts: number;
+  lockUntil?: Date;
   createdAt: Date;
   updatedAt: Date;
   comparePassword(candidatePassword: string): Promise<boolean>;
+  isLocked(): boolean;
   toJSON(): any;
 }
 
@@ -168,7 +189,7 @@ const userSchema = new mongoose.Schema({
   },
   permissions: {
     type: [String],
-    default: ['dashboard']
+    default: []
   },
   isActive: {
     type: Boolean,
@@ -214,7 +235,53 @@ const userSchema = new mongoose.Schema({
   subpagePermissions: {
     type: [String],
     default: []
-  }
+  },
+  // ── Email / phone verification ─────────────────────────────────────────
+  isEmailVerified: {
+    type: Boolean,
+    default: false,
+  },
+  isPhoneVerified: {
+    type: Boolean,
+    default: false,
+  },
+  // ── Two-factor authentication ──────────────────────────────────────────
+  twoFactorEnabled: {
+    type: Boolean,
+    default: false,
+  },
+  twoFactorSecret: {
+    type: String,
+  },
+  twoFactorBackupCodes: {
+    type: [String],
+    default: [],
+  },
+  // ── Password reset ─────────────────────────────────────────────────────
+  passwordResetToken: {
+    type: String,
+  },
+  passwordResetExpires: {
+    type: Date,
+  },
+  // ── JWT refresh tokens (max 5) ─────────────────────────────────────────
+  refreshTokens: {
+    type: [
+      {
+        token: { type: String, required: true },
+        expiresAt: { type: Date, required: true },
+      }
+    ],
+    default: [],
+  },
+  // ── Brute-force lockout ────────────────────────────────────────────────
+  loginAttempts: {
+    type: Number,
+    default: 0,
+  },
+  lockUntil: {
+    type: Date,
+  },
 }, {
   timestamps: true
 });
@@ -251,11 +318,21 @@ userSchema.methods.comparePassword = async function (candidatePassword: string):
   return bcrypt.compare(candidatePassword, this.password);
 };
 
+userSchema.methods.isLocked = function (): boolean {
+  return !!(this.lockUntil && this.lockUntil > new Date());
+};
+
 userSchema.methods.toJSON = function () {
   const obj = this.toObject();
+  // Never expose secrets to the client
   delete obj.password;
   delete obj.__v;
-  delete obj.googleId; // OAuth identity should not be exposed to frontend
+  delete obj.googleId;
+  delete obj.twoFactorSecret;
+  delete obj.twoFactorBackupCodes;
+  delete obj.passwordResetToken;
+  delete obj.passwordResetExpires;
+  delete obj.refreshTokens;
   return obj;
 };
 

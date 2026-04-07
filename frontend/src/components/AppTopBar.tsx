@@ -12,7 +12,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import Link from 'next/link';
 import { RootState } from '@/store/store';
 import { AppDispatch } from '@/store/store';
-import { logout } from '@/store/slices/authSlice';
+import { logoutUser } from '@/store/slices/authSlice';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { PagePermission, useRole } from '@/hooks/useRole';
 
@@ -174,7 +174,7 @@ export function AppTopBar() {
   }, [commandOpen]);
 
   const handleLogout = () => {
-    dispatch(logout());
+    dispatch(logoutUser());
     router.push('/login');
   };
 

@@ -59,7 +59,7 @@ const onPressSchema = z.object({
 });
 
 export const addWidgetSchema = z.object({
-  type:     z.enum(['gauge', 'value', 'chart', 'button', 'switch', 'slider', 'led', 'terminal']),
+  type:     z.enum(['gauge', 'value', 'chart', 'button', 'switch', 'slider', 'led', 'terminal', 'bar-chart', 'stat', 'progress', 'map']),
   label:    z.string().max(80).optional(),
   color:    hexColor,
   backgroundColor: hexColor,
@@ -76,6 +76,7 @@ export const addWidgetSchema = z.object({
   sliderStep: z.number().positive().optional(),
   dataSource: dataSourceSchema.optional(),
   onPress:    onPressSchema.optional(),
+  notes:      z.string().max(500).optional(),
   layout: z.object({
     i: z.string().optional(),
     x: z.number().int().min(0),
