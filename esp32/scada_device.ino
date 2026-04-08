@@ -420,9 +420,12 @@ bool connectMQTT() {
 }
 
 void publishData() {
-  if (!mqttClient.connected()) return;
+  if (!mqttClient.connected()) {
+    Serial.println("[UPLINK] Skip — MQTT not connected");
+    return;
+  }
 
-  StaticJsonDocument<384> doc;
+  StaticJsonDocument<512> doc;
   doc["deviceId"]  = deviceId;
   doc["ts"]        = millis();
   doc["pressure"]  = pressureBar;
@@ -436,9 +439,11 @@ void publishData() {
   JsonArray inputs = doc.createNestedArray("inputs");
   for (int i = 0; i < 7; i++) inputs.add(inputState[i]);
 
-  char buf[384];
+  char buf[512];
   serializeJson(doc, buf);
-  mqttClient.publish(topicData, buf);
+  bool ok = mqttClient.publish(topicData, buf);
+  Serial.printf("[UPLINK] %s → %s (pressure=%.2f rssi=%d)\n",
+    ok ? "OK" : "FAIL", topicData, pressureBar, WiFi.RSSI());
 }
 
 void publishHeartbeat() {
