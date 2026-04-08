@@ -99,10 +99,18 @@ export default function DeviceScadaPage() {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevRelays  = useRef<boolean[]>([]);               // for optimistic rollback
 
-  const headers = useCallback((): Record<string, string> => ({
-    'Content-Type': 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  }), [token]);
+  // Read token from localStorage directly to avoid Redux hydration race condition
+  const getToken = useCallback(() =>
+    token || (typeof window !== 'undefined' ? localStorage.getItem('token') : null),
+  [token]);
+
+  const headers = useCallback((): Record<string, string> => {
+    const t = getToken();
+    return {
+      'Content-Type': 'application/json',
+      ...(t ? { Authorization: `Bearer ${t}` } : {}),
+    };
+  }, [getToken]);
 
   // ── Live "last seen" clock ────────────────────────────────────────────────
   useEffect(() => {
@@ -150,9 +158,10 @@ export default function DeviceScadaPage() {
   // ── Socket.io ─────────────────────────────────────────────────────────────
   useEffect(() => {
     if (!id) return;
+    const t = getToken();
     const socket = io(SOCKET_CONFIG.URL, {
       ...SOCKET_CONFIG.OPTIONS,
-      auth: token ? { token } : undefined,
+      auth: t ? { token: t } : undefined,
     });
     socketRef.current = socket;
 
@@ -190,7 +199,7 @@ export default function DeviceScadaPage() {
       socket.emit('leave', `device_${id}`);
       socket.disconnect();
     };
-  }, [id, token]);
+  }, [id, getToken]);
 
   // ── Control ───────────────────────────────────────────────────────────────
   const sendControl = useCallback(async (payload: Record<string, unknown>) => {
