@@ -7,7 +7,7 @@ import { RootState } from '@/store/store';
 import { API_ENDPOINTS, SOCKET_CONFIG } from '@/lib/config';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, ReferenceLine } from 'recharts';
 import { io, Socket } from 'socket.io-client';
-import { ArrowLeft, Download, RefreshCw, Wifi, WifiOff, Activity } from 'lucide-react';
+import { ArrowLeft, Download, RefreshCw, Wifi, WifiOff, Activity, RotateCcw } from 'lucide-react';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -92,8 +92,10 @@ export default function DeviceScadaPage() {
   const [isOnline,     setIsOnline]     = useState(false);
   const [loading,      setLoading]      = useState(true);
   const [socketOk,     setSocketOk]     = useState(false);
-  const [pendingRelay, setPendingRelay] = useState<number | null>(null);
-  const [tick,         setTick]         = useState(0);     // for live "last seen" re-render
+  const [pendingRelay,  setPendingRelay]  = useState<number | null>(null);
+  const [tick,          setTick]          = useState(0);
+  const [wifiResetOpen, setWifiResetOpen] = useState(false);
+  const [wifiResetting, setWifiResetting] = useState(false);
 
   const socketRef   = useRef<Socket | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -239,6 +241,12 @@ export default function DeviceScadaPage() {
     debounceRef.current = setTimeout(() => sendControl({ setpoint: val }), 300);
   };
 
+  const handleWifiReset = async () => {
+    setWifiResetting(true);
+    await sendControl({ cmd: 'reset_wifi' });
+    setTimeout(() => { setWifiResetting(false); setWifiResetOpen(false); }, 2000);
+  };
+
   // ── Chart data ────────────────────────────────────────────────────────────
   const chartData = history.map(h => ({
     t: new Date(h.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
@@ -319,8 +327,17 @@ export default function DeviceScadaPage() {
           <button
             onClick={loadDevice}
             className="p-1.5 rounded-lg border border-border/30 bg-white/04 text-muted-foreground/50 hover:text-foreground hover:bg-white/08 transition-colors"
+            title="Refresh"
           >
             <RefreshCw className="h-3.5 w-3.5" />
+          </button>
+          {/* Change WiFi */}
+          <button
+            onClick={() => setWifiResetOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-amber-500/30 bg-amber-500/05 text-[11px] text-amber-400/70 hover:text-amber-400 hover:bg-amber-500/10 transition-colors"
+            title="Change WiFi credentials"
+          >
+            <RotateCcw className="h-3 w-3" /> Change WiFi
           </button>
         </div>
       </div>
@@ -489,6 +506,36 @@ export default function DeviceScadaPage() {
           })}
         </div>
       </div>
+
+      {/* ── Change WiFi confirmation modal ──────────────────────────── */}
+      {wifiResetOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <div className="bg-card border border-border/50 rounded-2xl shadow-2xl p-6 max-w-sm w-full">
+            <h3 className="font-bold text-base mb-2">Change WiFi Network?</h3>
+            <p className="text-sm text-muted-foreground mb-1">
+              This will send a command to the ESP32 to clear its WiFi credentials and restart into setup mode.
+            </p>
+            <p className="text-xs text-amber-400/70 mb-6">
+              The device will go offline and broadcast <span className="font-mono font-semibold">SpaceIoT_Setup</span> hotspot. Connect to it and open <span className="font-mono">192.168.10.1</span> to enter new WiFi credentials.
+            </p>
+            <div className="flex justify-end gap-3">
+              <button
+                onClick={() => setWifiResetOpen(false)}
+                className="px-4 py-2 text-sm rounded-lg border border-border/50 hover:bg-muted transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleWifiReset}
+                disabled={wifiResetting}
+                className="px-4 py-2 text-sm font-medium bg-amber-500/15 text-amber-400 border border-amber-500/30 rounded-lg hover:bg-amber-500/25 transition-colors disabled:opacity-50"
+              >
+                {wifiResetting ? 'Sending…' : 'Reset WiFi'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

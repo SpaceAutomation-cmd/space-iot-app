@@ -375,6 +375,28 @@ void onMqttMessage(char* topic, byte* payload, unsigned int len) {
     dacWrite(DAC_PIN, dacVal);
     Serial.printf("[CTRL] Setpoint → %.2f bar\n", setPoint);
   }
+
+  // Remote WiFi reset: {"cmd": "reset_wifi"} — clears creds and opens portal
+  if (doc["cmd"] == "reset_wifi") {
+    Serial.println("[CTRL] WiFi reset command received — clearing credentials");
+    mqttClient.publish(topicOnline, "false", true);
+    mqttClient.disconnect();
+    delay(200);
+    prefs.begin("wifi", false);
+    prefs.clear();
+    prefs.end();
+    Serial.println("[CTRL] Restarting into config portal...");
+    delay(500);
+    ESP.restart();
+  }
+
+  // Remote reboot: {"cmd": "reboot"}
+  if (doc["cmd"] == "reboot") {
+    Serial.println("[CTRL] Reboot command received");
+    mqttClient.publish(topicOnline, "false", true);
+    delay(200);
+    ESP.restart();
+  }
 }
 
 bool connectMQTT() {
