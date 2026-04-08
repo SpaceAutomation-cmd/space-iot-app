@@ -19,6 +19,9 @@ const adminOnlyRoutes = ['/admin'];
 // Routes that should redirect to dashboard if already authenticated
 const authRoutes = ['/login', '/register'];
 
+// Routes that bypass all auth redirects (OTP flow pages)
+const bypassRoutes = ['/verify-otp', '/forgot-password', '/reset-password'];
+
 // Helper to check localStorage directly
 const getStoredToken = (): string | null => {
   if (typeof window === 'undefined') return null;
@@ -36,6 +39,7 @@ export function AuthGuard({ children }: AuthGuardProps) {
   const isProtectedRoute = protectedRoutes.some(route => pathname?.startsWith(route));
   const isAdminRoute = adminOnlyRoutes.some(route => pathname?.startsWith(route));
   const isAuthRoute = authRoutes.some(route => pathname?.startsWith(route));
+  const isBypassRoute = bypassRoutes.some(route => pathname?.startsWith(route));
 
   // Initialize auth state from localStorage on mount
   useEffect(() => {
@@ -63,6 +67,8 @@ export function AuthGuard({ children }: AuthGuardProps) {
   // Handle redirects - check localStorage directly to avoid race conditions
   useEffect(() => {
     if (!isInitialized) return;
+    // Never redirect away from OTP / forgot-password / reset-password pages
+    if (isBypassRoute) return;
 
     const storedToken = getStoredToken();
 
@@ -70,15 +76,11 @@ export function AuthGuard({ children }: AuthGuardProps) {
     if (isProtectedRoute && !storedToken && !loading) {
       router.push(`/login?redirect=${encodeURIComponent(pathname || '/dashboard')}`);
     }
-    // Redirect unverified users to OTP page (edge case: cached token with unverified email)
-    else if (isProtectedRoute && storedToken && user?.isEmailVerified === false) {
-      router.replace(`/verify-otp?email=${encodeURIComponent(user.email)}&type=email_verification`);
-    }
     // Redirect to dashboard if already authenticated and trying to access auth routes
     else if (isAuthRoute && storedToken) {
       router.push('/dashboard');
     }
-  }, [isAuthenticated, isProtectedRoute, isAdminRoute, isAuthRoute, token, pathname, router, loading, isInitialized, user]);
+  }, [isAuthenticated, isProtectedRoute, isAdminRoute, isAuthRoute, isBypassRoute, token, pathname, router, loading, isInitialized, user]);
 
   // Show nothing while initializing to prevent flash
   if (!isInitialized && isProtectedRoute) {

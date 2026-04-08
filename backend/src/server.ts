@@ -100,6 +100,11 @@ const corsOptions = {
       return callback(null, true);
     }
 
+    // Allow all Vercel preview deployments (*.vercel.app)
+    if (origin.match(/^https:\/\/[a-zA-Z0-9-]+(\.vercel\.app)$/)) {
+      return callback(null, true);
+    }
+
     if (allowedOrigins.includes(origin)) {
       callback(null, true);
     } else {
