@@ -715,13 +715,7 @@ io.on('connection', (socket) => {
   });
 });
 
-// Connect to MongoDB
-mongoose.connect(config.mongodbUri)
-  .then(async () => {
-    console.log('Connected to MongoDB');
-    await seedDefaultRoles();
-  })
-  .catch((err) => console.error('MongoDB connection error:', err));
+// MongoDB connection is awaited in startServer() below
 
 // ============================================================
 // ===== HEALTH CHECK ENDPOINT =====
@@ -814,6 +808,17 @@ app.use('/api/console/dashboards', consoleDashboardRoutes);
 // ============================================================
 
 async function startServer() {
+  // Connect to MongoDB first
+  try {
+    console.log('Connecting to MongoDB...');
+    await mongoose.connect(config.mongodbUri);
+    console.log('Connected to MongoDB');
+    await seedDefaultRoles();
+  } catch (mongoErr) {
+    console.error('MongoDB connection error:', mongoErr);
+    throw mongoErr; // Fail startup if MongoDB is unavailable
+  }
+
   // Initialize MQTT
   await setupMqtt();
 
