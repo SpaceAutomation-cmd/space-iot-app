@@ -37,7 +37,7 @@
 // Production defaults — overridden by NVS values set via portal
 #define BACKEND_URL_DEFAULT  "https://api.spaceautotech.com"
 #define MQTT_BROKER_DEFAULT  "api.spaceautotech.com"
-#define MQTT_PORT            1883
+#define MQTT_PORT            8883   // HiveMQ Cloud uses TLS on 8883
 
 #define UPLINK_INTERVAL_MS 5000     // sensor publish every 5s
 #define HEARTBEAT_MS       10000    // online ping every 10s
@@ -55,10 +55,10 @@ const int RESET_PIN      = 13;
 // ─── State ────────────────────────────────────────────────────────────────────
 
 Preferences prefs;
-WebServer   apServer(80);
-DNSServer   dnsServer;
-WiFiClient  wifiClient;
-PubSubClient mqttClient(wifiClient);
+WebServer         apServer(80);
+DNSServer         dnsServer;
+WiFiClientSecure  wifiClientSecure;
+PubSubClient      mqttClient(wifiClientSecure);
 
 String storedSSID     = "";
 String storedPass     = "";
@@ -66,6 +66,8 @@ String deviceId       = "";
 String apiKey         = "";
 String backendUrl     = BACKEND_URL_DEFAULT;
 String mqttHost       = MQTT_BROKER_DEFAULT;
+String mqttUser       = "";
+String mqttPass       = "";
 
 bool   relayState[8]  = {false};
 bool   inputState[7]  = {false};
@@ -299,17 +301,29 @@ bool registerWithBackend() {
 
   if (code == 200 || code == 201) {
     String resp = http.getString();
-    StaticJsonDocument<256> doc;
+    StaticJsonDocument<512> doc;
     if (deserializeJson(doc, resp) == DeserializationError::Ok) {
       deviceId = doc["deviceId"].as<String>();
       apiKey   = doc["apiKey"].as<String>();
 
+      // Save MQTT broker credentials returned by backend
+      if (doc.containsKey("mqttBroker") && doc["mqttBroker"].as<String>().length() > 0)
+        mqttHost = doc["mqttBroker"].as<String>();
+      if (doc.containsKey("mqttUser") && doc["mqttUser"].as<String>().length() > 0)
+        mqttUser = doc["mqttUser"].as<String>();
+      if (doc.containsKey("mqttPassword") && doc["mqttPassword"].as<String>().length() > 0)
+        mqttPass = doc["mqttPassword"].as<String>();
+
       prefs.begin("device", false);
       prefs.putString("deviceId", deviceId);
       prefs.putString("apiKey",   apiKey);
+      prefs.putString("mqttUser", mqttUser);
+      prefs.putString("mqttPass", mqttPass);
+      prefs.putString("mqttHost", mqttHost);
       prefs.end();
 
       Serial.println("[REG] Registered: " + deviceId);
+      Serial.println("[REG] MQTT broker: " + mqttHost);
       http.end();
       return true;
     }
@@ -371,15 +385,23 @@ bool connectMQTT() {
   lastMqttTry = now;
 
   Serial.println("[MQTT] Connecting...");
+  wifiClientSecure.setInsecure();   // skip cert validation (required for HiveMQ TLS)
   mqttClient.setServer(mqttHost.c_str(), MQTT_PORT);
   mqttClient.setCallback(onMqttMessage);
-  mqttClient.setKeepAlive(30);
+  mqttClient.setKeepAlive(60);
+  mqttClient.setBufferSize(512);
+
+  // Use HiveMQ credentials if available, fallback to deviceId/apiKey
+  const char* user = mqttUser.length() > 0 ? mqttUser.c_str() : deviceId.c_str();
+  const char* pass = mqttPass.length() > 0 ? mqttPass.c_str() : apiKey.c_str();
+
+  Serial.printf("[MQTT] Host: %s Port: %d User: %s\n", mqttHost.c_str(), MQTT_PORT, user);
 
   // Last will: mark device offline on unexpected disconnect
   bool ok = mqttClient.connect(
     deviceId.c_str(),
-    deviceId.c_str(),
-    apiKey.c_str(),
+    user,
+    pass,
     topicOnline, 0, true, "false"
   );
 
@@ -507,7 +529,12 @@ void setup() {
   prefs.begin("device", true);
   deviceId = prefs.getString("deviceId", "");
   apiKey   = prefs.getString("apiKey",   "");
+  mqttUser = prefs.getString("mqttUser", "");
+  mqttPass = prefs.getString("mqttPass", "");
+  String savedMqttHost = prefs.getString("mqttHost", "");
   prefs.end();
+  // Use saved MQTT host from registration if available (overrides config-portal value)
+  if (savedMqttHost.length() > 0) mqttHost = savedMqttHost;
 
   prefs.begin("config", true);
   backendUrl = prefs.getString("backendUrl", BACKEND_URL_DEFAULT);

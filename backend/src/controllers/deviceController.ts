@@ -171,8 +171,15 @@ export const registerDevice = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'MAC address is required' });
     }
 
-    const mqttBroker = process.env.MQTT_BROKER_HOST || process.env.BACKEND_HOST || 'localhost';
-    const mqttPort   = Number(process.env.MQTT_PORT) || 1883;
+    // Strip protocol prefix from MQTT_BROKER_URL to get bare hostname for ESP32
+    const rawBrokerUrl = process.env.MQTT_BROKER_URL || '';
+    const mqttBroker = rawBrokerUrl.replace(/^mqtts?:\/\//, '')
+      || process.env.MQTT_BROKER_HOST
+      || process.env.BACKEND_HOST
+      || 'localhost';
+    const mqttPort     = Number(process.env.MQTT_PORT) || 1883;
+    const mqttUser     = process.env.MQTT_USERNAME || '';
+    const mqttPassword = process.env.MQTT_PASSWORD || '';
 
     let device = await Device.findOne({ macAddress: mac }).select('+apiKey');
 
@@ -189,11 +196,12 @@ export const registerDevice = async (req: Request, res: Response) => {
       await device.save();
 
       return res.json({
-        deviceId:   device._id,
-        apiKey:     device.apiKey,
+        deviceId:    device._id,
+        apiKey:      device.apiKey,
         mqttBroker,
         mqttPort,
-        mqttUser:   device._id.toString(),
+        mqttUser,
+        mqttPassword,
       });
     }
 
@@ -218,11 +226,12 @@ export const registerDevice = async (req: Request, res: Response) => {
     await device.save();
 
     return res.status(201).json({
-      deviceId:   device._id,
-      apiKey:     plainApiKey,
+      deviceId:    device._id,
+      apiKey:      plainApiKey,
       mqttBroker,
       mqttPort,
-      mqttUser:   device._id.toString(),
+      mqttUser,
+      mqttPassword,
     });
   } catch (error) {
     console.error('Error registering device:', error);
