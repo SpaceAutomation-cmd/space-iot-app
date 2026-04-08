@@ -52,16 +52,17 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" suppressHydrationWarning className="scroll-smooth">
+    <html lang="en" suppressHydrationWarning>
       <head>
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <link rel="icon" type="image/png" href="/icon.png" sizes="any" />
       </head>
       <body className={`${fontSans.variable} font-sans antialiased`}>
         <Providers>
-          <LenisProvider>
+          {/* Temporarily disabled Lenis to debug scrolling issues */}
+          {/* <LenisProvider> */}
             {children}
-          </LenisProvider>
+          {/* </LenisProvider> */}
         </Providers>
       </body>
     </html>
