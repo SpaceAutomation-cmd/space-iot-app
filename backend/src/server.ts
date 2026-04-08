@@ -112,6 +112,30 @@ const corsOptions = {
   allowedHeaders: ['Content-Type', 'Authorization', 'X-API-Key']
 };
 
+// Health check endpoint BEFORE CORS (for Railway/load balancers without Origin header)
+app.get('/api/health', async (req, res) => {
+  let mqttConnected = false;
+  if (config.mqttMode === 'aws') {
+    mqttConnected = awsIotService.isConnected();
+  } else if (config.mqttMode === 'cloud') {
+    mqttConnected = cloudMqttClient?.connected ?? false;
+  } else {
+    const mqttClientInstance = app.get('mqttClient');
+    mqttConnected = mqttClientInstance?.connected ?? false;
+  }
+
+  res.json({
+    status: 'ok',
+    timestamp: new Date().toISOString(),
+    environment: config.nodeEnv,
+    services: {
+      database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
+      mqtt: mqttConnected ? 'connected' : 'disconnected'
+    },
+    version: process.env.npm_package_version || '1.0.0'
+  });
+});
+
 app.use(cors(corsOptions));
 app.use(express.json());
 
@@ -720,29 +744,6 @@ io.on('connection', (socket) => {
 // ============================================================
 // ===== HEALTH CHECK ENDPOINT =====
 // ============================================================
-
-app.get('/api/health', async (req, res) => {
-  let mqttConnected = false;
-  if (config.mqttMode === 'aws') {
-    mqttConnected = awsIotService.isConnected();
-  } else if (config.mqttMode === 'cloud') {
-    mqttConnected = cloudMqttClient?.connected ?? false;
-  } else {
-    const mqttClientInstance = app.get('mqttClient');
-    mqttConnected = mqttClientInstance?.connected ?? false;
-  }
-
-  res.json({
-    status: 'ok',
-    timestamp: new Date().toISOString(),
-    environment: config.nodeEnv,
-    services: {
-      database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
-      mqtt: mqttConnected ? 'connected' : 'disconnected'
-    },
-    version: process.env.npm_package_version || '1.0.0'
-  });
-});
 
 // ============================================================
 // ===== DEBUG ENDPOINTS (Development Only) =====
