@@ -531,6 +531,13 @@ void setup() {
   storedPass = prefs.getString("pass", "");
   prefs.end();
 
+  // Load config-portal settings first (lower priority)
+  prefs.begin("config", true);
+  backendUrl = prefs.getString("backendUrl", BACKEND_URL_DEFAULT);
+  mqttHost   = prefs.getString("mqttHost",   MQTT_BROKER_DEFAULT);
+  prefs.end();
+
+  // Load registration credentials — mqttHost from here overrides portal value
   prefs.begin("device", true);
   deviceId = prefs.getString("deviceId", "");
   apiKey   = prefs.getString("apiKey",   "");
@@ -538,16 +545,10 @@ void setup() {
   mqttPass = prefs.getString("mqttPass", "");
   String savedMqttHost = prefs.getString("mqttHost", "");
   prefs.end();
-  // Use saved MQTT host from registration if available (overrides config-portal value)
   if (savedMqttHost.length() > 0) mqttHost = savedMqttHost;
 
-  prefs.begin("config", true);
-  backendUrl = prefs.getString("backendUrl", BACKEND_URL_DEFAULT);
-  mqttHost   = prefs.getString("mqttHost",   MQTT_BROKER_DEFAULT);
-  prefs.end();
-
   Serial.println("[CFG] Backend: " + backendUrl);
-  Serial.println("[CFG] MQTT:    " + mqttHost);
+  Serial.println("[CFG] MQTT:    " + mqttHost);  // shows final resolved host
 
   // No WiFi creds → start config portal
   if (storedSSID.length() == 0) {
