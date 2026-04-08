@@ -1,0 +1,113 @@
+<h2>System Architecture</h2>
+<p class="subtitle">End-to-end flow from ESP32 to SCADA dashboard</p>
+
+<div style="font-family:monospace;font-size:12px;line-height:1.8;background:#060b18;border:1px solid rgba(0,229,255,0.15);border-radius:12px;padding:24px;color:rgba(255,255,255,0.8);">
+
+  <div style="display:grid;grid-template-columns:1fr auto 1fr auto 1fr;gap:0;align-items:start;">
+
+    <!-- ESP32 -->
+    <div style="background:#0d1525;border:1px solid rgba(0,229,255,0.3);border-radius:10px;padding:16px;">
+      <div style="color:#00e5ff;font-weight:700;font-size:13px;margin-bottom:12px;">📟 ESP32 FIRMWARE</div>
+      <div style="color:rgba(255,255,255,0.5);font-size:10px;margin-bottom:8px;text-transform:uppercase;letter-spacing:1px;">Boot sequence</div>
+      <div style="padding:6px;margin-bottom:4px;background:rgba(0,229,255,0.06);border-radius:4px;font-size:11px;">1. Try stored WiFi creds</div>
+      <div style="padding:6px;margin-bottom:4px;background:rgba(0,229,255,0.06);border-radius:4px;font-size:11px;">2. Fail → AP mode (scan portal)</div>
+      <div style="padding:6px;margin-bottom:4px;background:rgba(0,229,255,0.06);border-radius:4px;font-size:11px;">3. Save creds → restart</div>
+      <div style="padding:6px;margin-bottom:4px;background:rgba(34,197,94,0.1);border:1px solid rgba(34,197,94,0.2);border-radius:4px;font-size:11px;color:#22c55e;">4. POST /api/devices/register</div>
+      <div style="padding:6px;margin-bottom:4px;background:rgba(0,229,255,0.06);border-radius:4px;font-size:11px;">5. Connect MQTT broker</div>
+      <div style="margin-top:12px;color:rgba(255,255,255,0.5);font-size:10px;text-transform:uppercase;letter-spacing:1px;">Sensors</div>
+      <div style="margin-top:6px;font-size:11px;color:rgba(255,255,255,0.6);">• 8 relay outputs (GPIO)</div>
+      <div style="font-size:11px;color:rgba(255,255,255,0.6);">• 7 digital inputs (GPIO)</div>
+      <div style="font-size:11px;color:rgba(255,255,255,0.6);">• Pressure (ADC pin 34)</div>
+      <div style="font-size:11px;color:rgba(255,255,255,0.6);">• DAC setpoint (pin 25)</div>
+      <div style="margin-top:12px;color:rgba(255,255,255,0.5);font-size:10px;text-transform:uppercase;letter-spacing:1px;">MQTT topics</div>
+      <div style="margin-top:6px;font-size:10px;color:#00e5ff;">→ devices/{mac}/data</div>
+      <div style="font-size:10px;color:#00e5ff;">→ devices/{mac}/online</div>
+      <div style="font-size:10px;color:#f59e0b;">← devices/{mac}/control</div>
+    </div>
+
+    <!-- Arrow 1 -->
+    <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 12px;margin-top:60px;">
+      <div style="color:#00e5ff;font-size:18px;">⟷</div>
+      <div style="color:rgba(255,255,255,0.3);font-size:9px;text-align:center;margin-top:4px;">MQTT<br/>TCP 1883</div>
+    </div>
+
+    <!-- Backend -->
+    <div style="background:#0d1525;border:1px solid rgba(99,102,241,0.3);border-radius:10px;padding:16px;">
+      <div style="color:#818cf8;font-weight:700;font-size:13px;margin-bottom:12px;">⚙️ BACKEND (Express)</div>
+
+      <div style="color:rgba(255,255,255,0.5);font-size:10px;margin-bottom:8px;text-transform:uppercase;letter-spacing:1px;">New endpoints</div>
+      <div style="padding:5px 8px;margin-bottom:3px;background:rgba(34,197,94,0.08);border-left:2px solid #22c55e;font-size:10px;color:#22c55e;">POST /api/devices/register</div>
+      <div style="padding:5px 8px;margin-bottom:3px;background:rgba(99,102,241,0.08);border-left:2px solid #818cf8;font-size:10px;color:#818cf8;">GET /api/devices/:id/history</div>
+      <div style="padding:5px 8px;margin-bottom:8px;background:rgba(99,102,241,0.08);border-left:2px solid #818cf8;font-size:10px;color:#818cf8;">GET /api/devices/:id/history/export</div>
+
+      <div style="color:rgba(255,255,255,0.5);font-size:10px;margin-bottom:8px;text-transform:uppercase;letter-spacing:1px;">MQTT broker (Aedes)</div>
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);">• Receives /data → saves DeviceData</div>
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);">• Receives /online → updates status</div>
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);">• Publishes /control commands</div>
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);">• Heartbeat timeout (15s)</div>
+
+      <div style="color:rgba(255,255,255,0.5);font-size:10px;margin-top:12px;margin-bottom:8px;text-transform:uppercase;letter-spacing:1px;">New MongoDB collections</div>
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);">• DeviceData (time-series)</div>
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);">  – deviceId, timestamp, pressure,</div>
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);">    relays[8], inputs[7], rssi</div>
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);">• Device.apiKey field (new)</div>
+    </div>
+
+    <!-- Arrow 2 -->
+    <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 12px;margin-top:60px;">
+      <div style="color:#818cf8;font-size:18px;">⟷</div>
+      <div style="color:rgba(255,255,255,0.3);font-size:9px;text-align:center;margin-top:4px;">Socket.io<br/>REST API</div>
+    </div>
+
+    <!-- Frontend -->
+    <div style="background:#0d1525;border:1px solid rgba(245,158,11,0.3);border-radius:10px;padding:16px;">
+      <div style="color:#f59e0b;font-weight:700;font-size:13px;margin-bottom:12px;">🖥 FRONTEND (Next.js)</div>
+
+      <div style="color:rgba(255,255,255,0.5);font-size:10px;margin-bottom:8px;text-transform:uppercase;letter-spacing:1px;">New page</div>
+      <div style="padding:5px 8px;margin-bottom:8px;background:rgba(245,158,11,0.08);border-left:2px solid #f59e0b;font-size:10px;color:#f59e0b;">/devices/:id — SCADA view</div>
+
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);margin-bottom:3px;">• Pressure graph (Recharts, live)</div>
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);margin-bottom:3px;">• 8 relay toggle grid</div>
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);margin-bottom:3px;">• 7 input status indicators</div>
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);margin-bottom:8px;">• Setpoint slider + DAC</div>
+
+      <div style="color:rgba(255,255,255,0.5);font-size:10px;margin-bottom:8px;text-transform:uppercase;letter-spacing:1px;">New console widgets</div>
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);margin-bottom:3px;">• RelayGridWidget (8-relay grid)</div>
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);margin-bottom:3px;">• InputStatusWidget (7 inputs)</div>
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);">• PressureGaugeWidget</div>
+
+      <div style="color:rgba(255,255,255,0.5);font-size:10px;margin-top:12px;margin-bottom:8px;text-transform:uppercase;letter-spacing:1px;">Real-time</div>
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);">Socket.io: deviceData event</div>
+      <div style="font-size:10px;color:rgba(255,255,255,0.6);">→ updates graph + relay state</div>
+    </div>
+  </div>
+
+  <!-- Data flow row -->
+  <div style="margin-top:20px;padding:16px;background:rgba(0,229,255,0.03);border:1px solid rgba(0,229,255,0.08);border-radius:8px;">
+    <div style="color:rgba(255,255,255,0.5);font-size:10px;text-transform:uppercase;letter-spacing:1px;margin-bottom:10px;">Data flow (uplink)</div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span style="background:rgba(0,229,255,0.1);border-radius:4px;padding:4px 8px;font-size:10px;color:#00e5ff;">ESP32 reads sensors (1s)</span>
+      <span style="color:rgba(255,255,255,0.3);">→</span>
+      <span style="background:rgba(0,229,255,0.1);border-radius:4px;padding:4px 8px;font-size:10px;color:#00e5ff;">MQTT /data (5s batch)</span>
+      <span style="color:rgba(255,255,255,0.3);">→</span>
+      <span style="background:rgba(99,102,241,0.1);border-radius:4px;padding:4px 8px;font-size:10px;color:#818cf8;">Backend saves DeviceData</span>
+      <span style="color:rgba(255,255,255,0.3);">→</span>
+      <span style="background:rgba(99,102,241,0.1);border-radius:4px;padding:4px 8px;font-size:10px;color:#818cf8;">Socket.io emit deviceData</span>
+      <span style="color:rgba(255,255,255,0.3);">→</span>
+      <span style="background:rgba(245,158,11,0.1);border-radius:4px;padding:4px 8px;font-size:10px;color:#f59e0b;">Dashboard updates live</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;">
+      <span style="background:rgba(245,158,11,0.1);border-radius:4px;padding:4px 8px;font-size:10px;color:#f59e0b;">User clicks relay toggle</span>
+      <span style="color:rgba(255,255,255,0.3);">→</span>
+      <span style="background:rgba(99,102,241,0.1);border-radius:4px;padding:4px 8px;font-size:10px;color:#818cf8;">POST /api/devices/:id/control</span>
+      <span style="color:rgba(255,255,255,0.3);">→</span>
+      <span style="background:rgba(99,102,241,0.1);border-radius:4px;padding:4px 8px;font-size:10px;color:#818cf8;">MQTT /control publish</span>
+      <span style="color:rgba(255,255,255,0.3);">→</span>
+      <span style="background:rgba(0,229,255,0.1);border-radius:4px;padding:4px 8px;font-size:10px;color:#00e5ff;">ESP32 toggles relay</span>
+    </div>
+  </div>
+</div>
+
+<div style="margin-top:16px;text-align:center;">
+  <p class="subtitle">Does this architecture look right? Let me know in the terminal.</p>
+</div>

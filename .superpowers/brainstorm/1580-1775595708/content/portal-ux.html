@@ -1,0 +1,44 @@
+<h2>WiFi Config Portal — which UX?</h2>
+<p class="subtitle">What the user sees when they connect to the ESP32 hotspot on first boot</p>
+
+<div class="options">
+  <div class="option" data-choice="basic" onclick="toggleSelect(this)">
+    <div class="letter">A</div>
+    <div class="content">
+      <h3>Simple form (current)</h3>
+      <p>User types SSID and password manually. Reliable, smallest firmware footprint. Same as your current code.</p>
+      <div style="margin-top:10px;background:#0d1525;border-radius:8px;padding:12px;font-size:11px;">
+        <div style="color:rgba(255,255,255,0.6);margin-bottom:8px;font-weight:600;">WiFi Setup</div>
+        <div style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:4px;padding:6px;margin-bottom:6px;color:rgba(255,255,255,0.3);">SSID: ___________</div>
+        <div style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:4px;padding:6px;margin-bottom:6px;color:rgba(255,255,255,0.3);">Password: ___________</div>
+        <div style="background:rgba(0,229,255,0.15);border-radius:4px;padding:6px;text-align:center;color:#00e5ff;">Save & Connect</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="option" data-choice="scan" onclick="toggleSelect(this)">
+    <div class="letter">B</div>
+    <div class="content">
+      <h3>WiFi scan + select (Recommended)</h3>
+      <p>Device scans nearby networks, shows them as a clickable list. User taps their network → enters password only. Styled portal page with SpaceIoT branding.</p>
+      <div style="margin-top:10px;background:#0d1525;border-radius:8px;padding:12px;font-size:11px;">
+        <div style="color:#00e5ff;font-weight:600;margin-bottom:8px;">SpaceIoT · Device Setup</div>
+        <div style="color:rgba(255,255,255,0.4);font-size:10px;margin-bottom:6px;">Select your WiFi network:</div>
+        <div style="background:rgba(0,229,255,0.1);border:1px solid rgba(0,229,255,0.3);border-radius:4px;padding:6px;margin-bottom:4px;color:#fff;display:flex;justify-content:space-between;"><span>HomeNetwork_5G</span><span style="color:#22c55e;">▬▬▬</span></div>
+        <div style="background:rgba(255,255,255,0.04);border-radius:4px;padding:6px;margin-bottom:4px;color:rgba(255,255,255,0.5);display:flex;justify-content:space-between;"><span>Office_WiFi</span><span style="color:#f59e0b;">▬▬</span></div>
+        <div style="background:rgba(255,255,255,0.04);border-radius:4px;padding:6px;color:rgba(255,255,255,0.5);display:flex;justify-content:space-between;"><span>Neighbor_2G</span><span style="color:#ef4444;">▬</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="option" data-choice="captive" onclick="toggleSelect(this)">
+    <div class="letter">C</div>
+    <div class="content">
+      <h3>Captive portal (auto-redirect)</h3>
+      <p>Phone auto-opens the config page when connecting to the hotspot (like hotel WiFi). Includes WiFi scan + styled page + DNS redirect. Best UX but most complex firmware.</p>
+      <div style="margin-top:10px;font-size:11px;color:rgba(255,255,255,0.4);">
+        Phone connects to <code>ESP32_Setup</code> → OS detects captive portal → browser auto-opens → same as Option B but zero URL typing needed.
+      </div>
+    </div>
+  </div>
+</div>

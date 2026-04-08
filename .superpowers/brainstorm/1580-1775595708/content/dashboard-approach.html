@@ -1,0 +1,50 @@
+<h2>SCADA Dashboard — which approach?</h2>
+<p class="subtitle">How should the device data be displayed?</p>
+
+<div class="options">
+  <div class="option" data-choice="dedicated" onclick="toggleSelect(this)">
+    <div class="letter">A</div>
+    <div class="content">
+      <h3>Dedicated Device Page</h3>
+      <p>A hardcoded <code>/devices/:id</code> page built specifically for this hardware. Fixed layout: pressure graph at top, 8 relay toggles in a grid, 7 input indicators, setpoint slider. Fast, looks professional, no configuration needed.</p>
+      <div style="margin-top:12px;background:#0d1525;border:1px solid rgba(0,229,255,0.15);border-radius:10px;padding:12px;font-size:12px;">
+        <div style="color:#00e5ff;font-weight:600;margin-bottom:8px;">PRESSURE SENSOR</div>
+        <div style="height:40px;background:linear-gradient(90deg,rgba(0,229,255,0.05),rgba(0,229,255,0.15));border-radius:6px;border:1px solid rgba(0,229,255,0.2);display:flex;align-items:center;padding:0 12px;color:rgba(255,255,255,0.5);font-size:11px;">↗ 3.4 bar — live graph</div>
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px;">
+          <div style="background:rgba(0,229,255,0.1);border-radius:6px;padding:6px;text-align:center;font-size:10px;color:#00e5ff;">R1 ON</div>
+          <div style="background:rgba(255,255,255,0.05);border-radius:6px;padding:6px;text-align:center;font-size:10px;color:rgba(255,255,255,0.3);">R2 OFF</div>
+          <div style="background:rgba(0,229,255,0.1);border-radius:6px;padding:6px;text-align:center;font-size:10px;color:#00e5ff;">R3 ON</div>
+          <div style="background:rgba(255,255,255,0.05);border-radius:6px;padding:6px;text-align:center;font-size:10px;color:rgba(255,255,255,0.3);">R4 OFF</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="option" data-choice="console" onclick="toggleSelect(this)">
+    <div class="letter">B</div>
+    <div class="content">
+      <h3>Console Dashboard Builder</h3>
+      <p>Use the existing drag-and-drop dashboard builder (already built). User adds widgets: a ChartWidget for pressure, SwitchWidgets for relays, LEDWidgets for inputs. Fully flexible — works for ANY device type, not just this one.</p>
+      <div style="margin-top:12px;background:#0d1525;border:1px solid rgba(0,229,255,0.15);border-radius:10px;padding:12px;font-size:12px;">
+        <div style="color:rgba(255,255,255,0.4);margin-bottom:8px;font-size:10px;text-transform:uppercase;letter-spacing:1px;">My Custom Dashboard</div>
+        <div style="display:grid;grid-template-columns:2fr 1fr;gap:6px;">
+          <div style="background:rgba(0,229,255,0.05);border:1px dashed rgba(0,229,255,0.2);border-radius:6px;padding:8px;text-align:center;color:rgba(255,255,255,0.3);font-size:10px;">Chart Widget<br/>(drag to resize)</div>
+          <div style="background:rgba(0,229,255,0.05);border:1px dashed rgba(0,229,255,0.2);border-radius:6px;padding:8px;text-align:center;color:rgba(255,255,255,0.3);font-size:10px;">Gauge</div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:6px;">
+          <div style="background:rgba(0,229,255,0.05);border:1px dashed rgba(0,229,255,0.2);border-radius:6px;padding:6px;text-align:center;color:rgba(255,255,255,0.3);font-size:10px;">Switch</div>
+          <div style="background:rgba(0,229,255,0.05);border:1px dashed rgba(0,229,255,0.2);border-radius:6px;padding:6px;text-align:center;color:rgba(255,255,255,0.3);font-size:10px;">Switch</div>
+          <div style="background:rgba(99,102,241,0.1);border:1px dashed rgba(99,102,241,0.3);border-radius:6px;padding:6px;text-align:center;color:rgba(255,255,255,0.4);font-size:10px;">+ Add</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="option" data-choice="both" onclick="toggleSelect(this)">
+    <div class="letter">C</div>
+    <div class="content">
+      <h3>Both — Dedicated page + Console widgets</h3>
+      <p>Build the dedicated device page for out-of-the-box experience, AND add new widget types (Relay8Grid, InputStatus) to the Console Dashboard builder so users can customize their own views too.</p>
+    </div>
+  </div>
+</div>
