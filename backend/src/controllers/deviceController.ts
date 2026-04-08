@@ -1,5 +1,8 @@
 import { Request, Response } from 'express';
+import crypto from 'crypto';
+import mongoose from 'mongoose';
 import { Device } from '../models/Device';
+import { DeviceData } from '../models/DeviceData';
 
 export const createDevice = async (req: Request, res: Response) => {
   try {
@@ -36,7 +39,10 @@ export const createDevice = async (req: Request, res: Response) => {
 
 export const getDevices = async (req: Request, res: Response) => {
   try {
-    const devices = await Device.find({ owner: req.user._id }).sort('-lastSeen');
+    // Return devices owned by this user + all SCADA auto-registered devices (have macAddress)
+    const devices = await Device.find({
+      $or: [{ owner: req.user._id }, { macAddress: { $exists: true, $ne: null } }]
+    }).sort('-lastSeen');
     res.json(devices);
   } catch (error) {
     console.error('Error fetching devices:', error);
@@ -46,10 +52,11 @@ export const getDevices = async (req: Request, res: Response) => {
 
 export const getDevice = async (req: Request, res: Response) => {
   try {
-    const device = await Device.findOne({
-      _id: req.params.id,
-      owner: req.user._id
-    });
+    // Try owner-scoped first; fall back to _id-only for SCADA auto-registered devices
+    let device = await Device.findOne({ _id: req.params.id, owner: req.user._id });
+    if (!device) {
+      device = await Device.findOne({ _id: req.params.id, macAddress: { $exists: true } });
+    }
 
     if (!device) {
       return res.status(404).json({ error: 'Device not found' });
@@ -98,7 +105,7 @@ export const deleteDevice = async (req: Request, res: Response) => {
 
 export const controlDevice = async (req: Request, res: Response) => {
   try {
-    const { value } = req.body;
+    const { value, relay, state, setpoint } = req.body;
     const device = await Device.findOne({
       _id: req.params.id,
       owner: req.user._id
@@ -108,53 +115,170 @@ export const controlDevice = async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Device not found' });
     }
 
-    // Get MQTT client from app context (works with both Aedes and AWS IoT)
     const mqttClient = req.app.get('mqttClient');
-
     if (!mqttClient) {
-      console.error('MQTT client not available');
       return res.status(503).json({ error: 'MQTT service unavailable' });
     }
 
-    // Publish control message to MQTT
+    // Build the control payload — support relay toggle, setpoint, and legacy value
+    let payload: Record<string, unknown>;
+    if (relay !== undefined && state !== undefined) {
+      payload = { relay, state };
+    } else if (setpoint !== undefined) {
+      payload = { setpoint };
+    } else {
+      payload = { value };
+    }
+
+    // Use devices/{deviceId}/control topic pattern for SCADA devices
+    const controlTopic = device.macAddress
+      ? `devices/${device._id}/control`
+      : `${device.mqttTopic}/control`;
+
     mqttClient.publish(
-      `${device.mqttTopic}/control`,
-      JSON.stringify({ value }),
+      controlTopic,
+      JSON.stringify(payload),
       { qos: 1 },
       (err?: Error) => {
-        if (err) {
-          console.error('Error publishing MQTT message:', err);
-        }
+        if (err) console.error('Error publishing MQTT control message:', err);
       }
     );
 
-    const nextStatus = Number(value) > 0 ? 'online' : device.status;
-    device.status = nextStatus;
     device.lastSeen = new Date();
-    device.lastData = {
-      timestamp: new Date(),
-      value: Number(value) || 0
-    };
-    device.settings = {
-      ...device.settings,
-      value: Number(value) || 0
-    };
+    if (value !== undefined) {
+      device.lastData = { timestamp: new Date(), value: Number(value) || 0 };
+      device.settings = { ...device.settings, value: Number(value) || 0 };
+    }
     await device.save();
 
     const io = req.app.get('io');
     if (io) {
-      io.emit('deviceData', {
-        deviceId: device._id,
-        data: {
-          value: Number(value) || 0,
-          timestamp: new Date().toISOString()
-        }
-      });
-      io.emit('deviceStatus', { deviceId: device._id, status: device.status });
+      io.to(`device_${device._id}`).emit('controlAck', { payload });
     }
 
     res.json({ message: 'Control command sent successfully' });
   } catch (error) {
     res.status(500).json({ error: 'Error controlling device' });
+  }
+};
+
+// POST /api/devices/register — called by ESP32 on boot (no auth required)
+export const registerDevice = async (req: Request, res: Response) => {
+  try {
+    const { mac, firmwareVersion, ip, relayCount = 8, inputCount = 7 } = req.body;
+
+    if (!mac) {
+      return res.status(400).json({ error: 'MAC address is required' });
+    }
+
+    const mqttBroker = process.env.MQTT_BROKER_HOST || process.env.BACKEND_HOST || 'localhost';
+    const mqttPort   = Number(process.env.MQTT_PORT) || 1883;
+
+    let device = await Device.findOne({ macAddress: mac }).select('+apiKey');
+
+    if (device) {
+      // Known device — update volatile fields, return existing credentials
+      device.firmwareVersion = firmwareVersion || device.firmwareVersion;
+      device.ipAddress       = ip || device.ipAddress;
+      device.lastSeen        = new Date();
+      // Ensure mqttTopic uses _id format (migrate legacy MAC-based topics)
+      const expectedTopic = `devices/${device._id}`;
+      if (device.mqttTopic !== expectedTopic) {
+        device.mqttTopic = expectedTopic;
+      }
+      await device.save();
+
+      return res.json({
+        deviceId:   device._id,
+        apiKey:     device.apiKey,
+        mqttBroker,
+        mqttPort,
+        mqttUser:   device._id.toString(),
+      });
+    }
+
+    // New device — generate apiKey and create record
+    const plainApiKey = crypto.randomBytes(32).toString('hex');
+    const newId = new mongoose.Types.ObjectId();
+
+    device = new Device({
+      _id:             newId,
+      name:            `ESP32-${mac.replace(/:/g, '').slice(-6)}`,
+      type:            'sensor',
+      mqttTopic:       `devices/${newId}`,   // matches firmware MQTT topic pattern
+      owner:           new mongoose.Types.ObjectId(), // unassigned placeholder
+      macAddress:      mac,
+      apiKey:          plainApiKey,
+      firmwareVersion: firmwareVersion || '',
+      ipAddress:       ip || '',
+      relayCount,
+      inputCount,
+      status:          'offline',
+    });
+    await device.save();
+
+    return res.status(201).json({
+      deviceId:   device._id,
+      apiKey:     plainApiKey,
+      mqttBroker,
+      mqttPort,
+      mqttUser:   device._id.toString(),
+    });
+  } catch (error) {
+    console.error('Error registering device:', error);
+    res.status(500).json({ error: 'Error registering device' });
+  }
+};
+
+// GET /api/devices/:id/history
+export const getDeviceHistory = async (req: Request, res: Response) => {
+  try {
+    let device = await Device.findOne({ _id: req.params.id, owner: req.user._id });
+    if (!device) device = await Device.findOne({ _id: req.params.id, macAddress: { $exists: true } });
+    if (!device) return res.status(404).json({ error: 'Device not found' });
+
+    const { from, to, limit = '500', field } = req.query as Record<string, string>;
+
+    const filter: Record<string, unknown> = { deviceId: device._id };
+    if (from || to) {
+      filter.timestamp = {};
+      if (from) (filter.timestamp as Record<string, unknown>).$gte = new Date(from);
+      if (to)   (filter.timestamp as Record<string, unknown>).$lte = new Date(to);
+    }
+
+    const projection = field ? { timestamp: 1, [field]: 1 } : undefined;
+    const rows = await DeviceData.find(filter, projection)
+      .sort({ timestamp: -1 })
+      .limit(Math.min(Number(limit), 5000));
+
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ error: 'Error fetching device history' });
+  }
+};
+
+// GET /api/devices/:id/history/export
+export const exportDeviceHistory = async (req: Request, res: Response) => {
+  try {
+    const device = await Device.findOne({ _id: req.params.id, owner: req.user._id });
+    if (!device) return res.status(404).json({ error: 'Device not found' });
+
+    const rows = await DeviceData.find({ deviceId: device._id }).sort({ timestamp: 1 });
+
+    const header = 'timestamp,pressure,setpoint,rssi,relays,inputs\n';
+    const csv = rows.map(r => [
+      r.timestamp.toISOString(),
+      r.pressure,
+      r.setpoint,
+      r.rssi,
+      r.relays.join(';'),
+      r.inputs.join(';'),
+    ].join(',')).join('\n');
+
+    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Disposition', `attachment; filename="device-${device._id}-history.csv"`);
+    res.send(header + csv);
+  } catch (error) {
+    res.status(500).json({ error: 'Error exporting device history' });
   }
 };

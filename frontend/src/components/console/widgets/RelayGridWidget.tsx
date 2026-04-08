@@ -1,0 +1,110 @@
+'use client';
+
+import { useState } from 'react';
+import { useSelector } from 'react-redux';
+import { RootState } from '@/store/store';
+import { API_ENDPOINTS } from '@/lib/config';
+import type { ConsoleWidget } from '@/store/slices/consoleSlice';
+
+interface Props {
+  widget: ConsoleWidget;
+  liveValue: unknown;
+  isEditMode: boolean;
+  onConfigOpen: (id: string) => void;
+}
+
+export function RelayGridWidget({ widget, liveValue, isEditMode }: Props) {
+  const token = useSelector((s: RootState) => s.auth.token);
+  const cfg = widget as ConsoleWidget & {
+    relayCount?: number;
+    relayLabels?: string[];
+    deviceId?: string;
+  };
+
+  const relayCount = cfg.relayCount ?? 8;
+  const labels = cfg.relayLabels ?? [];
+  const deviceId = cfg.onPress?.mqttDeviceId ?? cfg.deviceId ?? '';
+
+  // Derive relay states from liveValue
+  const liveRelays: boolean[] = (() => {
+    if (Array.isArray(liveValue)) return liveValue as boolean[];
+    if (liveValue && typeof liveValue === 'object' && 'relays' in liveValue) {
+      return (liveValue as { relays: boolean[] }).relays;
+    }
+    return Array(relayCount).fill(false);
+  })();
+
+  const [localRelays, setLocalRelays] = useState<boolean[]>(Array(relayCount).fill(false));
+  const relays = liveRelays.length >= relayCount ? liveRelays : localRelays;
+
+  const sendControl = async (relay: number | 'all', state: boolean) => {
+    if (!deviceId || isEditMode) return;
+    try {
+      await fetch(API_ENDPOINTS.DEVICE_CONTROL(deviceId), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ relay, state }),
+      });
+      if (relay === 'all') {
+        setLocalRelays(Array(relayCount).fill(state));
+      } else {
+        setLocalRelays(prev => {
+          const next = [...prev];
+          next[relay] = state;
+          return next;
+        });
+      }
+    } catch {
+      // silently fail — MQTT will reflect real state
+    }
+  };
+
+  return (
+    <div className="w-full h-full flex flex-col p-3 gap-2">
+      {/* Header */}
+      <div className="flex items-center justify-between shrink-0">
+        <span className="text-[11px] font-semibold text-foreground/70 truncate">{widget.label}</span>
+        <div className="flex gap-1.5">
+          <button
+            onClick={() => sendControl('all', false)}
+            className="text-[10px] px-2 py-0.5 rounded border border-red-500/30 bg-red-500/08 text-red-400 hover:bg-red-500/15 transition-colors"
+          >All OFF</button>
+          <button
+            onClick={() => sendControl('all', true)}
+            className="text-[10px] px-2 py-0.5 rounded border border-cyan-500/30 bg-cyan-500/08 text-cyan-400 hover:bg-cyan-500/15 transition-colors"
+          >All ON</button>
+        </div>
+      </div>
+
+      {/* Relay grid */}
+      <div
+        className="flex-1 grid gap-1.5"
+        style={{ gridTemplateColumns: `repeat(${Math.min(relayCount, 4)}, 1fr)` }}
+      >
+        {Array.from({ length: relayCount }).map((_, i) => {
+          const on = relays[i] ?? false;
+          return (
+            <button
+              key={i}
+              onClick={() => sendControl(i, !on)}
+              disabled={isEditMode}
+              className={`flex flex-col items-center justify-center gap-0.5 rounded-lg border py-2 transition-all ${
+                on
+                  ? 'bg-cyan-500/12 border-cyan-500/35 text-cyan-400'
+                  : 'bg-white/04 border-white/10 text-foreground/25 hover:border-white/20'
+              }`}
+            >
+              <span className="text-[9px] text-muted-foreground/40">{labels[i] ?? `R${i + 1}`}</span>
+              <span className={`text-[11px] font-bold ${on ? 'text-cyan-400' : 'text-foreground/25'}`}>
+                {on ? 'ON' : 'OFF'}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

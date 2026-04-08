@@ -34,8 +34,11 @@ export const API_ENDPOINTS = {
 
   // Devices
   DEVICES: `${API_BASE_URL}/api/devices`,
+  DEVICE_REGISTER: `${API_BASE_URL}/api/devices/register`,
   DEVICE_CONTROL: (deviceId: string) => `${API_BASE_URL}/api/devices/${deviceId}/control`,
   DEVICE_DETAIL: (deviceId: string) => `${API_BASE_URL}/api/devices/${deviceId}`,
+  DEVICE_HISTORY: (id: string) => `${API_BASE_URL}/api/devices/${id}/history`,
+  DEVICE_HISTORY_EXPORT: (id: string) => `${API_BASE_URL}/api/devices/${id}/history/export`,
 
   // WiFi Config
   WIFI_CONFIG: `${API_BASE_URL}/api/device/wifi`,

@@ -26,6 +26,7 @@ import teamRoutes from './routes/teamRoutes';
 import activityLogRoutes from './routes/activityLogRoutes';
 import consoleDashboardRoutes from './routes/consoleDashboardRoutes';
 import { Device } from './models/Device';
+import { DeviceData } from './models/DeviceData';
 import { NetworkDevice } from './models/NetworkDevice';
 import { Manifold } from './models/Manifold';
 import { Valve } from './models/Valve';
@@ -151,6 +152,15 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
           );
         }
 
+        // Fallback: SCADA device using _id as topic segment
+        if (!updatedDevice && mongoose.isValidObjectId(deviceId)) {
+          updatedDevice = await Device.findByIdAndUpdate(
+            deviceId,
+            { status: isOnline ? 'online' : 'offline', lastSeen: new Date() },
+            { new: true }
+          );
+        }
+
         if (updatedDevice) {
           console.log(`Updated device status: ${updatedDevice._id} -> ${updatedDevice.status}`);
           io.emit('deviceStatus', { deviceId: updatedDevice._id, status: updatedDevice.status });
@@ -203,8 +213,56 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
             );
           }
 
+          // Also try lookup by _id for SCADA devices (firmware uses deviceId as topic segment)
+          if (!updatedDevice && mongoose.isValidObjectId(deviceId)) {
+            updatedDevice = await Device.findByIdAndUpdate(
+              deviceId,
+              {
+                $set: {
+                  status: 'online',
+                  lastSeen: new Date(),
+                  lastData: { timestamp: new Date(), value: temperature },
+                  settings: { temperature, humidity, value }
+                }
+              },
+              { new: true }
+            );
+          }
+
           if (updatedDevice) {
             console.log(`Updated device data: ${updatedDevice._id}`);
+
+            // Save time-series record for SCADA devices
+            const pressure  = data.pressure  ?? temperature;
+            const relays    = Array.isArray(data.relays)  ? data.relays  : Array(8).fill(false);
+            const inputs    = Array.isArray(data.inputs)  ? data.inputs  : Array(7).fill(false);
+            const setpoint  = data.setpoint  ?? 0;
+            const rssi      = data.rssi      ?? 0;
+
+            DeviceData.create({
+              deviceId:  updatedDevice._id,
+              timestamp: new Date(),
+              pressure,
+              relays,
+              inputs,
+              setpoint,
+              rssi,
+            }).catch((e: unknown) => console.error('DeviceData save error:', e));
+
+            // Emit to device-specific room (SCADA page) and global fallback
+            const scadaPayload = {
+              deviceId:  updatedDevice._id,
+              pressure,
+              relays,
+              inputs,
+              setpoint,
+              rssi,
+              temperature,
+              humidity,
+              value,
+              timestamp: new Date(),
+            };
+            io.to(`device_${updatedDevice._id}`).emit('deviceData', scadaPayload);
             io.emit('deviceData', {
               deviceId: updatedDevice._id,
               data: { temperature, humidity, value, timestamp: new Date() }

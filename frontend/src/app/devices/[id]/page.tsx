@@ -1,0 +1,485 @@
+'use client';
+
+import { useEffect, useState, useRef, useCallback } from 'react';
+import { useParams, useRouter } from 'next/navigation';
+import { useSelector } from 'react-redux';
+import { RootState } from '@/store/store';
+import { API_ENDPOINTS, SOCKET_CONFIG } from '@/lib/config';
+import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, ReferenceLine } from 'recharts';
+import { io, Socket } from 'socket.io-client';
+import { ArrowLeft, Download, RefreshCw, Wifi, WifiOff, Activity } from 'lucide-react';
+
+// ─── Types ───────────────────────────────────────────────────────────────────
+
+interface DeviceInfo {
+  _id: string;
+  name: string;
+  status: 'online' | 'offline';
+  macAddress?: string;
+  ipAddress?: string;
+  firmwareVersion?: string;
+  relayCount?: number;
+  inputCount?: number;
+  relayLabels?: string[];
+  inputLabels?: string[];
+  lastSeen?: string;
+}
+
+interface DataPoint {
+  timestamp: string;
+  pressure: number;
+  relays: boolean[];
+  inputs: boolean[];
+  setpoint: number;
+  rssi: number;
+}
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+function rssiInfo(rssi: number) {
+  if (rssi >= -60) return { text: 'Excellent', color: '#22c55e' };
+  if (rssi >= -70) return { text: 'Good',      color: '#22c55e' };
+  if (rssi >= -80) return { text: 'Fair',      color: '#f59e0b' };
+  return                  { text: 'Weak',      color: '#ef4444' };
+}
+
+function timeAgo(dateStr?: string) {
+  if (!dateStr) return '—';
+  const diff = Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000);
+  if (diff < 5)    return 'just now';
+  if (diff < 60)   return `${diff}s ago`;
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  return `${Math.floor(diff / 3600)}h ${Math.floor((diff % 3600) / 60)}m ago`;
+}
+
+// ─── Skeleton ─────────────────────────────────────────────────────────────────
+
+function Skeleton({ className = '' }: { className?: string }) {
+  return <div className={`animate-pulse bg-white/06 rounded-lg ${className}`} />;
+}
+
+function LoadingSkeleton() {
+  return (
+    <div className="p-4 md:p-6 space-y-4 max-w-7xl mx-auto">
+      <div className="flex justify-between items-start">
+        <div className="space-y-2"><Skeleton className="h-6 w-48" /><Skeleton className="h-3 w-72" /></div>
+        <Skeleton className="h-7 w-20 rounded-full" />
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-[1fr_280px] gap-4">
+        <Skeleton className="h-64" />
+        <div className="space-y-4"><Skeleton className="h-28" /><Skeleton className="h-28" /></div>
+      </div>
+      <Skeleton className="h-40" />
+    </div>
+  );
+}
+
+// ─── Component ───────────────────────────────────────────────────────────────
+
+export default function DeviceScadaPage() {
+  const { id }  = useParams<{ id: string }>();
+  const router  = useRouter();
+  const token   = useSelector((s: RootState) => s.auth.token);
+
+  const [device,       setDevice]       = useState<DeviceInfo | null>(null);
+  const [history,      setHistory]      = useState<DataPoint[]>([]);
+  const [relays,       setRelays]       = useState<boolean[]>(Array(8).fill(false));
+  const [inputs,       setInputs]       = useState<boolean[]>(Array(7).fill(false));
+  const [pressure,     setPressure]     = useState(0);
+  const [setpoint,     setSetpoint]     = useState(0);
+  const [rssi,         setRssi]         = useState(0);
+  const [lastSeen,     setLastSeen]     = useState<string | undefined>();
+  const [isOnline,     setIsOnline]     = useState(false);
+  const [loading,      setLoading]      = useState(true);
+  const [socketOk,     setSocketOk]     = useState(false);
+  const [pendingRelay, setPendingRelay] = useState<number | null>(null);
+  const [tick,         setTick]         = useState(0);     // for live "last seen" re-render
+
+  const socketRef   = useRef<Socket | null>(null);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevRelays  = useRef<boolean[]>([]);               // for optimistic rollback
+
+  const headers = useCallback((): Record<string, string> => ({
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  }), [token]);
+
+  // ── Live "last seen" clock ────────────────────────────────────────────────
+  useEffect(() => {
+    const t = setInterval(() => setTick(n => n + 1), 5000);
+    return () => clearInterval(t);
+  }, []);
+
+  // ── Initial data load ─────────────────────────────────────────────────────
+  const loadDevice = useCallback(async () => {
+    if (!id) return;
+    try {
+      const [devRes, histRes] = await Promise.all([
+        fetch(API_ENDPOINTS.DEVICE_DETAIL(id),   { headers: headers() }),
+        fetch(`${API_ENDPOINTS.DEVICE_HISTORY(id)}?limit=120`, { headers: headers() }),
+      ]);
+      if (devRes.ok) {
+        const dev: DeviceInfo = await devRes.json();
+        setDevice(dev);
+        setIsOnline(dev.status === 'online');
+        setLastSeen(dev.lastSeen);
+        setRelays(Array(dev.relayCount ?? 8).fill(false));
+        setInputs(Array(dev.inputCount ?? 7).fill(false));
+      }
+      if (histRes.ok) {
+        const rows: DataPoint[] = await histRes.json();
+        const sorted = [...rows].reverse();
+        setHistory(sorted);
+        if (sorted.length > 0) {
+          const last = sorted[sorted.length - 1];
+          setPressure(last.pressure);
+          setSetpoint(last.setpoint);
+          setRssi(last.rssi);
+          if (last.relays?.length)  setRelays(last.relays);
+          if (last.inputs?.length)  setInputs(last.inputs);
+          setLastSeen(last.timestamp);
+        }
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [id, headers]);
+
+  useEffect(() => { loadDevice(); }, [loadDevice]);
+
+  // ── Socket.io ─────────────────────────────────────────────────────────────
+  useEffect(() => {
+    if (!id) return;
+    const socket = io(SOCKET_CONFIG.URL, {
+      ...SOCKET_CONFIG.OPTIONS,
+      auth: token ? { token } : undefined,
+    });
+    socketRef.current = socket;
+
+    socket.on('connect',    () => setSocketOk(true));
+    socket.on('disconnect', () => setSocketOk(false));
+
+    socket.emit('join', `device_${id}`);
+
+    socket.on('deviceStatus', (payload: { deviceId: string; status: string }) => {
+      if (String(payload.deviceId) !== id) return;
+      setIsOnline(payload.status === 'online');
+      if (payload.status === 'online') setLastSeen(new Date().toISOString());
+    });
+
+    socket.on('deviceData', (payload: Partial<DataPoint> & { deviceId?: string }) => {
+      if (payload.deviceId && String(payload.deviceId) !== id) return;
+      const pt: DataPoint = {
+        timestamp: payload.timestamp ?? new Date().toISOString(),
+        pressure:  payload.pressure  ?? 0,
+        relays:    payload.relays    ?? [],
+        inputs:    payload.inputs    ?? [],
+        setpoint:  payload.setpoint  ?? 0,
+        rssi:      payload.rssi      ?? 0,
+      };
+      setHistory(prev => [...prev.slice(-119), pt]);
+      setPressure(pt.pressure);
+      setRssi(pt.rssi);
+      setLastSeen(pt.timestamp);
+      if (pt.setpoint !== undefined) setSetpoint(pt.setpoint);
+      if (pt.relays.length)  setRelays(pt.relays);
+      if (pt.inputs.length)  setInputs(pt.inputs);
+    });
+
+    return () => {
+      socket.emit('leave', `device_${id}`);
+      socket.disconnect();
+    };
+  }, [id, token]);
+
+  // ── Control ───────────────────────────────────────────────────────────────
+  const sendControl = useCallback(async (payload: Record<string, unknown>) => {
+    if (!id) return;
+    const res = await fetch(API_ENDPOINTS.DEVICE_CONTROL(id), {
+      method: 'POST',
+      headers: headers(),
+      body: JSON.stringify(payload),
+    }).catch(() => null);
+    return res?.ok ?? false;
+  }, [id, headers]);
+
+  const toggleRelay = async (i: number) => {
+    if (pendingRelay !== null) return;
+    const snapshot = [...relays];
+    prevRelays.current = snapshot;
+    const next = [...relays];
+    next[i] = !next[i];
+    setRelays(next);
+    setPendingRelay(i);
+    const ok = await sendControl({ relay: i, state: next[i] });
+    if (!ok) setRelays(prevRelays.current);   // rollback on error
+    setPendingRelay(null);
+  };
+
+  const toggleAllRelays = async (state: boolean) => {
+    const snapshot = [...relays];
+    prevRelays.current = snapshot;
+    setRelays(Array(relays.length).fill(state));
+    const ok = await sendControl({ relay: 'all', state });
+    if (!ok) setRelays(prevRelays.current);
+  };
+
+  const handleSetpointChange = (val: number) => {
+    setSetpoint(val);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => sendControl({ setpoint: val }), 300);
+  };
+
+  // ── Chart data ────────────────────────────────────────────────────────────
+  const chartData = history.map(h => ({
+    t: new Date(h.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+    p: parseFloat(h.pressure.toFixed(2)),
+  }));
+
+  const pressureMin = chartData.length ? Math.min(...chartData.map(d => d.p)) : 0;
+  const pressureMax = chartData.length ? Math.max(...chartData.map(d => d.p)) : 10;
+
+  // ─────────────────────────────────────────────────────────────────────────
+
+  if (loading) return <LoadingSkeleton />;
+
+  if (!device) {
+    return (
+      <div className="flex flex-col items-center justify-center h-64 gap-3">
+        <p className="text-red-400/60 text-sm">Device not found or access denied.</p>
+        <button onClick={() => router.back()} className="text-xs text-muted-foreground/50 hover:text-foreground flex items-center gap-1">
+          <ArrowLeft className="h-3 w-3" /> Go back
+        </button>
+      </div>
+    );
+  }
+
+  const rssi_     = rssiInfo(rssi);
+  const relayCount = device.relayCount ?? relays.length;
+  const inputCount = device.inputCount ?? inputs.length;
+  const windowSec  = chartData.length * 5;
+
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  void tick; // trigger re-render for live "last seen"
+
+  return (
+    <div className="p-4 md:p-6 space-y-4 max-w-7xl mx-auto">
+
+      {/* ── Header ──────────────────────────────────────────────────────── */}
+      <div className="flex items-start justify-between gap-4 flex-wrap">
+        <div className="flex items-center gap-3">
+          <button onClick={() => router.back()} className="p-1.5 rounded-lg hover:bg-white/06 text-muted-foreground/50 hover:text-foreground transition-colors">
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+          <div>
+            <h1 className="text-lg font-bold">{device.name}</h1>
+            <p className="text-[11px] text-muted-foreground/40 mt-0.5">
+              {[device.macAddress     && `MAC: ${device.macAddress}`,
+                device.ipAddress      && `IP: ${device.ipAddress}`,
+                device.firmwareVersion && `FW: v${device.firmwareVersion}`
+              ].filter(Boolean).join(' · ')}
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          {/* Socket.io indicator */}
+          <span className={`inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full border ${
+            socketOk ? 'text-cyan-400/70 border-cyan-500/20 bg-cyan-500/05' : 'text-muted-foreground/30 border-white/08 bg-white/02'
+          }`}>
+            {socketOk ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+            {socketOk ? 'Live' : 'Reconnecting'}
+          </span>
+          {/* Online badge */}
+          <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+            isOnline
+              ? 'bg-green-500/10 border-green-500/25 text-green-400'
+              : 'bg-white/04 border-white/10 text-muted-foreground/40'
+          }`}>
+            {isOnline && <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />}
+            {isOnline ? 'Online' : 'Offline'}
+          </span>
+          {/* Export */}
+          <a
+            href={`${API_ENDPOINTS.DEVICE_HISTORY_EXPORT(id)}`}
+            target="_blank"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border/30 bg-white/04 text-[11px] text-muted-foreground/60 hover:text-foreground hover:bg-white/08 transition-colors"
+          >
+            <Download className="h-3 w-3" /> Export CSV
+          </a>
+          {/* Refresh */}
+          <button
+            onClick={loadDevice}
+            className="p-1.5 rounded-lg border border-border/30 bg-white/04 text-muted-foreground/50 hover:text-foreground hover:bg-white/08 transition-colors"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* ── Main grid ───────────────────────────────────────────────────── */}
+      <div className="grid grid-cols-1 lg:grid-cols-[1fr_280px] gap-4">
+
+        {/* Pressure chart card */}
+        <div className="bg-card/60 border border-border/30 rounded-xl p-4 backdrop-blur-sm">
+          <div className="flex justify-between items-start mb-3">
+            <div>
+              <p className="text-[10px] uppercase tracking-widest text-muted-foreground/40 font-semibold flex items-center gap-1.5">
+                <Activity className="h-3 w-3" /> Pressure Sensor
+              </p>
+              <p className="text-3xl font-bold text-cyan-400 mt-1 font-mono">
+                {pressure.toFixed(2)} <span className="text-sm text-muted-foreground/40 font-sans">bar</span>
+              </p>
+              <p className="text-[10px] text-muted-foreground/30 mt-0.5">
+                min {pressureMin.toFixed(2)} · max {pressureMax.toFixed(2)}
+              </p>
+            </div>
+            <div className="text-right">
+              <p className="text-[10px] uppercase tracking-widest text-muted-foreground/40 font-semibold">Setpoint</p>
+              <p className="text-xl font-semibold text-amber-400 mt-1 font-mono">{setpoint.toFixed(2)} bar</p>
+            </div>
+          </div>
+
+          <div className="h-28">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={chartData} margin={{ top: 4, right: 0, bottom: 0, left: 0 }}>
+                <defs>
+                  <linearGradient id="pressGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%"  stopColor="#00e5ff" stopOpacity={0.3} />
+                    <stop offset="95%" stopColor="#00e5ff" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <XAxis dataKey="t" hide />
+                <YAxis hide domain={[Math.max(0, pressureMin - 0.5), pressureMax + 0.5]} />
+                <Tooltip
+                  contentStyle={{ background: '#0d1525', border: '1px solid rgba(0,229,255,0.2)', borderRadius: 8, fontSize: 11 }}
+                  labelStyle={{ color: 'rgba(255,255,255,0.4)' }}
+                  itemStyle={{ color: '#00e5ff' }}
+                  formatter={(v: number) => [`${v.toFixed(2)} bar`, 'Pressure']}
+                />
+                {setpoint > 0 && (
+                  <ReferenceLine y={setpoint} stroke="#f59e0b" strokeDasharray="4 3" strokeWidth={1} strokeOpacity={0.6} />
+                )}
+                <Area type="monotone" dataKey="p" stroke="#00e5ff" strokeWidth={2} fill="url(#pressGrad)" dot={false} isAnimationActive={false} />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="flex justify-between text-[10px] text-muted-foreground/20 mt-1">
+            <span>-{windowSec >= 60 ? `${Math.round(windowSec / 60)}min` : `${windowSec}s`}</span>
+            <span>now</span>
+          </div>
+
+          {/* Setpoint slider */}
+          <div className="mt-4 pt-3 border-t border-border/20">
+            <div className="flex justify-between mb-1.5">
+              <span className="text-[10px] uppercase tracking-widest text-muted-foreground/40 font-semibold">Setpoint control</span>
+              <span className="text-[11px] text-amber-400 font-mono">{setpoint.toFixed(2)} bar</span>
+            </div>
+            <input
+              type="range" min={0} max={10} step={0.1} value={setpoint}
+              onChange={e => handleSetpointChange(Number(e.target.value))}
+              className="w-full accent-amber-400"
+            />
+            <div className="flex justify-between text-[10px] text-muted-foreground/20 mt-0.5">
+              <span>0 bar</span><span>10 bar</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Right column */}
+        <div className="flex flex-col gap-4">
+
+          {/* Device info */}
+          <div className="bg-card/60 border border-border/30 rounded-xl p-4 backdrop-blur-sm space-y-2.5">
+            <p className="text-[11px] font-semibold text-foreground/70 mb-1">Device Info</p>
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] uppercase tracking-widest text-muted-foreground/40 w-16 shrink-0">RSSI</span>
+              <span className="text-xs font-mono text-foreground/70">{rssi} dBm</span>
+              <span className="text-[10px] font-semibold ml-0.5" style={{ color: rssi_.color }}>{rssi_.text}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] uppercase tracking-widest text-muted-foreground/40 w-16 shrink-0">Last data</span>
+              <span className="text-xs text-foreground/70">{timeAgo(lastSeen)}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] uppercase tracking-widest text-muted-foreground/40 w-16 shrink-0">IP</span>
+              <span className="text-xs font-mono text-foreground/70">{device.ipAddress ?? '—'}</span>
+            </div>
+            {device.firmwareVersion && (
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] uppercase tracking-widest text-muted-foreground/40 w-16 shrink-0">Firmware</span>
+                <span className="text-xs text-foreground/70">v{device.firmwareVersion}</span>
+              </div>
+            )}
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] uppercase tracking-widest text-muted-foreground/40 w-16 shrink-0">Readings</span>
+              <span className="text-xs text-foreground/70">{history.length} buffered</span>
+            </div>
+          </div>
+
+          {/* Digital inputs */}
+          <div className="bg-card/60 border border-border/30 rounded-xl p-4 backdrop-blur-sm">
+            <p className="text-[11px] font-semibold text-foreground/70 mb-3">Digital Inputs ({inputCount})</p>
+            <div className="flex flex-wrap gap-2">
+              {Array.from({ length: inputCount }).map((_, i) => {
+                const active = inputs[i] ?? false;
+                const label  = device.inputLabels?.[i] ?? `IN${i + 1}`;
+                return (
+                  <div key={i} className="flex flex-col items-center gap-1">
+                    <div className={`w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-bold border-2 transition-all ${
+                      active ? 'bg-green-500/15 border-green-400 text-green-400 shadow-[0_0_8px_rgba(34,197,94,0.3)]'
+                             : 'bg-white/04 border-white/10 text-foreground/20'
+                    }`}>{i + 1}</div>
+                    <span className="text-[9px] text-muted-foreground/40">{label}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ── Relay grid ──────────────────────────────────────────────────── */}
+      <div className="bg-card/60 border border-border/30 rounded-xl p-4 backdrop-blur-sm">
+        <div className="flex items-center justify-between mb-4">
+          <p className="text-[11px] font-semibold text-foreground/70">
+            Relay Control <span className="text-muted-foreground/40">({relayCount} outputs)</span>
+          </p>
+          <div className="flex gap-2">
+            <button
+              onClick={() => toggleAllRelays(false)}
+              className="text-[11px] px-3 py-1 rounded-md border border-red-500/30 bg-red-500/08 text-red-400 hover:bg-red-500/15 transition-colors"
+            >All OFF</button>
+            <button
+              onClick={() => toggleAllRelays(true)}
+              className="text-[11px] px-3 py-1 rounded-md border border-cyan-500/30 bg-cyan-500/08 text-cyan-400 hover:bg-cyan-500/15 transition-colors"
+            >All ON</button>
+          </div>
+        </div>
+        <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
+          {Array.from({ length: relayCount }).map((_, i) => {
+            const on      = relays[i] ?? false;
+            const pending = pendingRelay === i;
+            const label   = device.relayLabels?.[i] ?? `R${i + 1}`;
+            return (
+              <button
+                key={i}
+                onClick={() => toggleRelay(i)}
+                disabled={pendingRelay !== null}
+                className={`flex flex-col items-center py-2.5 px-1 rounded-lg border transition-all select-none ${
+                  pending ? 'opacity-50 scale-95' :
+                  on      ? 'bg-cyan-500/12 border-cyan-500/35 text-cyan-400 shadow-[0_0_12px_rgba(0,229,255,0.15)] hover:bg-cyan-500/18'
+                          : 'bg-white/04 border-white/10 text-foreground/25 hover:border-white/20 hover:bg-white/06'
+                }`}
+              >
+                <span className="text-[9px] text-muted-foreground/40 mb-1">{label}</span>
+                <span className={`text-[12px] font-bold transition-colors ${on ? 'text-cyan-400' : 'text-foreground/25'}`}>
+                  {pending ? '…' : on ? 'ON' : 'OFF'}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}

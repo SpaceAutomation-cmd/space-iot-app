@@ -1,0 +1,602 @@
+/**
+ * SpaceIoT SCADA Device Firmware v2.1.0
+ *
+ * Hardware:
+ *   - 8 relay outputs  : GPIO 5, 18, 19, 21, 22, 23, 26, 4
+ *   - 7 digital inputs : GPIO 32, 33, 35, 36, 39, 27, 14
+ *   - Pressure sensor  : ADC pin 34 (0–10 bar, 12-bit)
+ *   - DAC setpoint     : GPIO 25  (0–10 bar output)
+ *   - Reset button     : GPIO 13 (hold HIGH 3s → clear WiFi creds)
+ *
+ * Boot flow:
+ *   1. Load stored WiFi creds + deviceId + apiKey from NVS
+ *   2. No creds → AP mode (SpaceIoT_Setup) + config portal
+ *   3. Creds exist → connect WiFi → register with backend → MQTT
+ *
+ * Libraries (install via Arduino Library Manager):
+ *   - PubSubClient  by Nick O'Leary
+ *   - ArduinoJson   by Benoit Blanchon
+ */
+
+#include <WiFi.h>
+#include <WebServer.h>
+#include <DNSServer.h>
+#include <Preferences.h>
+#include <PubSubClient.h>
+#include <ArduinoJson.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+
+// ─── Configuration ────────────────────────────────────────────────────────────
+
+#define FIRMWARE_VERSION   "2.1.0"
+#define AP_SSID            "SpaceIoT_Setup"
+#define AP_PASSWORD        "12345678"
+#define AP_IP              "192.168.10.1"
+
+// Production defaults — overridden by NVS values set via portal
+#define BACKEND_URL_DEFAULT  "https://api.spaceautotech.com"
+#define MQTT_BROKER_DEFAULT  "api.spaceautotech.com"
+#define MQTT_PORT            1883
+
+#define UPLINK_INTERVAL_MS 5000     // sensor publish every 5s
+#define HEARTBEAT_MS       10000    // online ping every 10s
+#define WIFI_RETRY_COUNT   20       // × 500ms = 10s max
+#define MQTT_BACKOFF_MAX   30000    // max reconnect backoff
+
+// ─── Pin map ──────────────────────────────────────────────────────────────────
+
+const int RELAY_PINS[8]  = {5, 18, 19, 21, 22, 23, 26, 4};
+const int INPUT_PINS[7]  = {32, 33, 35, 36, 39, 27, 14};
+const int ANALOG_PIN     = 34;
+const int DAC_PIN        = 25;
+const int RESET_PIN      = 13;
+
+// ─── State ────────────────────────────────────────────────────────────────────
+
+Preferences prefs;
+WebServer   apServer(80);
+DNSServer   dnsServer;
+WiFiClient  wifiClient;
+PubSubClient mqttClient(wifiClient);
+
+String storedSSID     = "";
+String storedPass     = "";
+String deviceId       = "";
+String apiKey         = "";
+String backendUrl     = BACKEND_URL_DEFAULT;
+String mqttHost       = MQTT_BROKER_DEFAULT;
+
+bool   relayState[8]  = {false};
+bool   inputState[7]  = {false};
+float  pressureBar    = 0.0;
+float  setPoint       = 0.0;
+
+unsigned long lastUplink    = 0;
+unsigned long lastHeartbeat = 0;
+unsigned long mqttBackoff   = 1000;
+unsigned long lastMqttTry   = 0;
+unsigned long resetHoldStart = 0;
+bool          resetHolding   = false;
+
+// ─── MQTT topics (set after registration) ────────────────────────────────────
+
+char topicData[64];
+char topicOnline[64];
+char topicControl[64];
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SECTION 1 — WiFi config portal (AP mode)
+// ─────────────────────────────────────────────────────────────────────────────
+
+String buildPortalPage() {
+  String page = R"rawhtml(<!DOCTYPE html>
+<html><head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>SpaceIoT Setup</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#060b18;font-family:'Segoe UI',Arial,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+  .card{background:#0d1525;border:1px solid rgba(0,229,255,0.2);border-radius:16px;padding:28px;width:100%;max-width:400px}
+  .logo{font-size:22px;font-weight:700;color:#fff;text-align:center;margin-bottom:4px}
+  .logo span{color:#00e5ff}
+  .sub{font-size:11px;color:rgba(255,255,255,0.3);text-align:center;letter-spacing:3px;margin-bottom:24px}
+  .label{font-size:11px;font-weight:600;color:rgba(255,255,255,0.5);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px;display:block}
+  .network-list{margin-bottom:16px;border:1px solid rgba(255,255,255,0.08);border-radius:8px;overflow:hidden;max-height:180px;overflow-y:auto}
+  .network{padding:10px 14px;cursor:pointer;border-bottom:1px solid rgba(255,255,255,0.05);color:rgba(255,255,255,0.7);font-size:13px;display:flex;justify-content:space-between;align-items:center;transition:background 0.15s}
+  .network:last-child{border-bottom:none}
+  .network:hover,.network.selected{background:rgba(0,229,255,0.08)}
+  .network.selected{border-left:2px solid #00e5ff}
+  .rssi{font-size:11px;color:rgba(255,255,255,0.3)}
+  .rssi.good{color:#22c55e}.rssi.ok{color:#f59e0b}.rssi.weak{color:#ef4444}
+  input[type=password],input[type=text],input[type=url]{width:100%;padding:11px 14px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:8px;color:#fff;font-size:13px;outline:none;margin-bottom:14px;transition:border 0.15s}
+  input:focus{border-color:rgba(0,229,255,0.5)}
+  .btn{width:100%;padding:13px;background:linear-gradient(135deg,#00b8d4,#4f46e5);border:none;border-radius:8px;color:#fff;font-size:14px;font-weight:600;cursor:pointer;margin-top:4px}
+  .scanning{text-align:center;color:rgba(255,255,255,0.3);font-size:12px;padding:16px}
+  #status{margin-top:12px;text-align:center;font-size:12px;color:rgba(255,255,255,0.4);min-height:18px}
+  .adv-toggle{font-size:11px;color:rgba(0,229,255,0.6);cursor:pointer;text-align:center;margin:12px 0 4px;text-decoration:underline}
+  .adv{display:none;padding-top:8px;border-top:1px solid rgba(255,255,255,0.06);margin-top:4px}
+  .hint{font-size:10px;color:rgba(255,255,255,0.25);margin-top:-10px;margin-bottom:12px}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="logo">Space<span>IoT</span></div>
+  <div class="sub">DEVICE SETUP</div>
+  <span class="label">Select WiFi Network</span>
+  <div class="network-list" id="netList"><div class="scanning">Scanning...</div></div>
+  <span class="label">WiFi Password</span>
+  <input type="password" id="pass" placeholder="Enter WiFi password"/>
+  <input type="hidden" id="ssid"/>
+  <div class="adv-toggle" onclick="toggleAdv()">⚙ Advanced settings</div>
+  <div class="adv" id="adv">
+    <span class="label" style="margin-top:8px">Backend URL</span>
+    <input type="url" id="backend" value="BACKEND_PLACEHOLDER"/>
+    <p class="hint">e.g. https://api.spaceautotech.com or http://192.168.137.1:5000</p>
+    <span class="label">MQTT Broker Host</span>
+    <input type="text" id="mqtt" value="MQTT_PLACEHOLDER"/>
+    <p class="hint">Hostname only, no protocol. e.g. api.spaceautotech.com</p>
+  </div>
+  <button class="btn" onclick="saveWifi()">Connect &amp; Save</button>
+  <div id="status"></div>
+</div>
+<script>
+function toggleAdv(){var d=document.getElementById('adv');d.style.display=d.style.display==='block'?'none':'block';}
+function rssiLabel(r){if(r>-60)return'good';if(r>-75)return'ok';return'weak';}
+function rssiBars(r){if(r>-60)return'▬▬▬';if(r>-75)return'▬▬';return'▬';}
+function loadNetworks(){
+  fetch('/scan').then(r=>r.json()).then(nets=>{
+    var el=document.getElementById('netList');
+    if(!nets.length){el.innerHTML='<div class="scanning">No networks found. <a href="#" onclick="loadNetworks()" style="color:#00e5ff">Retry</a></div>';return;}
+    el.innerHTML=nets.map(function(n){
+      var s=n.ssid.replace(/&/g,'&amp;').replace(/'/g,'&#39;');
+      return '<div class="network" onclick="selectNet(this,\''+s+'\')"><span>'+s+'</span><span class="rssi '+rssiLabel(n.rssi)+'">'+rssiBars(n.rssi)+' '+n.rssi+'dBm'+(n.secure?' 🔒':'')+'</span></div>';
+    }).join('');
+  }).catch(function(){document.getElementById('netList').innerHTML='<div class="scanning">Scan failed. <a href="#" onclick="loadNetworks()" style="color:#00e5ff">Retry</a></div>';});
+}
+function selectNet(el,ssid){
+  document.querySelectorAll('.network').forEach(function(n){n.classList.remove('selected');});
+  el.classList.add('selected');
+  document.getElementById('ssid').value=ssid;
+  document.getElementById('pass').focus();
+}
+function saveWifi(){
+  var ssid=document.getElementById('ssid').value;
+  var pass=document.getElementById('pass').value;
+  var backend=document.getElementById('backend').value.trim();
+  var mqtt=document.getElementById('mqtt').value.trim();
+  if(!ssid){document.getElementById('status').textContent='Please select a network first';return;}
+  document.getElementById('status').textContent='Saving... Device will restart shortly.';
+  var fd=new FormData();
+  fd.append('ssid',ssid);fd.append('pass',pass);
+  fd.append('backend',backend);fd.append('mqtt',mqtt);
+  fetch('/save',{method:'POST',body:fd})
+    .then(function(){document.getElementById('status').innerHTML='<span style="color:#22c55e">✓ Saved! Connecting to WiFi...</span>';})
+    .catch(function(){document.getElementById('status').textContent='Error — please try again';});
+}
+loadNetworks();
+</script>
+</body></html>)rawhtml";
+  page.replace("BACKEND_PLACEHOLDER", backendUrl);
+  page.replace("MQTT_PLACEHOLDER",    mqttHost);
+  return page;
+}
+
+void handlePortalRoot() {
+  apServer.send(200, "text/html", buildPortalPage());
+}
+
+void handlePortalScan() {
+  int n = WiFi.scanNetworks();
+  String json = "[";
+  for (int i = 0; i < n; i++) {
+    if (i > 0) json += ",";
+    String s = WiFi.SSID(i);
+    s.replace("\"", "\\\"");
+    json += "{\"ssid\":\"" + s + "\","
+            "\"rssi\":"   + WiFi.RSSI(i) + ","
+            "\"secure\":"  + (WiFi.encryptionType(i) != WIFI_AUTH_OPEN ? "true" : "false") + "}";
+  }
+  json += "]";
+  apServer.send(200, "application/json", json);
+}
+
+void handlePortalSave() {
+  String ssid    = apServer.arg("ssid");
+  String pass    = apServer.arg("pass");
+  String backend = apServer.arg("backend");
+  String mqtt    = apServer.arg("mqtt");
+
+  if (ssid.length() == 0) {
+    apServer.send(400, "text/plain", "SSID required");
+    return;
+  }
+
+  prefs.begin("wifi", false);
+  prefs.putString("ssid", ssid);
+  prefs.putString("pass", pass);
+  prefs.end();
+
+  prefs.begin("config", false);
+  if (backend.length() > 0) prefs.putString("backendUrl", backend);
+  if (mqtt.length() > 0)    prefs.putString("mqttHost",   mqtt);
+  prefs.end();
+
+  apServer.send(200, "text/plain", "Saved");
+  delay(1000);
+  ESP.restart();
+}
+
+void startAPMode() {
+  Serial.println("[AP] Starting config portal...");
+  WiFi.mode(WIFI_AP);
+  WiFi.softAPConfig(
+    IPAddress(192, 168, 10, 1),
+    IPAddress(192, 168, 10, 1),
+    IPAddress(255, 255, 255, 0)
+  );
+  WiFi.softAP(AP_SSID, AP_PASSWORD);
+  Serial.print("[AP] Portal at http://");
+  Serial.println(AP_IP);
+
+  apServer.on("/",     HTTP_GET,  handlePortalRoot);
+  apServer.on("/scan", HTTP_GET,  handlePortalScan);
+  apServer.on("/save", HTTP_POST, handlePortalSave);
+
+  // ── OS captive portal detection handlers ─────────────────────────────────
+  // These prevent the OS from thinking "no internet" and dismissing the network.
+  // By returning 302 instead of 204/200, we signal "needs portal" to all OSes.
+  auto redir = []() {
+    apServer.sendHeader("Location", "http://192.168.10.1/", true);
+    apServer.send(302, "text/plain", "");
+  };
+  apServer.on("/generate_204",              HTTP_GET, redir); // Android
+  apServer.on("/gen_204",                   HTTP_GET, redir); // Android alt
+  apServer.on("/hotspot-detect.html",       HTTP_GET, redir); // iOS / macOS
+  apServer.on("/library/test/success.html", HTTP_GET, redir); // iOS alt
+  apServer.on("/connecttest.txt",           HTTP_GET, redir); // Windows
+  apServer.on("/ncsi.txt",                  HTTP_GET, redir); // Windows alt
+  apServer.on("/canonical.html",            HTTP_GET, redir); // Firefox
+  apServer.onNotFound(redir);                                  // everything else
+
+  apServer.begin();
+
+  // DNS server: resolve all domains to 192.168.10.1 (triggers captive portal on phones)
+  dnsServer.start(53, "*", IPAddress(192, 168, 10, 1));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SECTION 2 — Auto-registration with backend
+// ─────────────────────────────────────────────────────────────────────────────
+
+bool registerWithBackend() {
+  Serial.println("[REG] Registering with backend...");
+
+  HTTPClient http;
+  WiFiClientSecure secureClient;
+  secureClient.setInsecure();  // skip cert verification — fine for HTTPS dev/prod without pinning
+
+  bool isHttps = backendUrl.startsWith("https://");
+  if (isHttps) {
+    http.begin(secureClient, backendUrl + "/api/devices/register");
+  } else {
+    http.begin(backendUrl + "/api/devices/register");
+  }
+  http.addHeader("Content-Type", "application/json");
+
+  StaticJsonDocument<256> body;
+  body["mac"]             = WiFi.macAddress();
+  body["firmwareVersion"] = FIRMWARE_VERSION;
+  body["ip"]              = WiFi.localIP().toString();
+  body["relayCount"]      = 8;
+  body["inputCount"]      = 7;
+
+  String payload;
+  serializeJson(body, payload);
+
+  int code = http.POST(payload);
+
+  if (code == 200 || code == 201) {
+    String resp = http.getString();
+    StaticJsonDocument<256> doc;
+    if (deserializeJson(doc, resp) == DeserializationError::Ok) {
+      deviceId = doc["deviceId"].as<String>();
+      apiKey   = doc["apiKey"].as<String>();
+
+      prefs.begin("device", false);
+      prefs.putString("deviceId", deviceId);
+      prefs.putString("apiKey",   apiKey);
+      prefs.end();
+
+      Serial.println("[REG] Registered: " + deviceId);
+      http.end();
+      return true;
+    }
+  }
+
+  Serial.printf("[REG] Failed (HTTP %d)\n", code);
+  http.end();
+  return false;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SECTION 3 — MQTT
+// ─────────────────────────────────────────────────────────────────────────────
+
+void buildTopics() {
+  snprintf(topicData,    sizeof(topicData),    "devices/%s/data",    deviceId.c_str());
+  snprintf(topicOnline,  sizeof(topicOnline),  "devices/%s/online",  deviceId.c_str());
+  snprintf(topicControl, sizeof(topicControl), "devices/%s/control", deviceId.c_str());
+}
+
+void onMqttMessage(char* topic, byte* payload, unsigned int len) {
+  StaticJsonDocument<256> doc;
+  if (deserializeJson(doc, payload, len) != DeserializationError::Ok) return;
+
+  // Relay control: {"relay": 0, "state": true}
+  if (doc.containsKey("relay")) {
+    if (doc["relay"] == "all") {
+      bool s = doc["state"].as<bool>();
+      for (int i = 0; i < 8; i++) {
+        relayState[i] = s;
+        digitalWrite(RELAY_PINS[i], s ? HIGH : LOW);
+      }
+      Serial.printf("[CTRL] All relays → %s\n", s ? "ON" : "OFF");
+    } else {
+      int  idx   = doc["relay"].as<int>();
+      bool state = doc["state"].as<bool>();
+      if (idx >= 0 && idx < 8) {
+        relayState[idx] = state;
+        digitalWrite(RELAY_PINS[idx], state ? HIGH : LOW);
+        Serial.printf("[CTRL] Relay %d → %s\n", idx, state ? "ON" : "OFF");
+      }
+    }
+  }
+
+  // Setpoint control: {"setpoint": 4.5}
+  if (doc.containsKey("setpoint")) {
+    setPoint = constrain(doc["setpoint"].as<float>(), 0.0f, 10.0f);
+    int dacVal = map((int)(setPoint * 100), 0, 1000, 0, 255);
+    dacWrite(DAC_PIN, dacVal);
+    Serial.printf("[CTRL] Setpoint → %.2f bar\n", setPoint);
+  }
+}
+
+bool connectMQTT() {
+  if (mqttClient.connected()) return true;
+
+  unsigned long now = millis();
+  if (now - lastMqttTry < mqttBackoff) return false;
+  lastMqttTry = now;
+
+  Serial.println("[MQTT] Connecting...");
+  mqttClient.setServer(mqttHost.c_str(), MQTT_PORT);
+  mqttClient.setCallback(onMqttMessage);
+  mqttClient.setKeepAlive(30);
+
+  // Last will: mark device offline on unexpected disconnect
+  bool ok = mqttClient.connect(
+    deviceId.c_str(),
+    deviceId.c_str(),
+    apiKey.c_str(),
+    topicOnline, 0, true, "false"
+  );
+
+  if (ok) {
+    mqttClient.subscribe(topicControl);
+    mqttClient.publish(topicOnline, "true", true);
+    mqttBackoff = 1000;  // reset backoff
+    Serial.println("[MQTT] Connected");
+    return true;
+  }
+
+  // Exponential backoff: 1s → 2s → 4s → … → 30s
+  mqttBackoff = min(mqttBackoff * 2, (unsigned long)MQTT_BACKOFF_MAX);
+  Serial.printf("[MQTT] Failed (rc=%d), retry in %lus\n", mqttClient.state(), mqttBackoff / 1000);
+  return false;
+}
+
+void publishData() {
+  if (!mqttClient.connected()) return;
+
+  StaticJsonDocument<384> doc;
+  doc["deviceId"]  = deviceId;
+  doc["ts"]        = millis();
+  doc["pressure"]  = pressureBar;
+  doc["setpoint"]  = setPoint;
+  doc["rssi"]      = WiFi.RSSI();
+  doc["ip"]        = WiFi.localIP().toString();
+
+  JsonArray relays = doc.createNestedArray("relays");
+  for (int i = 0; i < 8; i++) relays.add(relayState[i]);
+
+  JsonArray inputs = doc.createNestedArray("inputs");
+  for (int i = 0; i < 7; i++) inputs.add(inputState[i]);
+
+  char buf[384];
+  serializeJson(doc, buf);
+  mqttClient.publish(topicData, buf);
+}
+
+void publishHeartbeat() {
+  if (!mqttClient.connected()) return;
+  mqttClient.publish(topicOnline, "true", true);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SECTION 4 — Sensors
+// ─────────────────────────────────────────────────────────────────────────────
+
+void readSensors() {
+  for (int i = 0; i < 7; i++) {
+    inputState[i] = digitalRead(INPUT_PINS[i]);
+  }
+  int adc = analogRead(ANALOG_PIN);
+  pressureBar = (adc / 4095.0f) * 10.0f;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SECTION 5 — WiFi reconnect (non-blocking)
+// ─────────────────────────────────────────────────────────────────────────────
+
+bool wifiConnected = false;
+
+void checkWiFi() {
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!wifiConnected) {
+      wifiConnected = true;
+      Serial.print("[WiFi] Reconnected: ");
+      Serial.println(WiFi.localIP());
+    }
+    return;
+  }
+  wifiConnected = false;
+  Serial.println("[WiFi] Lost connection — reconnecting...");
+  WiFi.reconnect();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SECTION 6 — Reset button handler
+// ─────────────────────────────────────────────────────────────────────────────
+
+void checkReset() {
+  if (digitalRead(RESET_PIN) == HIGH) {
+    if (!resetHolding) {
+      resetHolding   = true;
+      resetHoldStart = millis();
+    } else if (millis() - resetHoldStart > 3000) {
+      Serial.println("[RESET] Clearing credentials...");
+      prefs.begin("wifi",   false); prefs.clear(); prefs.end();
+      prefs.begin("device", false); prefs.clear(); prefs.end();
+      delay(500);
+      ESP.restart();
+    }
+  } else {
+    resetHolding = false;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// setup()
+// ─────────────────────────────────────────────────────────────────────────────
+
+void setup() {
+  Serial.begin(115200);
+  delay(500);
+  Serial.println("\n=== SpaceIoT SCADA Device v" FIRMWARE_VERSION " ===");
+
+  // Relay outputs (default OFF)
+  for (int i = 0; i < 8; i++) {
+    pinMode(RELAY_PINS[i], OUTPUT);
+    digitalWrite(RELAY_PINS[i], LOW);
+  }
+  // Digital inputs
+  for (int i = 0; i < 7; i++) {
+    pinMode(INPUT_PINS[i], INPUT);
+  }
+  // Reset button
+  pinMode(RESET_PIN, INPUT);
+
+  // Load stored credentials
+  prefs.begin("wifi", true);
+  storedSSID = prefs.getString("ssid", "");
+  storedPass = prefs.getString("pass", "");
+  prefs.end();
+
+  prefs.begin("device", true);
+  deviceId = prefs.getString("deviceId", "");
+  apiKey   = prefs.getString("apiKey",   "");
+  prefs.end();
+
+  prefs.begin("config", true);
+  backendUrl = prefs.getString("backendUrl", BACKEND_URL_DEFAULT);
+  mqttHost   = prefs.getString("mqttHost",   MQTT_BROKER_DEFAULT);
+  prefs.end();
+
+  Serial.println("[CFG] Backend: " + backendUrl);
+  Serial.println("[CFG] MQTT:    " + mqttHost);
+
+  // No WiFi creds → start config portal
+  if (storedSSID.length() == 0) {
+    startAPMode();
+    return;
+  }
+
+  // Attempt WiFi connection
+  Serial.printf("[WiFi] Connecting to %s...\n", storedSSID.c_str());
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(storedSSID.c_str(), storedPass.c_str());
+
+  int attempts = 0;
+  while (WiFi.status() != WL_CONNECTED && attempts < WIFI_RETRY_COUNT) {
+    delay(500);
+    Serial.print(".");
+    attempts++;
+  }
+  Serial.println();
+
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("[WiFi] Failed — starting AP mode");
+    startAPMode();
+    return;
+  }
+
+  wifiConnected = true;
+  Serial.print("[WiFi] Connected: ");
+  Serial.println(WiFi.localIP());
+
+  // Auto-register with backend if no deviceId stored
+  if (deviceId.length() == 0 || apiKey.length() == 0) {
+    int retries = 3;
+    while (retries-- > 0 && !registerWithBackend()) {
+      Serial.println("[REG] Retrying in 3s...");
+      delay(3000);
+    }
+    if (deviceId.length() == 0) {
+      Serial.println("[REG] Registration failed — running without backend");
+    }
+  }
+
+  // Build MQTT topics and connect
+  if (deviceId.length() > 0) {
+    buildTopics();
+    connectMQTT();
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// loop()
+// ─────────────────────────────────────────────────────────────────────────────
+
+void loop() {
+  // AP mode: serve config portal
+  if (storedSSID.length() == 0) {
+    dnsServer.processNextRequest();
+    apServer.handleClient();
+    return;
+  }
+
+  checkReset();
+  readSensors();
+  checkWiFi();
+
+  if (wifiConnected && deviceId.length() > 0) {
+    connectMQTT();         // reconnects if disconnected (with backoff)
+    mqttClient.loop();     // process incoming control messages
+
+    unsigned long now = millis();
+
+    // Uplink: publish sensor data every UPLINK_INTERVAL_MS
+    if (now - lastUplink >= UPLINK_INTERVAL_MS) {
+      publishData();
+      lastUplink = now;
+    }
+
+    // Heartbeat: publish online ping every HEARTBEAT_MS
+    if (now - lastHeartbeat >= HEARTBEAT_MS) {
+      publishHeartbeat();
+      lastHeartbeat = now;
+    }
+  }
+}

@@ -15,9 +15,12 @@ import { SwitchWidget }   from './widgets/SwitchWidget';
 import { SliderWidget }   from './widgets/SliderWidget';
 import { LEDWidget }      from './widgets/LEDWidget';
 import { TerminalWidget } from './widgets/TerminalWidget';
-import { StatWidget }     from './widgets/StatWidget';
-import { BarChartWidget } from './widgets/BarChartWidget';
-import { ProgressWidget } from './widgets/ProgressWidget';
+import { StatWidget }         from './widgets/StatWidget';
+import { BarChartWidget }     from './widgets/BarChartWidget';
+import { ProgressWidget }     from './widgets/ProgressWidget';
+import { RelayGridWidget }    from './widgets/RelayGridWidget';
+import { InputStatusWidget }  from './widgets/InputStatusWidget';
+import { PressureGaugeWidget } from './widgets/PressureGaugeWidget';
 
 const MapWidget = dynamic(
   () => import('./widgets/MapWidget').then(m => m.MapWidget),
@@ -38,18 +41,21 @@ interface Props {
 }
 
 const WIDGET_BG: Record<string, string> = {
-  gauge:      'bg-card/60',
-  value:      'bg-card/60',
-  chart:      'bg-card/40',
-  button:     'bg-card/50',
-  switch:     'bg-card/50',
-  slider:     'bg-card/50',
-  led:        'bg-card/50',
-  terminal:   'bg-black/50',
-  stat:       'bg-card/60',
-  'bar-chart':'bg-card/40',
-  progress:   'bg-card/60',
-  map:        'bg-transparent',
+  gauge:           'bg-card/60',
+  value:           'bg-card/60',
+  chart:           'bg-card/40',
+  button:          'bg-card/50',
+  switch:          'bg-card/50',
+  slider:          'bg-card/50',
+  led:             'bg-card/50',
+  terminal:        'bg-black/50',
+  stat:            'bg-card/60',
+  'bar-chart':     'bg-card/40',
+  progress:        'bg-card/60',
+  map:             'bg-transparent',
+  'relay-grid':    'bg-card/60',
+  'input-status':  'bg-card/60',
+  'pressure-gauge':'bg-card/60',
 };
 
 export function WidgetRenderer({ widget, dashboardId, isEditMode }: Props) {
@@ -73,8 +79,11 @@ export function WidgetRenderer({ widget, dashboardId, isEditMode }: Props) {
       case 'stat':      return <StatWidget     {...props} />;
       case 'bar-chart': return <BarChartWidget {...props} />;
       case 'progress':  return <ProgressWidget {...props} />;
-      case 'map':       return <MapWidget      {...props} />;
-      default:          return null;
+      case 'map':             return <MapWidget          {...props} />;
+      case 'relay-grid':      return <RelayGridWidget    {...props} />;
+      case 'input-status':    return <InputStatusWidget  {...props} />;
+      case 'pressure-gauge':  return <PressureGaugeWidget {...props} />;
+      default:                return null;
     }
   })();
 

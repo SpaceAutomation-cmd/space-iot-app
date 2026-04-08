@@ -111,7 +111,7 @@ const userSchema = new mongoose_1.default.Schema({
     },
     permissions: {
         type: [String],
-        default: ['dashboard']
+        default: []
     },
     isActive: {
         type: Boolean,
@@ -157,7 +157,53 @@ const userSchema = new mongoose_1.default.Schema({
     subpagePermissions: {
         type: [String],
         default: []
-    }
+    },
+    // ── Email / phone verification ─────────────────────────────────────────
+    isEmailVerified: {
+        type: Boolean,
+        default: false,
+    },
+    isPhoneVerified: {
+        type: Boolean,
+        default: false,
+    },
+    // ── Two-factor authentication ──────────────────────────────────────────
+    twoFactorEnabled: {
+        type: Boolean,
+        default: false,
+    },
+    twoFactorSecret: {
+        type: String,
+    },
+    twoFactorBackupCodes: {
+        type: [String],
+        default: [],
+    },
+    // ── Password reset ─────────────────────────────────────────────────────
+    passwordResetToken: {
+        type: String,
+    },
+    passwordResetExpires: {
+        type: Date,
+    },
+    // ── JWT refresh tokens (max 5) ─────────────────────────────────────────
+    refreshTokens: {
+        type: [
+            {
+                token: { type: String, required: true },
+                expiresAt: { type: Date, required: true },
+            }
+        ],
+        default: [],
+    },
+    // ── Brute-force lockout ────────────────────────────────────────────────
+    loginAttempts: {
+        type: Number,
+        default: 0,
+    },
+    lockUntil: {
+        type: Date,
+    },
 }, {
     timestamps: true
 });
@@ -196,11 +242,20 @@ userSchema.methods.comparePassword = function (candidatePassword) {
         return bcryptjs_1.default.compare(candidatePassword, this.password);
     });
 };
+userSchema.methods.isLocked = function () {
+    return !!(this.lockUntil && this.lockUntil > new Date());
+};
 userSchema.methods.toJSON = function () {
     const obj = this.toObject();
+    // Never expose secrets to the client
     delete obj.password;
     delete obj.__v;
-    delete obj.googleId; // OAuth identity should not be exposed to frontend
+    delete obj.googleId;
+    delete obj.twoFactorSecret;
+    delete obj.twoFactorBackupCodes;
+    delete obj.passwordResetToken;
+    delete obj.passwordResetExpires;
+    delete obj.refreshTokens;
     return obj;
 };
 exports.ADMIN_EMAIL_CONST = ADMIN_EMAIL;

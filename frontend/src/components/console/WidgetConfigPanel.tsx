@@ -82,7 +82,7 @@ export function WidgetConfigPanel({ dashboardId }: Props) {
   };
 
   const apiType = form.onPress?.apiType ?? 'none';
-  const hasDataSource = !['button', 'map'].includes(form.type ?? widget.type);
+  const hasDataSource = !['button', 'map', 'relay-grid', 'input-status', 'pressure-gauge'].includes(form.type ?? widget.type);
   const hasControl = ['button','switch','slider'].includes(form.type ?? widget.type);
 
   return (
@@ -308,6 +308,55 @@ export function WidgetConfigPanel({ dashboardId }: Props) {
             )}
           </div>
         )}
+        {/* Relay Grid-specific */}
+        {(form.type ?? widget.type) === 'relay-grid' && (
+          <div className="space-y-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/50">Relay Grid</p>
+            <Field label="Device ID">
+              <Input value={(form as { deviceId?: string }).deviceId ?? form.onPress?.mqttDeviceId ?? ''} onChange={v => updateOP('mqttDeviceId', v)} placeholder="MongoDB device _id" />
+            </Field>
+            <Field label="Relay count">
+              <Input type="number" value={(form as { relayCount?: number }).relayCount ?? 8} onChange={v => update('relayCount' as keyof ConsoleWidget, Number(v))} />
+            </Field>
+            <Field label="Relay labels (comma-separated)">
+              <Input value={((form as { relayLabels?: string[] }).relayLabels ?? []).join(',')} onChange={v => update('relayLabels' as keyof ConsoleWidget, v ? v.split(',') : [])} placeholder="Pump1,Valve2,…" />
+            </Field>
+          </div>
+        )}
+
+        {/* Input Status-specific */}
+        {(form.type ?? widget.type) === 'input-status' && (
+          <div className="space-y-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/50">Input Status</p>
+            <Field label="Input count">
+              <Input type="number" value={(form as { inputCount?: number }).inputCount ?? 7} onChange={v => update('inputCount' as keyof ConsoleWidget, Number(v))} />
+            </Field>
+            <Field label="Input labels (comma-separated)">
+              <Input value={((form as { inputLabels?: string[] }).inputLabels ?? []).join(',')} onChange={v => update('inputLabels' as keyof ConsoleWidget, v ? v.split(',') : [])} placeholder="Sensor1,Switch2,…" />
+            </Field>
+          </div>
+        )}
+
+        {/* Pressure Gauge-specific */}
+        {(form.type ?? widget.type) === 'pressure-gauge' && (
+          <div className="space-y-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/50">Pressure Gauge</p>
+            <div className="grid grid-cols-2 gap-2">
+              <Field label="Min"><Input type="number" value={form.min ?? 0} onChange={v => update('min', Number(v))} /></Field>
+              <Field label="Max"><Input type="number" value={form.max ?? 10} onChange={v => update('max', Number(v))} /></Field>
+            </div>
+            <Field label="Unit"><Input value={form.unit ?? 'bar'} onChange={v => update('unit', v)} placeholder="bar, psi, kPa…" /></Field>
+            <div className="grid grid-cols-2 gap-2">
+              <Field label="Warning">
+                <Input type="number" value={form.warningThreshold ?? ''} onChange={v => update('warningThreshold', v ? Number(v) : undefined)} placeholder="optional" />
+              </Field>
+              <Field label="Critical">
+                <Input type="number" value={form.criticalThreshold ?? ''} onChange={v => update('criticalThreshold', v ? Number(v) : undefined)} placeholder="optional" />
+              </Field>
+            </div>
+          </div>
+        )}
+
         {/* Notes */}
         <div className="space-y-3">
           <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/50">Notes</p>

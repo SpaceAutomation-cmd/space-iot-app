@@ -1,6 +1,6 @@
 'use client';
 
-import { X, Gauge, Hash, LineChart, Zap, ToggleLeft, SlidersHorizontal, Circle, Terminal, BarChart2, TrendingUp, Percent, MapPin } from 'lucide-react';
+import { X, Gauge, Hash, LineChart, Zap, ToggleLeft, SlidersHorizontal, Circle, Terminal, BarChart2, TrendingUp, Percent, MapPin, ToggleRight, Radio, Activity } from 'lucide-react';
 import { useDispatch } from 'react-redux';
 import { AppDispatch } from '@/store/store';
 import { addWidget } from '@/store/slices/consoleSlice';
@@ -23,7 +23,10 @@ const WIDGET_TYPES: { type: WidgetType; icon: React.ElementType; label: string; 
   { type: 'stat',      icon: TrendingUp, label: 'Stat',       desc: 'KPI number with sparkline trend',        defaultW: 3, defaultH: 3 },
   { type: 'bar-chart', icon: BarChart2,  label: 'Bar Chart',  desc: 'Vertical bars, last N readings',         defaultW: 6, defaultH: 4 },
   { type: 'progress',  icon: Percent,    label: 'Progress',   desc: 'Animated fill bar, tank/battery level',  defaultW: 3, defaultH: 3 },
-  { type: 'map',       icon: MapPin,     label: 'Map',        desc: 'Leaflet marker at lat/lng position',     defaultW: 6, defaultH: 5 },
+  { type: 'map',            icon: MapPin,      label: 'Map',           desc: 'Leaflet marker at lat/lng position',       defaultW: 6, defaultH: 5 },
+  { type: 'relay-grid',    icon: ToggleRight, label: 'Relay Grid',    desc: '8-relay toggle grid with All ON/OFF',     defaultW: 6, defaultH: 4 },
+  { type: 'input-status',  icon: Radio,       label: 'Input Status',  desc: 'Digital input indicators (LED circles)',  defaultW: 4, defaultH: 3 },
+  { type: 'pressure-gauge',icon: Activity,    label: 'Pressure Gauge',desc: 'Circular arc gauge for pressure sensor', defaultW: 3, defaultH: 4 },
 ];
 
 export function AddWidgetPanel({ dashboardId, onClose }: Props) {

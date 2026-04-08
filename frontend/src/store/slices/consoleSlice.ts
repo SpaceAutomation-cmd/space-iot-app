@@ -5,7 +5,7 @@ import { API_ENDPOINTS } from '@/lib/config';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-export type WidgetType = 'gauge' | 'value' | 'chart' | 'button' | 'switch' | 'slider' | 'led' | 'terminal' | 'bar-chart' | 'stat' | 'progress' | 'map';
+export type WidgetType = 'gauge' | 'value' | 'chart' | 'button' | 'switch' | 'slider' | 'led' | 'terminal' | 'bar-chart' | 'stat' | 'progress' | 'map' | 'relay-grid' | 'input-status' | 'pressure-gauge';
 export type DeviceType = 'ttn' | 'wifi' | 'manifold' | 'mqtt';
 export type ApiType = 'mqtt' | 'ttn-downlink' | 'valve' | 'none';
 

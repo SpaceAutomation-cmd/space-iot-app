@@ -14,6 +14,15 @@ export interface IDevice extends mongoose.Document {
   settings: {
     [key: string]: any;
   };
+  // SCADA / ESP32 fields
+  macAddress?: string;
+  apiKey?: string;
+  firmwareVersion?: string;
+  ipAddress?: string;
+  relayCount?: number;
+  inputCount?: number;
+  relayLabels?: string[];
+  inputLabels?: string[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -65,7 +74,16 @@ const deviceSchema = new mongoose.Schema({
       humidity: 0,
       value: 0
     }
-  }
+  },
+  // SCADA / ESP32 fields
+  macAddress:      { type: String, unique: true, sparse: true },
+  apiKey:          { type: String, select: false },
+  firmwareVersion: { type: String },
+  ipAddress:       { type: String },
+  relayCount:      { type: Number, default: 8 },
+  inputCount:      { type: Number, default: 7 },
+  relayLabels:     { type: [String], default: [] },
+  inputLabels:     { type: [String], default: [] },
 }, {
   timestamps: true
 });
