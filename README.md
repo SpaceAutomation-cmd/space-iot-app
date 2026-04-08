@@ -5,7 +5,7 @@ SpaceIoT is an industrial IoT platform for telemetry, SCADA-style monitoring, al
 ## Repository
 
 - GitHub: https://github.com/ashwinhingve/space-iot-app
-- Project docs: [docs/README.md](./docs/README.md)
+- Project docs: [docs/README.md](./docs/README.md) 
 
 ## Monorepo Structure
 
