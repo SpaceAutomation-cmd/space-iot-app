@@ -10,6 +10,7 @@ import {
   X, Loader2, AlertCircle,
   Pencil, Trash2, Check, Satellite, Server, MapPin,
   Download, FileDown, CheckSquare, Square, FileJson, FileText as FileCsv, Info,
+  Cpu, Gauge, ToggleLeft, ChevronRight,
 } from 'lucide-react';
 import { MainLayout } from '@/components/MainLayout';
 import { AppDispatch, RootState } from '@/store/store';
@@ -1076,6 +1077,29 @@ export default function DevicesPage() {
   // Export modal
   const [exportModalOpen, setExportModalOpen] = useState(false);
 
+  // ── SCADA / ESP32 devices ─────────────────────────────────────────────────
+  const [scadaDevices, setScadaDevices] = useState<{
+    _id: string; name: string; status: string; macAddress?: string;
+    ipAddress?: string; firmwareVersion?: string; lastSeen?: string;
+    relayCount?: number; inputCount?: number;
+  }[]>([]);
+  const [scadaLoading, setScadaLoading] = useState(true);
+
+  useEffect(() => {
+    const token = localStorage.getItem('token');
+    if (!token) return;
+    setScadaLoading(true);
+    fetch(API_ENDPOINTS.DEVICES, { headers: { Authorization: `Bearer ${token}` } })
+      .then(r => r.json())
+      .then(data => {
+        // Only show SCADA auto-registered devices (have macAddress)
+        const scada = Array.isArray(data) ? data.filter((d: { macAddress?: string }) => d.macAddress) : [];
+        setScadaDevices(scada);
+      })
+      .catch(() => {})
+      .finally(() => setScadaLoading(false));
+  }, []);
+
   // ── Real-time Socket.io TTN connection ────────────────────────────────────
   useSocketTTN(selectedApplication?.applicationId);
 
@@ -1368,6 +1392,129 @@ export default function DevicesPage() {
             </motion.div>
           </AnimatePresence>
         </div>
+
+        {/* ── SCADA / ESP32 Section ──────────────────────────────────────── */}
+        <motion.div
+          className="space-y-4"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.25 }}
+        >
+          <div className="flex items-center gap-3">
+            <div className="p-2 bg-cyan-500/10 rounded-xl border border-cyan-500/20">
+              <Cpu className="h-5 w-5 text-cyan-400" />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold">ESP32 SCADA Devices</h2>
+              <p className="text-xs text-muted-foreground">Auto-registered via WiFi captive portal</p>
+            </div>
+            {scadaDevices.length > 0 && (
+              <span className="ml-auto px-2.5 py-1 text-xs font-semibold rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
+                {scadaDevices.filter(d => d.status === 'online').length}/{scadaDevices.length} online
+              </span>
+            )}
+          </div>
+
+          {scadaLoading ? (
+            <div className="flex items-center justify-center py-10">
+              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+            </div>
+          ) : scadaDevices.length === 0 ? (
+            /* ── How to connect guide ── */
+            <div className="rounded-2xl border border-border/50 bg-card/50 overflow-hidden">
+              <div className="p-5 border-b border-border/40 bg-cyan-500/5">
+                <h3 className="font-semibold text-sm flex items-center gap-2">
+                  <Info className="h-4 w-4 text-cyan-400" />
+                  No ESP32 devices found — here&apos;s how to connect one
+                </h3>
+              </div>
+              <div className="p-5 grid sm:grid-cols-3 gap-4">
+                {[
+                  {
+                    step: '1', icon: <Cpu className="h-5 w-5" />, title: 'Flash Firmware',
+                    desc: 'Flash esp32/scada_device.ino to your ESP32 using Arduino IDE or Arduino Cloud.',
+                  },
+                  {
+                    step: '2', icon: <Wifi className="h-5 w-5" />, title: 'Connect to Hotspot',
+                    desc: 'ESP32 broadcasts "SpaceIoT_Setup". Connect your phone/laptop to that WiFi network.',
+                  },
+                  {
+                    step: '3', icon: <Server className="h-5 w-5" />, title: 'Configure & Connect',
+                    desc: 'Open 192.168.10.1, enter your WiFi password, set Backend URL to api.spaceautotech.com, save.',
+                  },
+                ].map(s => (
+                  <div key={s.step} className="flex gap-3">
+                    <div className="shrink-0 w-7 h-7 rounded-full bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center text-xs font-bold text-cyan-400">
+                      {s.step}
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-1.5 mb-1 text-sm font-semibold text-foreground">
+                        {s.icon} {s.title}
+                      </div>
+                      <p className="text-xs text-muted-foreground leading-relaxed">{s.desc}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="px-5 pb-5 text-xs text-muted-foreground/70 border-t border-border/30 pt-4">
+                After saving, the device restarts, connects to your network, auto-registers with the backend, and appears here automatically.
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {scadaDevices.map(device => (
+                <Link key={device._id} href={`/devices/${device._id}`}>
+                  <div className="group rounded-2xl border border-border/50 bg-card/60 hover:border-cyan-500/40 hover:bg-card transition-all duration-200 p-4 cursor-pointer">
+                    <div className="flex items-start justify-between mb-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className={`w-2 h-2 rounded-full shrink-0 ${device.status === 'online' ? 'bg-green-400 shadow-[0_0_6px_#4ade80]' : 'bg-slate-500'}`} />
+                        <h4 className="font-semibold text-sm truncate">{device.name}</h4>
+                      </div>
+                      <ChevronRight className="h-4 w-4 text-muted-foreground/40 group-hover:text-cyan-400 transition-colors shrink-0" />
+                    </div>
+
+                    <div className="space-y-1.5 text-xs text-muted-foreground">
+                      {device.macAddress && (
+                        <div className="flex items-center justify-between">
+                          <span>MAC</span>
+                          <span className="font-mono text-foreground/70">{device.macAddress}</span>
+                        </div>
+                      )}
+                      {device.ipAddress && (
+                        <div className="flex items-center justify-between">
+                          <span>IP</span>
+                          <span className="font-mono text-foreground/70">{device.ipAddress}</span>
+                        </div>
+                      )}
+                      {device.firmwareVersion && (
+                        <div className="flex items-center justify-between">
+                          <span>Firmware</span>
+                          <span className="font-mono text-foreground/70">{device.firmwareVersion}</span>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between pt-1">
+                        <span className="flex items-center gap-1"><ToggleLeft className="h-3 w-3" /> Relays</span>
+                        <span className="text-foreground/70">{device.relayCount ?? 8}</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="flex items-center gap-1"><Gauge className="h-3 w-3" /> Inputs</span>
+                        <span className="text-foreground/70">{device.inputCount ?? 7}</span>
+                      </div>
+                    </div>
+
+                    <div className={`mt-3 px-2 py-1 rounded-lg text-center text-[11px] font-medium ${
+                      device.status === 'online'
+                        ? 'bg-green-500/10 text-green-400'
+                        : 'bg-slate-500/10 text-slate-400'
+                    }`}>
+                      {device.status === 'online' ? 'Online — click to control' : 'Offline'}
+                    </div>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          )}
+        </motion.div>
 
       {/* ── Create LoRaWAN Device Modal ───────────────────────────────────── */}
       <CreateDeviceModal
