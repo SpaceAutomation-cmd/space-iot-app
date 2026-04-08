@@ -52,7 +52,16 @@ const deviceSchema = new mongoose_1.default.Schema({
             humidity: 0,
             value: 0
         }
-    }
+    },
+    // SCADA / ESP32 fields
+    macAddress: { type: String, unique: true, sparse: true },
+    apiKey: { type: String, select: false },
+    firmwareVersion: { type: String },
+    ipAddress: { type: String },
+    relayCount: { type: Number, default: 8 },
+    inputCount: { type: Number, default: 7 },
+    relayLabels: { type: [String], default: [] },
+    inputLabels: { type: [String], default: [] },
 }, {
     timestamps: true
 });

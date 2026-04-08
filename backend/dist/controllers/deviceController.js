@@ -8,9 +8,15 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
         step((generator = generator.apply(thisArg, _arguments || [])).next());
     });
 };
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.controlDevice = exports.deleteDevice = exports.updateDevice = exports.getDevice = exports.getDevices = exports.createDevice = void 0;
+exports.exportDeviceHistory = exports.getDeviceHistory = exports.registerDevice = exports.controlDevice = exports.deleteDevice = exports.updateDevice = exports.getDevice = exports.getDevices = exports.createDevice = void 0;
+const crypto_1 = __importDefault(require("crypto"));
+const mongoose_1 = __importDefault(require("mongoose"));
 const Device_1 = require("../models/Device");
+const DeviceData_1 = require("../models/DeviceData");
 const createDevice = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     try {
         let { name, type, mqttTopic } = req.body;
@@ -42,7 +48,10 @@ const createDevice = (req, res) => __awaiter(void 0, void 0, void 0, function* (
 exports.createDevice = createDevice;
 const getDevices = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     try {
-        const devices = yield Device_1.Device.find({ owner: req.user._id }).sort('-lastSeen');
+        // Return devices owned by this user + all SCADA auto-registered devices (have macAddress)
+        const devices = yield Device_1.Device.find({
+            $or: [{ owner: req.user._id }, { macAddress: { $exists: true, $ne: null } }]
+        }).sort('-lastSeen');
         res.json(devices);
     }
     catch (error) {
@@ -53,10 +62,11 @@ const getDevices = (req, res) => __awaiter(void 0, void 0, void 0, function* () 
 exports.getDevices = getDevices;
 const getDevice = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     try {
-        const device = yield Device_1.Device.findOne({
-            _id: req.params.id,
-            owner: req.user._id
-        });
+        // Try owner-scoped first; fall back to _id-only for SCADA auto-registered devices
+        let device = yield Device_1.Device.findOne({ _id: req.params.id, owner: req.user._id });
+        if (!device) {
+            device = yield Device_1.Device.findOne({ _id: req.params.id, macAddress: { $exists: true } });
+        }
         if (!device) {
             return res.status(404).json({ error: 'Device not found' });
         }
@@ -98,7 +108,7 @@ const deleteDevice = (req, res) => __awaiter(void 0, void 0, void 0, function* (
 exports.deleteDevice = deleteDevice;
 const controlDevice = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     try {
-        const { value } = req.body;
+        const { value, relay, state, setpoint } = req.body;
         const device = yield Device_1.Device.findOne({
             _id: req.params.id,
             owner: req.user._id
@@ -106,37 +116,38 @@ const controlDevice = (req, res) => __awaiter(void 0, void 0, void 0, function* 
         if (!device) {
             return res.status(404).json({ error: 'Device not found' });
         }
-        // Get MQTT client from app context (works with both Aedes and AWS IoT)
         const mqttClient = req.app.get('mqttClient');
         if (!mqttClient) {
-            console.error('MQTT client not available');
             return res.status(503).json({ error: 'MQTT service unavailable' });
         }
-        // Publish control message to MQTT
-        mqttClient.publish(`${device.mqttTopic}/control`, JSON.stringify({ value }), { qos: 1 }, (err) => {
-            if (err) {
-                console.error('Error publishing MQTT message:', err);
-            }
+        // Build the control payload — support relay toggle, setpoint, and legacy value
+        let payload;
+        if (relay !== undefined && state !== undefined) {
+            payload = { relay, state };
+        }
+        else if (setpoint !== undefined) {
+            payload = { setpoint };
+        }
+        else {
+            payload = { value };
+        }
+        // Use devices/{deviceId}/control topic pattern for SCADA devices
+        const controlTopic = device.macAddress
+            ? `devices/${device._id}/control`
+            : `${device.mqttTopic}/control`;
+        mqttClient.publish(controlTopic, JSON.stringify(payload), { qos: 1 }, (err) => {
+            if (err)
+                console.error('Error publishing MQTT control message:', err);
         });
-        const nextStatus = Number(value) > 0 ? 'online' : device.status;
-        device.status = nextStatus;
         device.lastSeen = new Date();
-        device.lastData = {
-            timestamp: new Date(),
-            value: Number(value) || 0
-        };
-        device.settings = Object.assign(Object.assign({}, device.settings), { value: Number(value) || 0 });
+        if (value !== undefined) {
+            device.lastData = { timestamp: new Date(), value: Number(value) || 0 };
+            device.settings = Object.assign(Object.assign({}, device.settings), { value: Number(value) || 0 });
+        }
         yield device.save();
         const io = req.app.get('io');
         if (io) {
-            io.emit('deviceData', {
-                deviceId: device._id,
-                data: {
-                    value: Number(value) || 0,
-                    timestamp: new Date().toISOString()
-                }
-            });
-            io.emit('deviceStatus', { deviceId: device._id, status: device.status });
+            io.to(`device_${device._id}`).emit('controlAck', { payload });
         }
         res.json({ message: 'Control command sent successfully' });
     }
@@ -145,3 +156,117 @@ const controlDevice = (req, res) => __awaiter(void 0, void 0, void 0, function* 
     }
 });
 exports.controlDevice = controlDevice;
+// POST /api/devices/register — called by ESP32 on boot (no auth required)
+const registerDevice = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
+    try {
+        const { mac, firmwareVersion, ip, relayCount = 8, inputCount = 7 } = req.body;
+        if (!mac) {
+            return res.status(400).json({ error: 'MAC address is required' });
+        }
+        const mqttBroker = process.env.MQTT_BROKER_HOST || process.env.BACKEND_HOST || 'localhost';
+        const mqttPort = Number(process.env.MQTT_PORT) || 1883;
+        let device = yield Device_1.Device.findOne({ macAddress: mac }).select('+apiKey');
+        if (device) {
+            // Known device — update volatile fields, return existing credentials
+            device.firmwareVersion = firmwareVersion || device.firmwareVersion;
+            device.ipAddress = ip || device.ipAddress;
+            device.lastSeen = new Date();
+            // Ensure mqttTopic uses _id format (migrate legacy MAC-based topics)
+            const expectedTopic = `devices/${device._id}`;
+            if (device.mqttTopic !== expectedTopic) {
+                device.mqttTopic = expectedTopic;
+            }
+            yield device.save();
+            return res.json({
+                deviceId: device._id,
+                apiKey: device.apiKey,
+                mqttBroker,
+                mqttPort,
+                mqttUser: device._id.toString(),
+            });
+        }
+        // New device — generate apiKey and create record
+        const plainApiKey = crypto_1.default.randomBytes(32).toString('hex');
+        const newId = new mongoose_1.default.Types.ObjectId();
+        device = new Device_1.Device({
+            _id: newId,
+            name: `ESP32-${mac.replace(/:/g, '').slice(-6)}`,
+            type: 'sensor',
+            mqttTopic: `devices/${newId}`, // matches firmware MQTT topic pattern
+            owner: new mongoose_1.default.Types.ObjectId(), // unassigned placeholder
+            macAddress: mac,
+            apiKey: plainApiKey,
+            firmwareVersion: firmwareVersion || '',
+            ipAddress: ip || '',
+            relayCount,
+            inputCount,
+            status: 'offline',
+        });
+        yield device.save();
+        return res.status(201).json({
+            deviceId: device._id,
+            apiKey: plainApiKey,
+            mqttBroker,
+            mqttPort,
+            mqttUser: device._id.toString(),
+        });
+    }
+    catch (error) {
+        console.error('Error registering device:', error);
+        res.status(500).json({ error: 'Error registering device' });
+    }
+});
+exports.registerDevice = registerDevice;
+// GET /api/devices/:id/history
+const getDeviceHistory = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
+    try {
+        let device = yield Device_1.Device.findOne({ _id: req.params.id, owner: req.user._id });
+        if (!device)
+            device = yield Device_1.Device.findOne({ _id: req.params.id, macAddress: { $exists: true } });
+        if (!device)
+            return res.status(404).json({ error: 'Device not found' });
+        const { from, to, limit = '500', field } = req.query;
+        const filter = { deviceId: device._id };
+        if (from || to) {
+            filter.timestamp = {};
+            if (from)
+                filter.timestamp.$gte = new Date(from);
+            if (to)
+                filter.timestamp.$lte = new Date(to);
+        }
+        const projection = field ? { timestamp: 1, [field]: 1 } : undefined;
+        const rows = yield DeviceData_1.DeviceData.find(filter, projection)
+            .sort({ timestamp: -1 })
+            .limit(Math.min(Number(limit), 5000));
+        res.json(rows);
+    }
+    catch (error) {
+        res.status(500).json({ error: 'Error fetching device history' });
+    }
+});
+exports.getDeviceHistory = getDeviceHistory;
+// GET /api/devices/:id/history/export
+const exportDeviceHistory = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
+    try {
+        const device = yield Device_1.Device.findOne({ _id: req.params.id, owner: req.user._id });
+        if (!device)
+            return res.status(404).json({ error: 'Device not found' });
+        const rows = yield DeviceData_1.DeviceData.find({ deviceId: device._id }).sort({ timestamp: 1 });
+        const header = 'timestamp,pressure,setpoint,rssi,relays,inputs\n';
+        const csv = rows.map(r => [
+            r.timestamp.toISOString(),
+            r.pressure,
+            r.setpoint,
+            r.rssi,
+            r.relays.join(';'),
+            r.inputs.join(';'),
+        ].join(',')).join('\n');
+        res.setHeader('Content-Type', 'text/csv');
+        res.setHeader('Content-Disposition', `attachment; filename="device-${device._id}-history.csv"`);
+        res.send(header + csv);
+    }
+    catch (error) {
+        res.status(500).json({ error: 'Error exporting device history' });
+    }
+});
+exports.exportDeviceHistory = exportDeviceHistory;

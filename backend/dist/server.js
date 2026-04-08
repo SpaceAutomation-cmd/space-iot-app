@@ -72,6 +72,7 @@ const teamRoutes_1 = __importDefault(require("./routes/teamRoutes"));
 const activityLogRoutes_1 = __importDefault(require("./routes/activityLogRoutes"));
 const consoleDashboardRoutes_1 = __importDefault(require("./routes/consoleDashboardRoutes"));
 const Device_1 = require("./models/Device");
+const DeviceData_1 = require("./models/DeviceData");
 const NetworkDevice_1 = require("./models/NetworkDevice");
 const Manifold_1 = require("./models/Manifold");
 const Valve_1 = require("./models/Valve");
@@ -155,7 +156,7 @@ function escapeRegex(str) {
 }
 // MQTT message handler function - works with both Aedes and AWS IoT
 const handleMqttMessage = (topic, message) => __awaiter(void 0, void 0, void 0, function* () {
-    var _a, _b, _c, _d, _e, _f, _g;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k;
     const topicParts = topic.split('/');
     const [prefix, deviceId, type] = topicParts;
     console.log(`MQTT message received on topic: ${topic}`);
@@ -169,6 +170,10 @@ const handleMqttMessage = (topic, message) => __awaiter(void 0, void 0, void 0, 
                 let updatedDevice = yield Device_1.Device.findOneAndUpdate({ mqttTopic: `devices/${deviceId}` }, { status: isOnline ? 'online' : 'offline', lastSeen: new Date() }, { new: true });
                 if (!updatedDevice) {
                     updatedDevice = yield Device_1.Device.findOneAndUpdate({ mqttTopic: { $regex: `/${escapeRegex(deviceId)}$`, $options: 'i' } }, { status: isOnline ? 'online' : 'offline', lastSeen: new Date() }, { new: true });
+                }
+                // Fallback: SCADA device using _id as topic segment
+                if (!updatedDevice && mongoose_1.default.isValidObjectId(deviceId)) {
+                    updatedDevice = yield Device_1.Device.findByIdAndUpdate(deviceId, { status: isOnline ? 'online' : 'offline', lastSeen: new Date() }, { new: true });
                 }
                 if (updatedDevice) {
                     console.log(`Updated device status: ${updatedDevice._id} -> ${updatedDevice.status}`);
@@ -212,8 +217,48 @@ const handleMqttMessage = (topic, message) => __awaiter(void 0, void 0, void 0, 
                             }
                         }, { new: true });
                     }
+                    // Also try lookup by _id for SCADA devices (firmware uses deviceId as topic segment)
+                    if (!updatedDevice && mongoose_1.default.isValidObjectId(deviceId)) {
+                        updatedDevice = yield Device_1.Device.findByIdAndUpdate(deviceId, {
+                            $set: {
+                                status: 'online',
+                                lastSeen: new Date(),
+                                lastData: { timestamp: new Date(), value: temperature },
+                                settings: { temperature, humidity, value }
+                            }
+                        }, { new: true });
+                    }
                     if (updatedDevice) {
                         console.log(`Updated device data: ${updatedDevice._id}`);
+                        // Save time-series record for SCADA devices
+                        const pressure = (_g = data.pressure) !== null && _g !== void 0 ? _g : temperature;
+                        const relays = Array.isArray(data.relays) ? data.relays : Array(8).fill(false);
+                        const inputs = Array.isArray(data.inputs) ? data.inputs : Array(7).fill(false);
+                        const setpoint = (_h = data.setpoint) !== null && _h !== void 0 ? _h : 0;
+                        const rssi = (_j = data.rssi) !== null && _j !== void 0 ? _j : 0;
+                        DeviceData_1.DeviceData.create({
+                            deviceId: updatedDevice._id,
+                            timestamp: new Date(),
+                            pressure,
+                            relays,
+                            inputs,
+                            setpoint,
+                            rssi,
+                        }).catch((e) => console.error('DeviceData save error:', e));
+                        // Emit to device-specific room (SCADA page) and global fallback
+                        const scadaPayload = {
+                            deviceId: updatedDevice._id,
+                            pressure,
+                            relays,
+                            inputs,
+                            setpoint,
+                            rssi,
+                            temperature,
+                            humidity,
+                            value,
+                            timestamp: new Date(),
+                        };
+                        io.to(`device_${updatedDevice._id}`).emit('deviceData', scadaPayload);
                         io.emit('deviceData', {
                             deviceId: updatedDevice._id,
                             data: { temperature, humidity, value, timestamp: new Date() }
@@ -280,7 +325,7 @@ const handleMqttMessage = (topic, message) => __awaiter(void 0, void 0, void 0, 
                 try {
                     statusData = JSON.parse(message.toString());
                 }
-                catch (_h) {
+                catch (_l) {
                     console.warn(`Invalid JSON in manifold status from ${manifoldId}`);
                     return;
                 }
@@ -288,7 +333,7 @@ const handleMqttMessage = (topic, message) => __awaiter(void 0, void 0, void 0, 
                 if (manifold) {
                     for (const valveData of statusData.valves || []) {
                         const updatedValve = yield Valve_1.Valve.findOneAndUpdate({ manifoldId: manifold._id, valveNumber: valveData.valveNumber }, Object.assign(Object.assign({ 'operationalData.currentStatus': valveData.status }, (valveData.mode ? { 'operationalData.mode': valveData.mode } : {})), { updatedAt: new Date() }), { new: true });
-                        if (((_g = updatedValve === null || updatedValve === void 0 ? void 0 : updatedValve.alarmConfig) === null || _g === void 0 ? void 0 : _g.enabled) &&
+                        if (((_k = updatedValve === null || updatedValve === void 0 ? void 0 : updatedValve.alarmConfig) === null || _k === void 0 ? void 0 : _k.enabled) &&
                             updatedValve.alarmConfig.ruleType === 'STATUS' &&
                             updatedValve.alarmConfig.metric === 'status' &&
                             valveData.status === updatedValve.alarmConfig.triggerStatus) {
