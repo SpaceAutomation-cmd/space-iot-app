@@ -1,402 +1,214 @@
-# IoT Space Application - Production Deployment Guide
+# Production Deployment Guide
 
-This guide covers deploying the IoT Space application to production using:
-- **Frontend**: Vercel (iot.spaceautotech.com)
-- **Backend**: AWS EC2 + PM2 (api.spaceautotech.com)
-- **Database**: MongoDB Atlas
-- **MQTT**: AWS IoT Core
-- **SSL**: Let's Encrypt
-
-## Table of Contents
-1. [Prerequisites](#prerequisites)
-2. [MongoDB Atlas Setup](#mongodb-atlas-setup)
-3. [AWS IoT Core Setup](#aws-iot-core-setup)
-4. [EC2 Server Setup](#ec2-server-setup)
-5. [Backend Deployment](#backend-deployment)
-6. [Frontend Deployment (Vercel)](#frontend-deployment-vercel)
-7. [Verification](#verification)
-8. [Monitoring & Maintenance](#monitoring--maintenance)
+This guide covers deploying the SpaceIoT app to production using Railway (backend) and Vercel (frontend).
 
 ---
 
-## Prerequisites
+## Part 1: Backend Deployment (Railway)
 
-- AWS Account with EC2 and IoT Core access
-- MongoDB Atlas account
-- Vercel account
-- Domain name (spaceautotech.com) with DNS control
-- Google Cloud Console access for OAuth
+### 1.1 Railway Setup
 
-### DNS Configuration
+1. Go to [railway.app](https://railway.app) and sign in / create account
+2. Create a new project → select "Deploy from GitHub"
+3. Connect your GitHub account and select the `space-iot-app` repository
+4. Railway will auto-detect the monorepo structure; configure to deploy the `backend` directory
 
-Configure these DNS records before starting:
+### 1.2 Environment Variables (Railway)
 
-| Record Type | Host | Value |
-|-------------|------|-------|
-| A | api.spaceautotech.com | EC2 Public IP |
-| CNAME | iot.spaceautotech.com | cname.vercel-dns.com |
-
----
-
-## MongoDB Atlas Setup
-
-### 1. Create Cluster
-
-1. Go to [MongoDB Atlas](https://cloud.mongodb.com)
-2. Click "Build a Database"
-3. Select tier:
-   - **M0 (Free)**: Development/testing (512MB)
-   - **M10+ (Paid)**: Production (recommended)
-4. Cloud provider: **AWS**
-5. Region: Same as your EC2 (e.g., us-east-1)
-6. Cluster name: `iotspace-production`
-
-### 2. Create Database User
-
-1. Go to **Database Access** → **Add New Database User**
-2. Authentication: Password
-3. Username: `iotspace_admin`
-4. Password: Generate a secure password
-5. Privileges: "Read and write to any database"
-
-### 3. Configure Network Access
-
-1. Go to **Network Access** → **Add IP Address**
-2. Add your EC2 instance's public IP
-3. For testing, you can use `0.0.0.0/0` (less secure)
-
-### 4. Get Connection String
-
-1. Go to **Database** → **Connect** → **Connect your application**
-2. Driver: Node.js, Version 5.5+
-3. Copy and customize:
+In the Railway dashboard, go to **Variables** and set:
 
 ```
-mongodb+srv://iotspace_admin:<password>@iotspace-production.xxxxx.mongodb.net/iotspace?retryWrites=true&w=majority
+NODE_ENV=production
+PORT=5000
+
+# MongoDB (use your production MongoDB URI)
+MONGODB_URI=mongodb+srv://<user>:<pass>@cluster.mongodb.net/spaceiot?retryWrites=true&w=majority
+
+# JWT
+JWT_SECRET=<generate-secure-random-string>
+
+# MQTT Configuration (production)
+MQTT_MODE=cloud
+MQTT_BROKER_URL=api.spaceautotech.com
+MQTT_PORT=8883
+MQTT_USERNAME=<broker-username>
+MQTT_PASSWORD=<broker-password>
+
+# CORS & Frontend
+FRONTEND_URL=https://iot.spaceautotech.com
+
+# Google OAuth (from Google Cloud Console)
+GOOGLE_CLIENT_ID=<your-google-client-id>
+AUTH_GOOGLE_SECRET=<your-google-secret>
+
+# Encryption (for WiFiConfig)
+ENCRYPTION_KEY=<generate-32-character-hex-string>
+
+# Backend Host for MQTT (used by ESP32 registration endpoint)
+BACKEND_HOST=api.spaceautotech.com
 ```
 
-### 5. Create Indexes (Optional, improves performance)
+**Generate secure secrets:**
+```bash
+# JWT_SECRET
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
-Run these in MongoDB Compass or Atlas Shell:
-
-```javascript
-db.devices.createIndex({ "owner": 1 });
-db.devices.createIndex({ "mqttTopic": 1 }, { unique: true });
-db.users.createIndex({ "email": 1 }, { unique: true });
-db.wificonfigs.createIndex({ "deviceId": 1 });
+# ENCRYPTION_KEY
+node -e "console.log(require('crypto').randomBytes(16).toString('hex'))"
 ```
 
----
+### 1.3 Custom Domain (Railway)
 
-## AWS IoT Core Setup
+1. In Railway project settings, go to **Networking**
+2. Add custom domain: `api.spaceautotech.com`
+3. Railway will provide DNS records (CNAME or A record)
+4. Update DNS provider (wherever your domain is registered) with the provided records
+5. Wait for DNS propagation (~5-15 minutes)
 
-### 1. Create IoT Thing
+### 1.4 MongoDB Setup
 
-1. Go to **AWS Console** → **IoT Core**
-2. Navigate to **Manage** → **Things**
-3. Click **Create things** → **Create single thing**
-4. Thing name: `iotspace-backend`
-5. No shadow, click **Next**
+If not already set up:
 
-### 2. Create Certificates
+1. Go to [MongoDB Atlas](https://www.mongodb.com/cloud/atlas)
+2. Create a cluster (free tier available)
+3. Create a database user with strong password
+4. Add Railway's IP to Network Access (or allow 0.0.0.0/0 for simplicity, then restrict later)
+5. Copy the connection string and use it in `MONGODB_URI`
 
-1. Select "Auto-generate a new certificate"
-2. Click **Create thing**
-3. **Download all files**:
-   - `xxx.pem.crt` (Device certificate)
-   - `xxx.private.pem.key` (Private key)
-   - `AmazonRootCA1.pem` (CA certificate)
-4. Click **Activate** then **Done**
-
-### 3. Create & Attach Policy
-
-1. Go to **Security** → **Policies**
-2. Create policy `iotspace-backend-policy`:
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [{
-    "Effect": "Allow",
-    "Action": ["iot:Connect", "iot:Publish", "iot:Subscribe", "iot:Receive"],
-    "Resource": "*"
-  }]
-}
-```
-
-3. Go to your certificate → **Attach policies** → Select `iotspace-backend-policy`
-
-### 4. Get Endpoint
-
-1. Go to **Settings** (bottom left sidebar)
-2. Copy "Device data endpoint" (e.g., `abc123.iot.us-east-1.amazonaws.com`)
-
----
-
-## EC2 Server Setup
-
-### 1. Launch EC2 Instance
-
-- **AMI**: Ubuntu 22.04 LTS
-- **Instance type**: t3.small or larger
-- **Storage**: 20GB+ SSD
-- **Security Group**:
-  - SSH (22): Your IP
-  - HTTP (80): 0.0.0.0/0
-  - HTTPS (443): 0.0.0.0/0
-
-### 2. Connect and Run Setup Script
+### 1.5 Verify Backend Deployment
 
 ```bash
-# SSH into your instance
-ssh -i your-key.pem ubuntu@your-ec2-ip
+# After Railway deployment completes
+curl -X GET https://api.spaceautotech.com/health
+# Should return 200 OK
 
-# Download and run setup script
-curl -O https://raw.githubusercontent.com/ashwinhingve/space-iot-app/main/deploy/scripts/setup-ec2.sh
-sudo bash setup-ec2.sh
-```
-
-Or manually run the steps in `deploy/scripts/setup-ec2.sh`.
-
-### 3. Upload AWS IoT Certificates
-
-```bash
-# Create certs directory
-sudo mkdir -p /etc/iotspace/certs
-sudo chown ubuntu:ubuntu /etc/iotspace/certs
-chmod 700 /etc/iotspace/certs
-
-# Upload certificates (from your local machine)
-scp -i your-key.pem device.pem.crt ubuntu@your-ec2-ip:/etc/iotspace/certs/
-scp -i your-key.pem private.pem.key ubuntu@your-ec2-ip:/etc/iotspace/certs/
-scp -i your-key.pem AmazonRootCA1.pem ubuntu@your-ec2-ip:/etc/iotspace/certs/
-
-# Set permissions
-chmod 600 /etc/iotspace/certs/*
+# Check logs in Railway dashboard for any startup errors
 ```
 
 ---
 
-## Backend Deployment
+## Part 2: Frontend Deployment (Vercel)
 
-### 1. Clone Repository
+### 2.1 Vercel Setup
 
-```bash
-cd /var/www/iotspace
-git clone https://github.com/ashwinhingve/space-iot-app.git .
+1. Go to [vercel.com](https://vercel.com) and sign in / create account
+2. Click "Add New..." → "Project"
+3. Import from Git → select `space-iot-app` repository
+4. **Important:** Set **Root Directory** to `frontend`
+5. Click "Deploy"
+
+### 2.2 Environment Variables (Vercel)
+
+In Vercel project settings, go to **Settings → Environment Variables** and set:
+
+```
+NEXT_PUBLIC_API_URL=https://api.spaceautotech.com
+NEXT_PUBLIC_GOOGLE_CLIENT_ID=<same-as-backend>
+NEXT_PUBLIC_SITE_URL=https://iot.spaceautotech.com
 ```
 
-### 2. Generate Secrets
+**Note:** These are `NEXT_PUBLIC_*` so they're embedded in the browser bundle. Never include secrets here.
+
+### 2.3 Build & Deployment Settings (Vercel)
+
+In Vercel project settings:
+
+- **Framework Preset:** Next.js (auto-detected)
+- **Build Command:** `npm run build`
+- **Output Directory:** `.next`
+- **Install Command:** `npm install`
+
+These should be auto-detected. Verify they're correct before deploying.
+
+### 2.4 API Rewrites (vercel.json)
+
+The file `frontend/vercel.json` should already contain rewrites to proxy API calls.
+
+### 2.5 Custom Domain (Vercel)
+
+1. In Vercel project, go to **Settings → Domains**
+2. Add domain: `iot.spaceautotech.com`
+3. Vercel will provide DNS records
+4. Update DNS provider with the CNAME record
+5. Wait for DNS propagation (~5-15 minutes)
+6. Verify domain is marked as "Valid Configuration"
+
+### 2.6 Verify Frontend Deployment
 
 ```bash
-# Generate JWT_SECRET (128 hex chars)
-openssl rand -hex 64
+# After Vercel deployment completes
+curl -I https://iot.spaceautotech.com
+# Should return 200 OK and HTML content
 
-# Generate WIFI_ENCRYPTION_KEY (64 hex chars for AES-256)
-openssl rand -hex 32
-```
-
-### 3. Create Environment File
-
-```bash
-cd /var/www/iotspace/backend
-cp .env.production.example .env.production
-nano .env.production  # Edit with your values
-```
-
-Fill in all values from your MongoDB Atlas, AWS IoT Core setup, and generated secrets.
-
-### 4. Build and Start
-
-```bash
-# Install dependencies
-npm install
-
-# Build TypeScript
-npm run build
-
-# Start with PM2
-pm2 start ecosystem.config.js --env production
-
-# Save PM2 configuration
-pm2 save
-```
-
-### 5. Setup SSL
-
-```bash
-sudo bash /var/www/iotspace/deploy/scripts/setup-ssl.sh
-```
-
-### 6. Verify
-
-```bash
-# Check PM2 status
-pm2 status
-
-# Check logs
-pm2 logs iotspace-backend
-
-# Test health endpoint
-curl https://api.spaceautotech.com/api/health
+# Check Vercel logs for any build errors
 ```
 
 ---
 
-## Frontend Deployment (Vercel)
+## Part 3: Domain & DNS Configuration
 
-### 1. Connect Repository
+### Domains to Configure
 
-1. Go to [Vercel](https://vercel.com)
-2. Import your GitHub repository
-3. Select the `frontend` directory as the root
-
-### 2. Configure Environment Variables
-
-In Vercel Dashboard → Project Settings → Environment Variables:
-
-| Variable | Value |
-|----------|-------|
-| `NEXT_PUBLIC_API_URL` | `https://api.spaceautotech.com` |
-| `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Your Google Client ID |
-
-### 3. Configure Domain
-
-1. Go to Project Settings → Domains
-2. Add `iot.spaceautotech.com`
-3. Configure DNS as instructed by Vercel
-
-### 4. Deploy
-
-Push to main branch or trigger manual deployment.
+| Domain | Service | Type |
+|--------|---------|------|
+| `api.spaceautotech.com` | Railway (Backend) | CNAME or A record |
+| `iot.spaceautotech.com` | Vercel (Frontend) | CNAME record |
 
 ---
 
-## Verification
+## Part 4: Post-Deployment Checklist
 
-Run through these checks after deployment:
+### Backend (API)
 
-### Backend Checks
+- [ ] `curl https://api.spaceautotech.com/health` returns 200
+- [ ] MongoDB connection logs show "Connected to MongoDB"
+- [ ] MQTT client logs show "MQTT broker connected"
+- [ ] Check Railway logs for any errors
 
-```bash
-# Health endpoint
-curl https://api.spaceautotech.com/api/health
+### Frontend
 
-# Should return:
-# {"status":"ok","services":{"database":"connected","mqtt":"connected"}}
+- [ ] `https://iot.spaceautotech.com` loads without CORS errors
+- [ ] Check browser console for any API call errors
+- [ ] Test login flow: navigate to `/login`
+- [ ] Test protected routes: after login, navigate to `/dashboard`
 
-# Debug endpoints should return 404 in production
-curl https://api.spaceautotech.com/api/debug/devices
-# Should return: {"error":"Not found"}
-```
+### ESP32 Devices
 
-### Frontend Checks
+After both services are live:
 
-1. Visit https://iot.spaceautotech.com
-2. Verify Google OAuth login works
-3. Test device creation and control
+1. Update ESP32 firmware to use production endpoint:
+   - In the captive portal, go to **⚙ Advanced Settings**
+   - Set Backend URL to: `https://api.spaceautotech.com`
+   - Set MQTT Broker Host to: `api.spaceautotech.com`
+   - Save and device will re-register with production backend
 
-### End-to-End Test
-
-1. Power on an ESP32 device
-2. Verify it connects to AWS IoT Core
-3. Check device appears online in dashboard
-4. Send a control command
-5. Verify device receives command
-
----
-
-## Monitoring & Maintenance
-
-### PM2 Commands
-
-```bash
-pm2 status              # View all processes
-pm2 logs                # View logs
-pm2 monit               # Real-time monitoring
-pm2 reload all          # Zero-downtime reload
-pm2 restart all         # Full restart
-```
-
-### Log Locations
-
-- **Application logs**: `/var/log/iotspace/`
-- **Nginx logs**: `/var/log/nginx/iotspace-api-*.log`
-- **PM2 logs**: `pm2 logs`
-
-### SSL Certificate Renewal
-
-Let's Encrypt certificates auto-renew via certbot timer. To manually renew:
-
-```bash
-sudo certbot renew
-```
-
-### Updating the Application
-
-```bash
-cd /var/www/iotspace
-git pull origin main
-cd backend
-npm install
-npm run build
-pm2 reload ecosystem.config.js --env production
-```
-
-### Backup MongoDB Atlas
-
-1. Go to Atlas → Your Cluster → **...** → **Take Snapshot**
-2. Or configure automated backups in cluster settings
+2. Verify device data flow:
+   - Device should appear in `/devices` list
+   - Open `/devices/{id}` to see live pressure graph and relay control
+   - Toggle a relay → physical relay should change
 
 ---
 
 ## Troubleshooting
 
 ### Backend won't start
+- Check Railway logs: MONGODB_URI may be incorrect
+- Verify JWT_SECRET and ENCRYPTION_KEY are set
+- Check NODE_ENV=production
 
+### Frontend build fails
+- Check Vercel logs for TypeScript errors
+- Run `npm run build` locally to debug
+- Verify NEXT_PUBLIC_API_URL is set correctly
+
+### API calls return CORS errors
+- Verify FRONTEND_URL in backend .env = https://iot.spaceautotech.com
+- Check vercel.json rewrites are correct
+
+### DNS not resolving
 ```bash
-# Check environment validation errors
-cd /var/www/iotspace/backend
-NODE_ENV=production node dist/server.js
-
-# Check PM2 error logs
-pm2 logs iotspace-backend --err --lines 50
+nslookup api.spaceautotech.com
+nslookup iot.spaceautotech.com
+# Should show Railway/Vercel IPs
 ```
 
-### AWS IoT Core connection issues
-
-1. Verify certificate paths in `.env.production`
-2. Check certificate permissions: `ls -la /etc/iotspace/certs/`
-3. Verify IoT policy is attached to certificate
-4. Check AWS IoT endpoint in environment
-
-### MongoDB connection issues
-
-1. Verify connection string in `.env.production`
-2. Check IP whitelist in MongoDB Atlas → Network Access
-3. Test connection: `mongosh "your-connection-string"`
-
-### SSL certificate issues
-
-```bash
-# Check certificate status
-sudo certbot certificates
-
-# Renew manually
-sudo certbot renew --force-renewal
-sudo systemctl reload nginx
-```
-
----
-
-## Security Checklist
-
-- [ ] `.env.production` file is NOT committed to git
-- [ ] JWT_SECRET is at least 64 characters
-- [ ] WIFI_ENCRYPTION_KEY is exactly 64 hex characters
-- [ ] AWS IoT certificates have 600 permissions
-- [ ] Debug endpoints return 404 in production
-- [ ] MongoDB Atlas IP whitelist only includes EC2 IP
-- [ ] Google OAuth credentials are for production domain
-- [ ] SSL certificate is valid and auto-renewing
-- [ ] UFW firewall is enabled with only necessary ports
