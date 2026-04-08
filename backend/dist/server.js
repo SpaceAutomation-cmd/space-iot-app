@@ -85,6 +85,7 @@ const TTNApplication_1 = require("./models/TTNApplication");
 const TTNDevice_1 = require("./models/TTNDevice");
 const ttnService_1 = require("./services/ttnService");
 const roleController_1 = require("./controllers/roleController");
+const deviceController_1 = require("./controllers/deviceController");
 const securityHeaders_1 = require("./middleware/securityHeaders");
 // Load environment variables
 dotenv_1.default.config();
@@ -134,6 +135,10 @@ const corsOptions = {
         if (!isProduction && origin.match(/^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}):4000$/)) {
             return callback(null, true);
         }
+        // Allow all Vercel preview deployments (*.vercel.app)
+        if (origin.match(/^https:\/\/[a-zA-Z0-9-]+(\.vercel\.app)$/)) {
+            return callback(null, true);
+        }
         if (allowedOrigins.includes(origin)) {
             callback(null, true);
         }
@@ -146,6 +151,36 @@ const corsOptions = {
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-API-Key']
 };
+// ── ESP32 device registration BEFORE CORS ────────────────────────────────────
+// ESP32/IoT devices never send an Origin header so they are blocked by CORS.
+// This endpoint must be accessible from any HTTP client (no browser requirement).
+app.use('/api/devices/register', express_1.default.json());
+app.post('/api/devices/register', deviceController_1.registerDevice);
+// Health check endpoint BEFORE CORS (for Railway/load balancers without Origin header)
+app.get('/api/health', (req, res) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a, _b;
+    let mqttConnected = false;
+    if (config.mqttMode === 'aws') {
+        mqttConnected = awsIotService_1.awsIotService.isConnected();
+    }
+    else if (config.mqttMode === 'cloud') {
+        mqttConnected = (_a = cloudMqttClient === null || cloudMqttClient === void 0 ? void 0 : cloudMqttClient.connected) !== null && _a !== void 0 ? _a : false;
+    }
+    else {
+        const mqttClientInstance = app.get('mqttClient');
+        mqttConnected = (_b = mqttClientInstance === null || mqttClientInstance === void 0 ? void 0 : mqttClientInstance.connected) !== null && _b !== void 0 ? _b : false;
+    }
+    res.json({
+        status: 'ok',
+        timestamp: new Date().toISOString(),
+        environment: config.nodeEnv,
+        services: {
+            database: mongoose_1.default.connection.readyState === 1 ? 'connected' : 'disconnected',
+            mqtt: mqttConnected ? 'connected' : 'disconnected'
+        },
+        version: process.env.npm_package_version || '1.0.0'
+    });
+}));
 app.use((0, cors_1.default)(corsOptions));
 app.use(express_1.default.json());
 // Keep track of devices and their last seen time
@@ -662,40 +697,10 @@ io.on('connection', (socket) => {
         console.log('User disconnected');
     });
 });
-// Connect to MongoDB
-mongoose_1.default.connect(config.mongodbUri)
-    .then(() => __awaiter(void 0, void 0, void 0, function* () {
-    console.log('Connected to MongoDB');
-    yield (0, roleController_1.seedDefaultRoles)();
-}))
-    .catch((err) => console.error('MongoDB connection error:', err));
+// MongoDB connection is awaited in startServer() below
 // ============================================================
 // ===== HEALTH CHECK ENDPOINT =====
 // ============================================================
-app.get('/api/health', (req, res) => __awaiter(void 0, void 0, void 0, function* () {
-    var _a, _b;
-    let mqttConnected = false;
-    if (config.mqttMode === 'aws') {
-        mqttConnected = awsIotService_1.awsIotService.isConnected();
-    }
-    else if (config.mqttMode === 'cloud') {
-        mqttConnected = (_a = cloudMqttClient === null || cloudMqttClient === void 0 ? void 0 : cloudMqttClient.connected) !== null && _a !== void 0 ? _a : false;
-    }
-    else {
-        const mqttClientInstance = app.get('mqttClient');
-        mqttConnected = (_b = mqttClientInstance === null || mqttClientInstance === void 0 ? void 0 : mqttClientInstance.connected) !== null && _b !== void 0 ? _b : false;
-    }
-    res.json({
-        status: 'ok',
-        timestamp: new Date().toISOString(),
-        environment: config.nodeEnv,
-        services: {
-            database: mongoose_1.default.connection.readyState === 1 ? 'connected' : 'disconnected',
-            mqtt: mqttConnected ? 'connected' : 'disconnected'
-        },
-        version: process.env.npm_package_version || '1.0.0'
-    });
-}));
 // ============================================================
 // ===== DEBUG ENDPOINTS (Development Only) =====
 // ============================================================
@@ -759,6 +764,17 @@ app.use('/api/console/dashboards', consoleDashboardRoutes_1.default);
 // ============================================================
 function startServer() {
     return __awaiter(this, void 0, void 0, function* () {
+        // Connect to MongoDB first
+        try {
+            console.log('Connecting to MongoDB...');
+            yield mongoose_1.default.connect(config.mongodbUri);
+            console.log('Connected to MongoDB');
+            yield (0, roleController_1.seedDefaultRoles)();
+        }
+        catch (mongoErr) {
+            console.error('MongoDB connection error:', mongoErr);
+            throw mongoErr; // Fail startup if MongoDB is unavailable
+        }
         // Initialize MQTT
         yield setupMqtt();
         // Store Socket.io instance in app for webhook routes

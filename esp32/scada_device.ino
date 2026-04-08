@@ -482,7 +482,7 @@ void checkReset() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 void setup() {
-  Serial.begin(115200);
+  Serial.begin(9600);
   delay(500);
   Serial.println("\n=== SpaceIoT SCADA Device v" FIRMWARE_VERSION " ===");
 
