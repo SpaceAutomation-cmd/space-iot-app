@@ -40,6 +40,7 @@ import { TTNApplication } from './models/TTNApplication';
 import { TTNDevice } from './models/TTNDevice';
 import { ttnService } from './services/ttnService';
 import { seedDefaultRoles } from './controllers/roleController';
+import { registerDevice } from './controllers/deviceController';
 import { forceHttps, secureCookieFlags, securityHeaders } from './middleware/securityHeaders';
 
 // Load environment variables
@@ -116,6 +117,12 @@ const corsOptions = {
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-API-Key']
 };
+
+// ── ESP32 device registration BEFORE CORS ────────────────────────────────────
+// ESP32/IoT devices never send an Origin header so they are blocked by CORS.
+// This endpoint must be accessible from any HTTP client (no browser requirement).
+app.use('/api/devices/register', express.json());
+app.post('/api/devices/register', registerDevice);
 
 // Health check endpoint BEFORE CORS (for Railway/load balancers without Origin header)
 app.get('/api/health', async (req, res) => {
