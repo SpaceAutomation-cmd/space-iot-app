@@ -193,7 +193,7 @@ export const registerDevice = async (req: Request, res: Response) => {
     let device = await Device.findOne({ macAddress: mac }).select('+apiKey');
 
     if (device) {
-      // Known device — update volatile fields, return existing credentials
+      // Known device — update volatile fields
       device.firmwareVersion = firmwareVersion || device.firmwareVersion;
       device.ipAddress       = ip || device.ipAddress;
       device.lastSeen        = new Date();
@@ -202,6 +202,16 @@ export const registerDevice = async (req: Request, res: Response) => {
       if (device.mqttTopic !== expectedTopic) {
         device.mqttTopic = expectedTopic;
       }
+
+      // Claim ownership if a valid pair code is provided and device has no real owner
+      if (pairCode) {
+        const entry = pairCodes.get(String(pairCode).toUpperCase());
+        if (entry && entry.expiresAt > Date.now()) {
+          device.owner = new mongoose.Types.ObjectId(entry.userId);
+          pairCodes.delete(String(pairCode).toUpperCase());
+        }
+      }
+
       await device.save();
 
       return res.json({

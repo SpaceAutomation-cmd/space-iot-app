@@ -1211,10 +1211,13 @@ function AddEspWizard({
   const [deviceName, setDeviceName] = useState('');
   const [saving, setSaving] = useState(false);
   const pollRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
+  // Snapshot of known IDs taken when wizard opens — stable for the whole session
+  const knownIdsRef = React.useRef<string[]>([]);
 
   // Reset on open
   useEffect(() => {
     if (!open) return;
+    knownIdsRef.current = knownDeviceIds; // snapshot current list
     setStep(0);
     setPairCode('');
     setCountdown(600);
@@ -1254,7 +1257,7 @@ function AddEspWizard({
         .then((data: ScadaDevice[]) => {
           if (!Array.isArray(data)) return;
           const scada = data.filter(d => d.macAddress);
-          const newDevice = scada.find(d => !knownDeviceIds.includes(d._id));
+          const newDevice = scada.find(d => !knownIdsRef.current.includes(d._id));
           if (newDevice) {
             clearInterval(pollRef.current!);
             setFoundDevice(newDevice);

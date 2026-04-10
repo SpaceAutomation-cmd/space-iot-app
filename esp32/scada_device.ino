@@ -70,6 +70,7 @@ String mqttUser       = "";
 String mqttPass       = "";
 String pairCode       = "";   // 6-char owner code entered in portal
 
+bool   apModeActive   = false;   // true whenever AP portal is running
 bool   relayState[8]  = {false};
 bool   inputState[7]  = {false};
 float  pressureBar    = 0.0;
@@ -132,6 +133,7 @@ String buildPortalPage() {
   <span class="label">WiFi Password</span>
   <input type="password" id="pass" placeholder="Enter WiFi password"/>
   <input type="hidden" id="ssid"/>
+  <p id="ssid-label" style="font-size:11px;color:rgba(0,229,255,0.7);margin-top:-10px;margin-bottom:10px;min-height:14px"></p>
   <span class="label">Device Owner Code</span>
   <input type="text" id="pairCode" placeholder="6-char code from dashboard" maxlength="6" style="text-transform:uppercase"/>
   <p class="hint" style="margin-top:-10px;margin-bottom:12px">Get this code from the SpaceIoT dashboard → Add ESP32</p>
@@ -149,19 +151,25 @@ function toggleAdv(){var d=document.getElementById('adv');d.style.display=d.styl
 function rssiLabel(r){if(r>-60)return'good';if(r>-75)return'ok';return'weak';}
 function rssiBars(r){if(r>-60)return'▬▬▬';if(r>-75)return'▬▬';return'▬';}
 function loadNetworks(){
-  fetch('/scan').then(r=>r.json()).then(nets=>{
+  fetch('/scan').then(r=>r.json()).then(function(nets){
     var el=document.getElementById('netList');
     if(!nets.length){el.innerHTML='<div class="scanning">No networks found. <a href="#" onclick="loadNetworks()" style="color:#00e5ff">Retry</a></div>';return;}
     el.innerHTML=nets.map(function(n){
-      var s=n.ssid.replace(/&/g,'&amp;').replace(/'/g,'&#39;');
-      return '<div class="network" onclick="selectNet(this,\''+s+'\')"><span>'+s+'</span><span class="rssi '+rssiLabel(n.rssi)+'">'+rssiBars(n.rssi)+' '+n.rssi+'dBm'+(n.secure?' 🔒':'')+'</span></div>';
+      var display=n.ssid.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+      var attr=n.ssid.replace(/&/g,'&amp;').replace(/"/g,'&quot;');
+      return '<div class="network" data-ssid="'+attr+'" onclick="selectNet(this)"><span>'+display+'</span><span class="rssi '+rssiLabel(n.rssi)+'">'+rssiBars(n.rssi)+' '+n.rssi+'dBm'+(n.secure?' 🔒':'')+'</span></div>';
     }).join('');
+    document.querySelectorAll('.network').forEach(function(div){
+      div.addEventListener('click',function(){selectNet(this);});
+    });
   }).catch(function(){document.getElementById('netList').innerHTML='<div class="scanning">Scan failed. <a href="#" onclick="loadNetworks()" style="color:#00e5ff">Retry</a></div>';});
 }
-function selectNet(el,ssid){
+function selectNet(el){
   document.querySelectorAll('.network').forEach(function(n){n.classList.remove('selected');});
   el.classList.add('selected');
+  var ssid=el.getAttribute('data-ssid');
   document.getElementById('ssid').value=ssid;
+  document.getElementById('ssid-label').textContent='Selected: '+ssid;
   document.getElementById('pass').focus();
 }
 function saveWifi(){
@@ -231,6 +239,7 @@ void handlePortalSave() {
 }
 
 void startAPMode() {
+  apModeActive = true;
   Serial.println("[AP] Starting config portal...");
   WiFi.mode(WIFI_AP);
   WiFi.softAPConfig(
@@ -559,7 +568,7 @@ void checkReset() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 void setup() {
-  Serial.begin(9600);
+  Serial.begin(115200);
   delay(500);
   Serial.println("\n=== SpaceIoT SCADA Device v" FIRMWARE_VERSION " ===");
 
@@ -654,8 +663,8 @@ void setup() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 void loop() {
-  // AP mode: serve config portal
-  if (storedSSID.length() == 0) {
+  // AP mode: serve config portal (triggered by missing creds OR failed WiFi)
+  if (apModeActive) {
     dnsServer.processNextRequest();
     apServer.handleClient();
     return;
