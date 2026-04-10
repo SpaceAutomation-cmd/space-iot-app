@@ -526,20 +526,48 @@ void readSensors() {
 // SECTION 5 — WiFi reconnect (non-blocking)
 // ─────────────────────────────────────────────────────────────────────────────
 
-bool wifiConnected = false;
+bool wifiConnected    = false;
+int  wifiFailCount    = 0;
+unsigned long lastReconnectAttempt = 0;
+#define WIFI_RECONNECT_INTERVAL 10000   // try every 10s
+#define WIFI_FAIL_LIMIT         18      // 18 × 10s = 3 min → fall back to AP mode
 
 void checkWiFi() {
   if (WiFi.status() == WL_CONNECTED) {
     if (!wifiConnected) {
       wifiConnected = true;
+      wifiFailCount = 0;
       Serial.print("[WiFi] Reconnected: ");
       Serial.println(WiFi.localIP());
     }
     return;
   }
+
   wifiConnected = false;
-  Serial.println("[WiFi] Lost connection — reconnecting...");
-  WiFi.reconnect();
+  unsigned long now = millis();
+  if (now - lastReconnectAttempt < WIFI_RECONNECT_INTERVAL) return;
+  lastReconnectAttempt = now;
+
+  wifiFailCount++;
+  Serial.printf("[WiFi] Lost connection (attempt %d/%d) — reconnecting to %s...\n",
+                wifiFailCount, WIFI_FAIL_LIMIT, storedSSID.c_str());
+
+  if (wifiFailCount >= WIFI_FAIL_LIMIT) {
+    Serial.println("[WiFi] Too many failures — falling back to AP mode so you can reconfigure");
+    Serial.println("[WiFi] TIP: Make sure hotspot is set to 2.4GHz (ESP32 does not support 5GHz)");
+    // Clear only WiFi creds so user can re-enter via portal (keep deviceId/apiKey)
+    prefs.begin("wifi", false);
+    prefs.clear();
+    prefs.end();
+    storedSSID = "";
+    startAPMode();
+    return;
+  }
+
+  // Full reconnect (more reliable than WiFi.reconnect() on some networks)
+  WiFi.disconnect();
+  delay(200);
+  WiFi.begin(storedSSID.c_str(), storedPass.c_str());
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -619,6 +647,8 @@ void setup() {
   // Attempt WiFi connection
   Serial.printf("[WiFi] Connecting to %s...\n", storedSSID.c_str());
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);          // disable modem sleep — keeps connection alive on mobile hotspots
+  WiFi.setAutoReconnect(true);   // reconnect automatically on drop
   WiFi.begin(storedSSID.c_str(), storedPass.c_str());
 
   int attempts = 0;
