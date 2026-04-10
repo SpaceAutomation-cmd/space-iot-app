@@ -268,30 +268,42 @@ export const registerDevice = async (req: Request, res: Response) => {
   }
 };
 
-// POST /api/devices/claim — claim an already-registered unowned device by MAC + pair code
+// POST /api/devices/claim — claim an already-registered unowned device
+// Accepts: { pairCode, mac? } OR { pairCode, name? }
 export const claimDevice = async (req: Request, res: Response) => {
   try {
-    const { mac, pairCode } = req.body;
-    if (!mac || !pairCode) {
-      return res.status(400).json({ error: 'mac and pairCode are required' });
+    const { mac, name, pairCode } = req.body;
+    if (!pairCode || (!mac && !name)) {
+      return res.status(400).json({ error: 'pairCode and either mac or name are required' });
     }
 
     const entry = pairCodes.get(String(pairCode).toUpperCase());
     if (!entry || entry.expiresAt <= Date.now()) {
-      return res.status(400).json({ error: 'Invalid or expired pair code' });
+      return res.status(400).json({ error: 'Invalid or expired pair code. Go back and generate a new one.' });
     }
     if (entry.userId !== req.user._id.toString()) {
       return res.status(403).json({ error: 'Pair code does not belong to your account' });
     }
 
-    // Try MAC as-is, then uppercase, then flexible separator match
-    const normalised = mac.trim().toUpperCase().replace(/[^0-9A-F]/g, '');
-    const device = await Device.findOne({
-      macAddress: { $regex: new RegExp(normalised.match(/.{1,2}/g)!.join('[:\\-]?'), 'i') },
-    });
+    let device = null;
+
+    if (mac) {
+      const normalised = String(mac).trim().toUpperCase().replace(/[^0-9A-F]/g, '');
+      if (normalised.length === 12) {
+        device = await Device.findOne({
+          macAddress: { $regex: new RegExp(normalised.match(/.{1,2}/g)!.join('[:\\-]?'), 'i') },
+        });
+      }
+    }
+
+    if (!device && name) {
+      device = await Device.findOne({ name: String(name).trim() });
+    }
 
     if (!device) {
-      return res.status(404).json({ error: 'No device found with that MAC address. Make sure it has connected to WiFi at least once.' });
+      return res.status(404).json({
+        error: 'Device not found. Make sure it has connected to WiFi and registered at least once.',
+      });
     }
 
     device.owner = new mongoose.Types.ObjectId(entry.userId);

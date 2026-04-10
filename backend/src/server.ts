@@ -625,28 +625,29 @@ async function setupMqtt() {
   }
 }
 
-// Function to handle when devices go offline
+// Mark devices offline after 90s of silence (ESP32 heartbeats every 10s, data every 5s)
 const checkDevicesStatus = async () => {
   const now = new Date();
+  const TIMEOUT_MS = 90_000;
   for (const [deviceId, lastSeen] of deviceHeartbeats.entries()) {
-    if (now.getTime() - lastSeen.getTime() > 15000) {
-      console.log(`Device ${deviceId} has timed out - marking as offline`);
+    if (now.getTime() - lastSeen.getTime() > TIMEOUT_MS) {
+      deviceHeartbeats.delete(deviceId); // remove so we don't re-fire every tick
       try {
         let device = await Device.findOneAndUpdate(
           { mqttTopic: `devices/${deviceId}` },
           { status: 'offline' },
           { new: true }
         );
-        if (!device) {
-          device = await Device.findOneAndUpdate(
-            { mqttTopic: { $regex: `/${deviceId}$`, $options: 'i' } },
+        if (!device && mongoose.isValidObjectId(deviceId)) {
+          device = await Device.findByIdAndUpdate(
+            deviceId,
             { status: 'offline' },
             { new: true }
           );
         }
         if (device) {
-          io.emit('deviceStatus', { deviceId: device._id, status: 'offline' });
-          deviceHeartbeats.set(deviceId, new Date(now.getTime() - 14000));
+          io.to(`device_${device._id}`).emit('deviceStatus', { deviceId: device._id, status: 'offline' });
+          console.log(`Device ${device.name} marked offline (no data for 90s)`);
         }
       } catch (error) {
         console.error(`Error updating offline status for device ${deviceId}:`, error);
@@ -655,7 +656,7 @@ const checkDevicesStatus = async () => {
   }
 };
 
-setInterval(checkDevicesStatus, 5000);
+setInterval(checkDevicesStatus, 15000);
 
 // Expire old valve commands every 60 seconds
 setInterval(async () => {

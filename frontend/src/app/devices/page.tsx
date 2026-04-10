@@ -1285,10 +1285,16 @@ function AddEspWizard({
     setClaimError('');
     try {
       const token = localStorage.getItem('token');
+      const val = claimMac.trim();
+      // Looks like a MAC if it contains colons/dashes or is 12 hex chars
+      const isMac = /^[0-9a-f]{12}$/i.test(val.replace(/[:\-]/g, ''));
+      const body = isMac
+        ? { mac: val, pairCode }
+        : { name: val, pairCode };
       const res = await fetch(API_ENDPOINTS.DEVICE_CLAIM, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-        body: JSON.stringify({ mac: claimMac.trim(), pairCode }),
+        body: JSON.stringify(body),
       });
       const data = await res.json();
       if (!res.ok) { setClaimError(data.error ?? 'Failed to claim device'); return; }
@@ -1394,11 +1400,11 @@ function AddEspWizard({
                 {claimMode && (
                   <div className="space-y-3 pt-1 border-t border-border/40">
                     <p className="text-xs text-muted-foreground leading-relaxed">
-                      Enter your device MAC address (found in Arduino Serial Monitor or your router&apos;s device list). The pair code above will be used to verify ownership.
+                      Enter the device name (shown in the ESP32 tab, e.g. <span className="font-mono text-foreground/70">ESP32-F48588</span>) or full MAC address from your router&apos;s device list.
                     </p>
                     <input
-                      className="w-full px-3 py-2 text-sm font-mono bg-background/60 border border-border/50 rounded-xl focus:border-cyan-500/40 focus:ring-1 focus:ring-cyan-500/20 outline-none transition-colors uppercase"
-                      placeholder="e.g. A4:CF:12:34:56:78"
+                      className="w-full px-3 py-2 text-sm font-mono bg-background/60 border border-border/50 rounded-xl focus:border-cyan-500/40 focus:ring-1 focus:ring-cyan-500/20 outline-none transition-colors"
+                      placeholder="ESP32-F48588 or A4:CF:12:34:56:78"
                       value={claimMac}
                       onChange={e => { setClaimMac(e.target.value); setClaimError(''); }}
                     />
