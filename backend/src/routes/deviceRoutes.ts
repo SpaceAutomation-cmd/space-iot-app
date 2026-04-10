@@ -10,6 +10,7 @@ import {
   controlDevice,
   registerDevice,
   generatePairCode,
+  claimDevice,
   getDeviceHistory,
   exportDeviceHistory,
 } from '../controllers/deviceController';
@@ -18,6 +19,9 @@ const router = express.Router();
 
 // Authenticated — generate pair code for ESP32 onboarding
 router.post('/pair/generate', auth, generatePairCode);
+
+// Authenticated — claim an already-registered device by MAC address
+router.post('/claim', auth, claimDevice);
 
 // Public — ESP32 auto-registration (no auth, rate-limited)
 router.post('/register', registerLimiter, registerDevice);

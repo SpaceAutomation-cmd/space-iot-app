@@ -1210,6 +1210,11 @@ function AddEspWizard({
   const [foundDevice, setFoundDevice] = useState<ScadaDevice | null>(null);
   const [deviceName, setDeviceName] = useState('');
   const [saving, setSaving] = useState(false);
+  // Claim-existing mode
+  const [claimMode, setClaimMode] = useState(false);
+  const [claimMac, setClaimMac] = useState('');
+  const [claiming, setClaiming] = useState(false);
+  const [claimError, setClaimError] = useState('');
   const pollRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
   // Snapshot of known IDs taken when wizard opens — stable for the whole session
   const knownIdsRef = React.useRef<string[]>([]);
@@ -1225,6 +1230,9 @@ function AddEspWizard({
     setFoundDevice(null);
     setDeviceName('');
     setSaving(false);
+    setClaimMode(false);
+    setClaimMac('');
+    setClaimError('');
     // Generate pair code
     const token = localStorage.getItem('token');
     fetch(API_ENDPOINTS.DEVICE_PAIR_GENERATE, {
@@ -1270,6 +1278,30 @@ function AddEspWizard({
     return () => { if (pollRef.current) clearInterval(pollRef.current); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step]);
+
+  const handleClaim = async () => {
+    if (!claimMac.trim() || !pairCode) return;
+    setClaiming(true);
+    setClaimError('');
+    try {
+      const token = localStorage.getItem('token');
+      const res = await fetch(API_ENDPOINTS.DEVICE_CLAIM, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ mac: claimMac.trim(), pairCode }),
+      });
+      const data = await res.json();
+      if (!res.ok) { setClaimError(data.error ?? 'Failed to claim device'); return; }
+      setFoundDevice(data as ScadaDevice);
+      setDeviceName(data.name);
+      setStep(4);
+      setClaimMode(false);
+    } catch {
+      setClaimError('Network error. Try again.');
+    } finally {
+      setClaiming(false);
+    }
+  };
 
   const handleSaveName = async () => {
     if (!foundDevice) return;
@@ -1351,6 +1383,40 @@ function AddEspWizard({
                 <div className="rounded-xl bg-muted/40 border border-border/40 px-4 py-3 text-xs text-muted-foreground leading-relaxed">
                   Keep this tab open. You will enter this code in the ESP32 portal (step 3).
                 </div>
+
+                {/* Claim existing device */}
+                <button
+                  onClick={() => setClaimMode(v => !v)}
+                  className="w-full text-xs text-muted-foreground/50 hover:text-muted-foreground underline underline-offset-2 transition-colors"
+                >
+                  {claimMode ? '↑ Hide' : 'Device already connected to WiFi but not showing?'}
+                </button>
+                {claimMode && (
+                  <div className="space-y-3 pt-1 border-t border-border/40">
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      Enter your device MAC address (found in Arduino Serial Monitor or your router&apos;s device list). The pair code above will be used to verify ownership.
+                    </p>
+                    <input
+                      className="w-full px-3 py-2 text-sm font-mono bg-background/60 border border-border/50 rounded-xl focus:border-cyan-500/40 focus:ring-1 focus:ring-cyan-500/20 outline-none transition-colors uppercase"
+                      placeholder="e.g. A4:CF:12:34:56:78"
+                      value={claimMac}
+                      onChange={e => { setClaimMac(e.target.value); setClaimError(''); }}
+                    />
+                    {claimError && (
+                      <p className="text-xs text-red-400 flex items-center gap-1.5">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />{claimError}
+                      </p>
+                    )}
+                    <button
+                      onClick={handleClaim}
+                      disabled={claiming || !claimMac.trim() || !pairCode}
+                      className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold bg-cyan-500/10 text-cyan-400 border border-cyan-500/25 rounded-xl hover:bg-cyan-500/20 transition-all disabled:opacity-50"
+                    >
+                      {claiming ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                      Claim Device
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

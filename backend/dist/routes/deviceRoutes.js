@@ -10,6 +10,8 @@ const deviceController_1 = require("../controllers/deviceController");
 const router = express_1.default.Router();
 // Authenticated — generate pair code for ESP32 onboarding
 router.post('/pair/generate', auth_1.auth, deviceController_1.generatePairCode);
+// Authenticated — claim an already-registered device by MAC address
+router.post('/claim', auth_1.auth, deviceController_1.claimDevice);
 // Public — ESP32 auto-registration (no auth, rate-limited)
 router.post('/register', rateLimiter_1.registerLimiter, deviceController_1.registerDevice);
 // Authenticated device routes

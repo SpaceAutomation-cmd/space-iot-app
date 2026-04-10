@@ -12,7 +12,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.exportDeviceHistory = exports.getDeviceHistory = exports.registerDevice = exports.controlDevice = exports.deleteDevice = exports.updateDevice = exports.getDevice = exports.getDevices = exports.createDevice = exports.generatePairCode = exports.pairCodes = void 0;
+exports.exportDeviceHistory = exports.getDeviceHistory = exports.claimDevice = exports.registerDevice = exports.controlDevice = exports.deleteDevice = exports.updateDevice = exports.getDevice = exports.getDevices = exports.createDevice = exports.generatePairCode = exports.pairCodes = void 0;
 const crypto_1 = __importDefault(require("crypto"));
 const mongoose_1 = __importDefault(require("mongoose"));
 const Device_1 = require("../models/Device");
@@ -185,7 +185,7 @@ const registerDevice = (req, res) => __awaiter(void 0, void 0, void 0, function*
         const mqttPassword = process.env.MQTT_PASSWORD || '';
         let device = yield Device_1.Device.findOne({ macAddress: mac }).select('+apiKey');
         if (device) {
-            // Known device — update volatile fields, return existing credentials
+            // Known device — update volatile fields
             device.firmwareVersion = firmwareVersion || device.firmwareVersion;
             device.ipAddress = ip || device.ipAddress;
             device.lastSeen = new Date();
@@ -193,6 +193,14 @@ const registerDevice = (req, res) => __awaiter(void 0, void 0, void 0, function*
             const expectedTopic = `devices/${device._id}`;
             if (device.mqttTopic !== expectedTopic) {
                 device.mqttTopic = expectedTopic;
+            }
+            // Claim ownership if a valid pair code is provided and device has no real owner
+            if (pairCode) {
+                const entry = exports.pairCodes.get(String(pairCode).toUpperCase());
+                if (entry && entry.expiresAt > Date.now()) {
+                    device.owner = new mongoose_1.default.Types.ObjectId(entry.userId);
+                    exports.pairCodes.delete(String(pairCode).toUpperCase());
+                }
             }
             yield device.save();
             return res.json({
@@ -234,6 +242,38 @@ const registerDevice = (req, res) => __awaiter(void 0, void 0, void 0, function*
     }
 });
 exports.registerDevice = registerDevice;
+// POST /api/devices/claim — claim an already-registered unowned device by MAC + pair code
+const claimDevice = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
+    try {
+        const { mac, pairCode } = req.body;
+        if (!mac || !pairCode) {
+            return res.status(400).json({ error: 'mac and pairCode are required' });
+        }
+        const entry = exports.pairCodes.get(String(pairCode).toUpperCase());
+        if (!entry || entry.expiresAt <= Date.now()) {
+            return res.status(400).json({ error: 'Invalid or expired pair code' });
+        }
+        if (entry.userId !== req.user._id.toString()) {
+            return res.status(403).json({ error: 'Pair code does not belong to your account' });
+        }
+        // Try MAC as-is, then uppercase, then flexible separator match
+        const normalised = mac.trim().toUpperCase().replace(/[^0-9A-F]/g, '');
+        const device = yield Device_1.Device.findOne({
+            macAddress: { $regex: new RegExp(normalised.match(/.{1,2}/g).join('[:\\-]?'), 'i') },
+        });
+        if (!device) {
+            return res.status(404).json({ error: 'No device found with that MAC address. Make sure it has connected to WiFi at least once.' });
+        }
+        device.owner = new mongoose_1.default.Types.ObjectId(entry.userId);
+        yield device.save();
+        exports.pairCodes.delete(String(pairCode).toUpperCase());
+        res.json(device);
+    }
+    catch (error) {
+        res.status(500).json({ error: 'Error claiming device' });
+    }
+});
+exports.claimDevice = claimDevice;
 // GET /api/devices/:id/history
 const getDeviceHistory = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     try {

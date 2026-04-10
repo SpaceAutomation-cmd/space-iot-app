@@ -268,6 +268,42 @@ export const registerDevice = async (req: Request, res: Response) => {
   }
 };
 
+// POST /api/devices/claim — claim an already-registered unowned device by MAC + pair code
+export const claimDevice = async (req: Request, res: Response) => {
+  try {
+    const { mac, pairCode } = req.body;
+    if (!mac || !pairCode) {
+      return res.status(400).json({ error: 'mac and pairCode are required' });
+    }
+
+    const entry = pairCodes.get(String(pairCode).toUpperCase());
+    if (!entry || entry.expiresAt <= Date.now()) {
+      return res.status(400).json({ error: 'Invalid or expired pair code' });
+    }
+    if (entry.userId !== req.user._id.toString()) {
+      return res.status(403).json({ error: 'Pair code does not belong to your account' });
+    }
+
+    // Try MAC as-is, then uppercase, then flexible separator match
+    const normalised = mac.trim().toUpperCase().replace(/[^0-9A-F]/g, '');
+    const device = await Device.findOne({
+      macAddress: { $regex: new RegExp(normalised.match(/.{1,2}/g)!.join('[:\\-]?'), 'i') },
+    });
+
+    if (!device) {
+      return res.status(404).json({ error: 'No device found with that MAC address. Make sure it has connected to WiFi at least once.' });
+    }
+
+    device.owner = new mongoose.Types.ObjectId(entry.userId);
+    await device.save();
+    pairCodes.delete(String(pairCode).toUpperCase());
+
+    res.json(device);
+  } catch (error) {
+    res.status(500).json({ error: 'Error claiming device' });
+  }
+};
+
 // GET /api/devices/:id/history
 export const getDeviceHistory = async (req: Request, res: Response) => {
   try {

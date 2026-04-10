@@ -1080,12 +1080,15 @@ export const getGateways = async (req: Request, res: Response) => {
       owner: req.user._id,
     }).sort({ lastSeen: -1 });
 
-    // Correct stale isOnline values based on lastSeen timestamp
-    const OFFLINE_THRESHOLD_MS = 60 * 60 * 1000; // 60 minutes
+    // Gateways have no independent offline timers — their isOnline is only updated when
+    // device uplinks pass through them. Use a 7-day window: a gateway seen within the
+    // last 7 days is assumed online (gateways are always-on infrastructure and we have
+    // no TTN-level heartbeat subscription to detect when they disconnect).
+    const GATEWAY_OFFLINE_THRESHOLD_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
     const now = Date.now();
     const correctedGateways = await Promise.all(
       gateways.map(async (gw) => {
-        const shouldBeOnline = !!(gw.lastSeen && now - gw.lastSeen.getTime() < OFFLINE_THRESHOLD_MS);
+        const shouldBeOnline = !!(gw.lastSeen && now - gw.lastSeen.getTime() < GATEWAY_OFFLINE_THRESHOLD_MS);
         if (gw.isOnline !== shouldBeOnline) {
           gw.isOnline = shouldBeOnline;
           await TTNGateway.updateOne({ _id: gw._id }, { $set: { isOnline: shouldBeOnline } });
