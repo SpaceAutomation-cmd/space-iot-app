@@ -10,8 +10,9 @@ import {
   X, Loader2, AlertCircle,
   Pencil, Trash2, Check, Satellite, Server, MapPin,
   Download, FileDown, CheckSquare, Square, FileJson, FileText as FileCsv, Info,
-  Cpu, Gauge, ToggleLeft, ChevronRight,
+  Cpu,
 } from 'lucide-react';
+import { ScadaDeviceCard, ChangeWifiModal } from '@/components/network-devices/ScadaDeviceCard';
 import { MainLayout } from '@/components/MainLayout';
 import { AppDispatch, RootState } from '@/store/store';
 import {
@@ -47,11 +48,11 @@ import { useRole } from '@/hooks/useRole';
 // ─── Stats / Tab config ────────────────────────────────────────────────────────
 
 const STAT_META: {
-  key: 'lorawan' | 'wifi' | 'bluetooth' | 'gsm';
+  key: 'lorawan' | 'wifi' | 'bluetooth' | 'gsm' | 'esp32';
   label: string;
   icon: React.ReactNode;
   color: string;
-  protocol: NetworkProtocol;
+  protocol: NetworkProtocol | 'esp32';
   accentBg: string;
   accentRing: string;
 }[] = [
@@ -59,6 +60,7 @@ const STAT_META: {
   { key: 'wifi', label: 'Wi-Fi', icon: <Wifi className="w-4 h-4" />, color: 'text-sky-500', protocol: 'wifi', accentBg: 'from-sky-500/20 to-cyan-500/10', accentRing: 'ring-sky-500/30' },
   { key: 'bluetooth', label: 'Bluetooth', icon: <Bluetooth className="w-4 h-4" />, color: 'text-blue-500', protocol: 'bluetooth', accentBg: 'from-blue-500/20 to-indigo-500/10', accentRing: 'ring-blue-500/30' },
   { key: 'gsm', label: 'GSM', icon: <Signal className="w-4 h-4" />, color: 'text-emerald-500', protocol: 'gsm', accentBg: 'from-emerald-500/20 to-teal-500/10', accentRing: 'ring-emerald-500/30' },
+  { key: 'esp32', label: 'ESP32', icon: <Cpu className="w-4 h-4" />, color: 'text-cyan-500', protocol: 'esp32', accentBg: 'from-cyan-500/20 to-sky-500/10', accentRing: 'ring-cyan-500/30' },
 ];
 
 // ─── Create Device Modal ───────────────────────────────────────────────────────
@@ -1052,6 +1054,431 @@ function LoRaWANSection({
   );
 }
 
+// ─── SCADA device type ────────────────────────────────────────────────────────
+
+type ScadaDevice = {
+  _id: string; name: string; status?: string; macAddress?: string;
+  ipAddress?: string; firmwareVersion?: string; lastSeen?: string;
+  relayCount?: number; inputCount?: number;
+};
+
+const scadaIsOnline = (lastSeen?: string) =>
+  !!lastSeen && Date.now() - new Date(lastSeen).getTime() < 90_000;
+
+// ─── ESP32 Section ────────────────────────────────────────────────────────────
+
+function HowToConnectGuide({ onAddEsp }: { onAddEsp: () => void }) {
+  return (
+    <div className="rounded-2xl border border-border/50 bg-card/50 overflow-hidden">
+      <div className="p-5 border-b border-border/40 bg-cyan-500/5 flex items-center justify-between">
+        <h3 className="font-semibold text-sm flex items-center gap-2">
+          <Info className="h-4 w-4 text-cyan-400" />
+          No ESP32 devices — here&apos;s how to connect one
+        </h3>
+        <button
+          onClick={onAddEsp}
+          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 rounded-lg hover:bg-cyan-500/20 transition-colors"
+        >
+          <Plus className="h-3 w-3" /> Add ESP32
+        </button>
+      </div>
+      <div className="p-5 grid sm:grid-cols-3 gap-4">
+        {[
+          {
+            step: '1', icon: <Cpu className="h-5 w-5" />, title: 'Flash Firmware',
+            desc: 'Flash esp32/scada_device.ino to your ESP32 using Arduino IDE. Install PubSubClient + ArduinoJson libraries first.',
+          },
+          {
+            step: '2', icon: <Wifi className="h-5 w-5" />, title: 'Connect to Hotspot',
+            desc: 'ESP32 broadcasts "SpaceIoT_Setup" (pass: 12345678). Connect your phone or laptop to that WiFi.',
+          },
+          {
+            step: '3', icon: <Server className="h-5 w-5" />, title: 'Configure & Connect',
+            desc: 'Open 192.168.10.1, select your WiFi, enter password, set Backend URL to api.spaceautotech.com, save.',
+          },
+        ].map(s => (
+          <div key={s.step} className="flex gap-3">
+            <div className="shrink-0 w-7 h-7 rounded-full bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center text-xs font-bold text-cyan-400">
+              {s.step}
+            </div>
+            <div>
+              <div className="flex items-center gap-1.5 mb-1 text-sm font-semibold text-foreground">
+                {s.icon} {s.title}
+              </div>
+              <p className="text-xs text-muted-foreground leading-relaxed">{s.desc}</p>
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="px-5 pb-5 text-xs text-muted-foreground/70 border-t border-border/30 pt-4">
+        After saving, the device restarts, connects to your network, auto-registers with the backend, and appears here automatically.
+      </div>
+    </div>
+  );
+}
+
+function ESP32Section({
+  devices, loading, onRefresh, onAddEsp, onChangeWifi, onReboot,
+}: {
+  devices: ScadaDevice[];
+  loading: boolean;
+  onRefresh: () => void;
+  onAddEsp: () => void;
+  onChangeWifi: (d: ScadaDevice) => void;
+  onReboot: (d: ScadaDevice) => void;
+}) {
+  const onlineCount = devices.filter(d => scadaIsOnline(d.lastSeen)).length;
+
+  return (
+    <div className="space-y-4">
+      {/* Controls row */}
+      <div className="flex items-center gap-3 flex-wrap">
+        {devices.length > 0 && (
+          <span className="px-2.5 py-1 text-xs font-semibold rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
+            {onlineCount}/{devices.length} online
+          </span>
+        )}
+        <button
+          onClick={onAddEsp}
+          className="ml-auto flex items-center gap-2 px-4 py-2 text-sm font-medium bg-cyan-500/10 text-cyan-400 border border-cyan-500/25 rounded-xl hover:bg-cyan-500/20 transition-all"
+        >
+          <Plus className="w-4 h-4" />
+          Add ESP32
+        </button>
+        <button
+          onClick={onRefresh}
+          disabled={loading}
+          className="p-2 rounded-xl border border-border/40 hover:bg-muted/50 transition-colors text-muted-foreground hover:text-foreground disabled:opacity-50"
+          title="Refresh"
+        >
+          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+        </button>
+      </div>
+
+      {/* Content */}
+      {loading ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[1, 2, 3].map(i => (
+            <div key={i} className="h-52 bg-card/50 rounded-2xl border border-border/30 animate-pulse" />
+          ))}
+        </div>
+      ) : devices.length === 0 ? (
+        <HowToConnectGuide onAddEsp={onAddEsp} />
+      ) : (
+        <motion.div
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
+          initial="hidden"
+          animate="visible"
+          variants={{ hidden: { opacity: 0 }, visible: { opacity: 1, transition: { staggerChildren: 0.06 } } }}
+        >
+          <AnimatePresence>
+            {devices.map(device => (
+              <motion.div
+                key={device._id}
+                variants={{ hidden: { opacity: 0, y: 20, scale: 0.96 }, visible: { opacity: 1, y: 0, scale: 1 } }}
+                exit={{ opacity: 0, y: -10, scale: 0.97 }}
+                transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+              >
+                <ScadaDeviceCard
+                  device={device}
+                  onChangeWifi={onChangeWifi}
+                  onReboot={onReboot}
+                />
+              </motion.div>
+            ))}
+          </AnimatePresence>
+        </motion.div>
+      )}
+    </div>
+  );
+}
+
+// ─── Add ESP32 Wizard ─────────────────────────────────────────────────────────
+
+function AddEspWizard({
+  open, onClose, onDeviceAdded, knownDeviceIds,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onDeviceAdded: () => void;
+  knownDeviceIds: string[];
+}) {
+  const [step, setStep] = useState(0);
+  const [pairCode, setPairCode] = useState('');
+  const [countdown, setCountdown] = useState(600);
+  const [polling, setPolling] = useState(false);
+  const [foundDevice, setFoundDevice] = useState<ScadaDevice | null>(null);
+  const [deviceName, setDeviceName] = useState('');
+  const [saving, setSaving] = useState(false);
+  const pollRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Reset on open
+  useEffect(() => {
+    if (!open) return;
+    setStep(0);
+    setPairCode('');
+    setCountdown(600);
+    setPolling(false);
+    setFoundDevice(null);
+    setDeviceName('');
+    setSaving(false);
+    // Generate pair code
+    const token = localStorage.getItem('token');
+    fetch(API_ENDPOINTS.DEVICE_PAIR_GENERATE, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    })
+      .then(r => r.json())
+      .then(data => { if (data.code) { setPairCode(data.code); setCountdown(data.expiresIn ?? 600); } })
+      .catch(() => {});
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // Countdown timer on step 0
+  useEffect(() => {
+    if (!open || step !== 0 || !pairCode) return;
+    const t = setInterval(() => setCountdown(c => Math.max(0, c - 1)), 1000);
+    return () => clearInterval(t);
+  }, [open, step, pairCode]);
+
+  // Polling on step 3
+  useEffect(() => {
+    if (step !== 3) { if (pollRef.current) clearInterval(pollRef.current); return; }
+    setPolling(true);
+    const token = localStorage.getItem('token');
+    const start = Date.now();
+    pollRef.current = setInterval(() => {
+      if (Date.now() - start > 5 * 60 * 1000) { clearInterval(pollRef.current!); setPolling(false); return; }
+      fetch(API_ENDPOINTS.DEVICES, { headers: { Authorization: `Bearer ${token}` } })
+        .then(r => r.json())
+        .then((data: ScadaDevice[]) => {
+          if (!Array.isArray(data)) return;
+          const scada = data.filter(d => d.macAddress);
+          const newDevice = scada.find(d => !knownDeviceIds.includes(d._id));
+          if (newDevice) {
+            clearInterval(pollRef.current!);
+            setFoundDevice(newDevice);
+            setDeviceName(newDevice.name);
+            setStep(4);
+          }
+        })
+        .catch(() => {});
+    }, 3000);
+    return () => { if (pollRef.current) clearInterval(pollRef.current); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step]);
+
+  const handleSaveName = async () => {
+    if (!foundDevice) return;
+    setSaving(true);
+    try {
+      const token = localStorage.getItem('token');
+      await fetch(API_ENDPOINTS.DEVICE_DETAIL(foundDevice._id), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ name: deviceName.trim() || foundDevice.name }),
+      });
+    } finally {
+      setSaving(false);
+      onDeviceAdded();
+    }
+  };
+
+  const mins = String(Math.floor(countdown / 60)).padStart(2, '0');
+  const secs = String(countdown % 60).padStart(2, '0');
+
+  if (!open) return null;
+
+  return (
+    <AnimatePresence>
+      <motion.div
+        className="fixed inset-0 z-50 flex items-center justify-center p-4"
+        initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+      >
+        <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
+        <motion.div
+          className="relative bg-card border border-border/60 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden"
+          initial={{ scale: 0.96, y: 12 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.96, y: 12 }}
+        >
+          <div className="h-px bg-gradient-to-r from-cyan-400 via-sky-500 to-cyan-400" />
+
+          {/* Header */}
+          <div className="px-6 pt-5 pb-4 flex items-center justify-between border-b border-border/40">
+            <div className="flex items-center gap-3">
+              <div className="p-2 rounded-xl bg-cyan-500/10 border border-cyan-500/20">
+                <Cpu className="w-4 h-4 text-cyan-400" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold">Add ESP32 Device</h2>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  Step {Math.min(step + 1, 5)} of 5
+                </p>
+              </div>
+            </div>
+            <button onClick={onClose} className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Step progress bar */}
+          <div className="px-6 pt-3">
+            <div className="flex gap-1">
+              {[0,1,2,3,4].map(i => (
+                <div key={i} className={`h-1 flex-1 rounded-full transition-colors duration-300 ${i <= step ? 'bg-cyan-500' : 'bg-muted/60'}`} />
+              ))}
+            </div>
+          </div>
+
+          {/* Body */}
+          <div className="px-6 py-5">
+            {/* Step 0 — Pair code */}
+            {step === 0 && (
+              <div className="space-y-4">
+                <p className="text-sm text-muted-foreground">
+                  A one-time code has been generated for your account. Enter this code in the ESP32 portal to link the device to your account.
+                </p>
+                <div className="flex flex-col items-center gap-2 py-3">
+                  <div className="font-mono text-4xl font-bold tracking-[0.3em] text-cyan-400 bg-cyan-500/10 border border-cyan-500/20 rounded-2xl px-8 py-4">
+                    {pairCode || <Loader2 className="w-6 h-6 animate-spin" />}
+                  </div>
+                  <p className={`text-xs font-mono ${countdown < 60 ? 'text-red-400' : 'text-muted-foreground'}`}>
+                    Expires in {mins}:{secs}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-muted/40 border border-border/40 px-4 py-3 text-xs text-muted-foreground leading-relaxed">
+                  Keep this tab open. You will enter this code in the ESP32 portal (step 3).
+                </div>
+              </div>
+            )}
+
+            {/* Step 1 — Connect hotspot */}
+            {step === 1 && (
+              <div className="space-y-4">
+                <div className="flex gap-3 items-start">
+                  <div className="shrink-0 w-9 h-9 rounded-xl bg-sky-500/10 border border-sky-500/25 flex items-center justify-center">
+                    <Wifi className="w-4 h-4 text-sky-400" />
+                  </div>
+                  <div>
+                    <p className="text-sm font-semibold mb-1">Connect to ESP32 Hotspot</p>
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      Power on your ESP32. It will create a WiFi hotspot. Connect your phone or laptop to it.
+                    </p>
+                  </div>
+                </div>
+                <div className="rounded-xl bg-muted/40 border border-border/40 px-4 py-3 space-y-1.5 text-xs">
+                  <div className="flex justify-between"><span className="text-muted-foreground">Network name</span><span className="font-mono font-semibold">SpaceIoT_Setup</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">Password</span><span className="font-mono font-semibold">12345678</span></div>
+                </div>
+              </div>
+            )}
+
+            {/* Step 2 — Open portal */}
+            {step === 2 && (
+              <div className="space-y-4">
+                <div className="flex gap-3 items-start">
+                  <div className="shrink-0 w-9 h-9 rounded-xl bg-violet-500/10 border border-violet-500/25 flex items-center justify-center">
+                    <Server className="w-4 h-4 text-violet-400" />
+                  </div>
+                  <div>
+                    <p className="text-sm font-semibold mb-1">Open the Setup Portal</p>
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      While connected to the ESP32 hotspot, open your browser and go to:
+                    </p>
+                  </div>
+                </div>
+                <div className="text-center">
+                  <span className="font-mono text-lg font-bold text-cyan-400 bg-cyan-500/10 border border-cyan-500/20 rounded-xl px-5 py-2.5 inline-block">
+                    192.168.10.1
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground text-center leading-relaxed">
+                  Select your WiFi network, enter the password, and enter your Device Owner Code (<span className="font-mono font-semibold text-cyan-400">{pairCode}</span>). Then tap Save.
+                </p>
+              </div>
+            )}
+
+            {/* Step 3 — Waiting */}
+            {step === 3 && (
+              <div className="space-y-4 text-center py-2">
+                {polling ? (
+                  <>
+                    <div className="flex justify-center">
+                      <div className="w-14 h-14 rounded-full bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center">
+                        <Loader2 className="w-6 h-6 text-cyan-400 animate-spin" />
+                      </div>
+                    </div>
+                    <p className="text-sm font-semibold">Waiting for device…</p>
+                    <p className="text-xs text-muted-foreground">
+                      The ESP32 is restarting and connecting to your WiFi. This usually takes 20–40 seconds.
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-sm text-muted-foreground">Timed out. Close and try again.</p>
+                )}
+              </div>
+            )}
+
+            {/* Step 4 — Name device */}
+            {step === 4 && foundDevice && (
+              <div className="space-y-4">
+                <div className="flex gap-3 items-center">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center shrink-0">
+                    <Check className="w-4 h-4 text-emerald-400" />
+                  </div>
+                  <div>
+                    <p className="text-sm font-semibold">Device Connected!</p>
+                    <p className="text-[11px] text-muted-foreground font-mono">{foundDevice.macAddress} · {foundDevice.ipAddress}</p>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground mb-1.5">
+                    Device Name
+                  </label>
+                  <input
+                    className="w-full px-3 py-2 text-sm bg-background/60 border border-border/50 rounded-xl focus:border-cyan-500/40 focus:ring-1 focus:ring-cyan-500/20 outline-none transition-colors"
+                    value={deviceName}
+                    onChange={e => setDeviceName(e.target.value)}
+                    placeholder="Enter a name for this device"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Footer */}
+          <div className="px-6 pb-5 pt-1 border-t border-border/40 flex gap-2.5">
+            <button
+              onClick={onClose}
+              className="flex-1 px-4 py-2.5 text-sm rounded-xl border border-border/50 hover:bg-muted transition-colors"
+            >
+              Cancel
+            </button>
+            {step < 3 && (
+              <button
+                onClick={() => setStep(s => s + 1)}
+                disabled={step === 0 && !pairCode}
+                className="flex-1 px-4 py-2.5 text-sm font-semibold bg-cyan-500/10 text-cyan-400 border border-cyan-500/25 rounded-xl hover:bg-cyan-500/20 transition-all disabled:opacity-50"
+              >
+                {step === 0 ? "I've copied the code →" : step === 1 ? "Connected →" : "Portal is open →"}
+              </button>
+            )}
+            {step === 4 && (
+              <button
+                onClick={handleSaveName}
+                disabled={saving}
+                className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold bg-cyan-500/10 text-cyan-400 border border-cyan-500/25 rounded-xl hover:bg-cyan-500/20 transition-all disabled:opacity-50"
+              >
+                {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                Done
+              </button>
+            )}
+          </div>
+        </motion.div>
+      </motion.div>
+    </AnimatePresence>
+  );
+}
+
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 export default function DevicesPage() {
@@ -1067,7 +1494,7 @@ export default function DevicesPage() {
 
   const { canAccessSubpage } = useRole();
   const visibleProtocols = STAT_META.filter(s => canAccessSubpage('devices', s.key));
-  const [activeTab, setActiveTab] = useState<NetworkProtocol>(() => visibleProtocols[0]?.protocol ?? 'lorawan');
+  const [activeTab, setActiveTab] = useState<NetworkProtocol | 'esp32'>(() => visibleProtocols[0]?.protocol ?? 'lorawan');
   const [modalOpen, setModalOpen] = useState(false);
   const [modalProtocol, setModalProtocol] = useState<NetworkProtocol | null>(null);
   const [editDevice, setEditDevice] = useState<NetworkDevice | null>(null);
@@ -1078,27 +1505,48 @@ export default function DevicesPage() {
   const [exportModalOpen, setExportModalOpen] = useState(false);
 
   // ── SCADA / ESP32 devices ─────────────────────────────────────────────────
-  const [scadaDevices, setScadaDevices] = useState<{
-    _id: string; name: string; status: string; macAddress?: string;
-    ipAddress?: string; firmwareVersion?: string; lastSeen?: string;
-    relayCount?: number; inputCount?: number;
-  }[]>([]);
+  const [scadaDevices, setScadaDevices] = useState<ScadaDevice[]>([]);
   const [scadaLoading, setScadaLoading] = useState(true);
+  const [addEspModalOpen, setAddEspModalOpen] = useState(false);
 
-  useEffect(() => {
+  const fetchScadaDevices = useCallback(() => {
     const token = localStorage.getItem('token');
     if (!token) return;
-    setScadaLoading(true);
     fetch(API_ENDPOINTS.DEVICES, { headers: { Authorization: `Bearer ${token}` } })
       .then(r => r.json())
       .then(data => {
-        // Only show SCADA auto-registered devices (have macAddress)
-        const scada = Array.isArray(data) ? data.filter((d: { macAddress?: string }) => d.macAddress) : [];
+        const scada = Array.isArray(data) ? data.filter((d: ScadaDevice) => d.macAddress) : [];
         setScadaDevices(scada);
       })
       .catch(() => {})
       .finally(() => setScadaLoading(false));
   }, []);
+
+  useEffect(() => {
+    setScadaLoading(true);
+    fetchScadaDevices();
+    // Poll every 30s to keep online status fresh
+    const interval = setInterval(fetchScadaDevices, 30_000);
+    return () => clearInterval(interval);
+  }, [fetchScadaDevices]);
+
+  // ── Change WiFi modal state ───────────────────────────────────────────────
+  const [changeWifiOpen, setChangeWifiOpen] = useState(false);
+  const [wifiChangeTarget, setWifiChangeTarget] = useState<ScadaDevice | null>(null);
+
+  const handleChangeWifi = (device: ScadaDevice) => {
+    setWifiChangeTarget(device);
+    setChangeWifiOpen(true);
+  };
+
+  const handleScadaReboot = async (device: ScadaDevice) => {
+    const token = localStorage.getItem('token');
+    await fetch(API_ENDPOINTS.DEVICE_CONTROL(device._id), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({ cmd: 'reboot' }),
+    });
+  };
 
   // ── Real-time Socket.io TTN connection ────────────────────────────────────
   useSocketTTN(selectedApplication?.applicationId);
@@ -1220,9 +1668,13 @@ export default function DevicesPage() {
   };
 
   // Displayed stats: override lorawan count with TTN device count
-  const displayStats = stats ? { ...stats, lorawan: ttnDevices.length } : null;
+  const displayStats = stats
+    ? { ...(stats as unknown as Record<string, number>), lorawan: ttnDevices.length, esp32: scadaDevices.length }
+    : null;
 
-  const tabDevices = devices.filter((d) => d.protocol === activeTab);
+  const tabDevices = activeTab !== 'esp32'
+    ? devices.filter((d) => d.protocol === activeTab)
+    : [];
 
   return (
     <MainLayout>
@@ -1262,7 +1714,7 @@ export default function DevicesPage() {
                 </h1>
               </div>
               <p className="text-muted-foreground ml-[52px]">
-                Manage LoRaWAN, Wi-Fi, Bluetooth, and GSM devices
+                Manage LoRaWAN, Wi-Fi, Bluetooth, GSM, and ESP32 devices
               </p>
             </div>
 
@@ -1274,41 +1726,6 @@ export default function DevicesPage() {
               Add Device
             </button>
           </motion.div>
-
-          {/* ── Network health bar ────────────────────────────────────── */}
-          {displayStats && (
-            <motion.div
-              className="flex flex-wrap gap-4 px-5 py-3.5 rounded-xl border border-border/40 bg-card/50 backdrop-blur-sm text-xs text-muted-foreground"
-              initial={{ opacity: 0, y: -8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.08 }}
-            >
-              <span className="font-semibold text-foreground/80 uppercase tracking-widest text-[10px] self-center">Network Health</span>
-              {[
-                { label: 'LoRaWAN', online: ttnDevices.filter((d) => d.isOnline).length, total: ttnDevices.length, color: 'text-violet-400' },
-                { label: 'Wi-Fi', online: devices.filter((d) => d.protocol === 'wifi' && d.status === 'online').length, total: (displayStats.wifi ?? 0), color: 'text-sky-400' },
-                { label: 'GSM', online: devices.filter((d) => d.protocol === 'gsm' && d.status === 'online').length, total: (displayStats.gsm ?? 0), color: 'text-emerald-400' },
-                { label: 'Bluetooth', online: devices.filter((d) => d.protocol === 'bluetooth' && d.status === 'online').length, total: (displayStats.bluetooth ?? 0), color: 'text-blue-400' },
-              ].map(({ label, online, total, color }) => (
-                <div key={label} className="flex items-center gap-2">
-                  <span>{label}:</span>
-                  <span className={`font-bold ${color}`}>{online}</span>
-                  <span className="text-muted-foreground/50">/ {total} online</span>
-                  {total > 0 && (
-                    <div className="h-1.5 w-16 rounded-full bg-muted/30 overflow-hidden">
-                      <div
-                        className="h-full rounded-full transition-all duration-500"
-                        style={{
-                          width: `${Math.min((online / total) * 100, 100)}%`,
-                          background: online === total ? '#10b981' : online === 0 ? '#64748b' : '#f59e0b',
-                        }}
-                      />
-                    </div>
-                  )}
-                </div>
-              ))}
-            </motion.div>
-          )}
 
           {/* ── Stats bar / Tab navigation (unified) ──────────────────── */}
           <motion.div
@@ -1343,7 +1760,7 @@ export default function DevicesPage() {
                   )}
                   <div className={`relative z-10 ${s.color}`}>{s.icon}</div>
                   <div className={`relative z-10 text-2xl font-bold tabular-nums ${s.color}`}>
-                    {displayStats ? displayStats[s.key] : '—'}
+                    {displayStats ? (displayStats as Record<string, number>)[s.key] ?? 0 : '—'}
                   </div>
                   <div className="relative z-10 text-xs text-muted-foreground">{s.label}</div>
                   {isClickable && isActive && (
@@ -1379,12 +1796,21 @@ export default function DevicesPage() {
                   onRenameGateway={handleRenameGateway}
                   onDeleteGateway={(gw) => setDeleteGatewayConfirm(gw)}
                 />
+              ) : activeTab === 'esp32' ? (
+                <ESP32Section
+                  devices={scadaDevices}
+                  loading={scadaLoading}
+                  onRefresh={() => { setScadaLoading(true); fetchScadaDevices(); }}
+                  onAddEsp={() => setAddEspModalOpen(true)}
+                  onChangeWifi={handleChangeWifi}
+                  onReboot={handleScadaReboot}
+                />
               ) : (
                 <DeviceSection
-                  protocol={activeTab}
+                  protocol={activeTab as NetworkProtocol}
                   devices={tabDevices}
                   loading={loading}
-                  onAdd={() => handleAdd(activeTab)}
+                  onAdd={() => handleAdd(activeTab as NetworkProtocol)}
                   onEdit={handleEdit}
                   onDelete={handleDelete}
                 />
@@ -1393,128 +1819,20 @@ export default function DevicesPage() {
           </AnimatePresence>
         </div>
 
-        {/* ── SCADA / ESP32 Section ──────────────────────────────────────── */}
-        <motion.div
-          className="space-y-4"
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.25 }}
-        >
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-cyan-500/10 rounded-xl border border-cyan-500/20">
-              <Cpu className="h-5 w-5 text-cyan-400" />
-            </div>
-            <div>
-              <h2 className="text-lg font-bold">ESP32 SCADA Devices</h2>
-              <p className="text-xs text-muted-foreground">Auto-registered via WiFi captive portal</p>
-            </div>
-            {scadaDevices.length > 0 && (
-              <span className="ml-auto px-2.5 py-1 text-xs font-semibold rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
-                {scadaDevices.filter(d => d.status === 'online').length}/{scadaDevices.length} online
-              </span>
-            )}
-          </div>
+      {/* ── Add ESP32 Setup Wizard ────────────────────────────────────────── */}
+      <AddEspWizard
+        open={addEspModalOpen}
+        onClose={() => setAddEspModalOpen(false)}
+        onDeviceAdded={() => { setAddEspModalOpen(false); fetchScadaDevices(); }}
+        knownDeviceIds={scadaDevices.map(d => d._id)}
+      />
 
-          {scadaLoading ? (
-            <div className="flex items-center justify-center py-10">
-              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-            </div>
-          ) : scadaDevices.length === 0 ? (
-            /* ── How to connect guide ── */
-            <div className="rounded-2xl border border-border/50 bg-card/50 overflow-hidden">
-              <div className="p-5 border-b border-border/40 bg-cyan-500/5">
-                <h3 className="font-semibold text-sm flex items-center gap-2">
-                  <Info className="h-4 w-4 text-cyan-400" />
-                  No ESP32 devices found — here&apos;s how to connect one
-                </h3>
-              </div>
-              <div className="p-5 grid sm:grid-cols-3 gap-4">
-                {[
-                  {
-                    step: '1', icon: <Cpu className="h-5 w-5" />, title: 'Flash Firmware',
-                    desc: 'Flash esp32/scada_device.ino to your ESP32 using Arduino IDE or Arduino Cloud.',
-                  },
-                  {
-                    step: '2', icon: <Wifi className="h-5 w-5" />, title: 'Connect to Hotspot',
-                    desc: 'ESP32 broadcasts "SpaceIoT_Setup". Connect your phone/laptop to that WiFi network.',
-                  },
-                  {
-                    step: '3', icon: <Server className="h-5 w-5" />, title: 'Configure & Connect',
-                    desc: 'Open 192.168.10.1, enter your WiFi password, set Backend URL to api.spaceautotech.com, save.',
-                  },
-                ].map(s => (
-                  <div key={s.step} className="flex gap-3">
-                    <div className="shrink-0 w-7 h-7 rounded-full bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center text-xs font-bold text-cyan-400">
-                      {s.step}
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-1.5 mb-1 text-sm font-semibold text-foreground">
-                        {s.icon} {s.title}
-                      </div>
-                      <p className="text-xs text-muted-foreground leading-relaxed">{s.desc}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <div className="px-5 pb-5 text-xs text-muted-foreground/70 border-t border-border/30 pt-4">
-                After saving, the device restarts, connects to your network, auto-registers with the backend, and appears here automatically.
-              </div>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {scadaDevices.map(device => (
-                <Link key={device._id} href={`/devices/${device._id}`}>
-                  <div className="group rounded-2xl border border-border/50 bg-card/60 hover:border-cyan-500/40 hover:bg-card transition-all duration-200 p-4 cursor-pointer">
-                    <div className="flex items-start justify-between mb-3">
-                      <div className="flex items-center gap-2.5">
-                        <div className={`w-2 h-2 rounded-full shrink-0 ${device.status === 'online' ? 'bg-green-400 shadow-[0_0_6px_#4ade80]' : 'bg-slate-500'}`} />
-                        <h4 className="font-semibold text-sm truncate">{device.name}</h4>
-                      </div>
-                      <ChevronRight className="h-4 w-4 text-muted-foreground/40 group-hover:text-cyan-400 transition-colors shrink-0" />
-                    </div>
-
-                    <div className="space-y-1.5 text-xs text-muted-foreground">
-                      {device.macAddress && (
-                        <div className="flex items-center justify-between">
-                          <span>MAC</span>
-                          <span className="font-mono text-foreground/70">{device.macAddress}</span>
-                        </div>
-                      )}
-                      {device.ipAddress && (
-                        <div className="flex items-center justify-between">
-                          <span>IP</span>
-                          <span className="font-mono text-foreground/70">{device.ipAddress}</span>
-                        </div>
-                      )}
-                      {device.firmwareVersion && (
-                        <div className="flex items-center justify-between">
-                          <span>Firmware</span>
-                          <span className="font-mono text-foreground/70">{device.firmwareVersion}</span>
-                        </div>
-                      )}
-                      <div className="flex items-center justify-between pt-1">
-                        <span className="flex items-center gap-1"><ToggleLeft className="h-3 w-3" /> Relays</span>
-                        <span className="text-foreground/70">{device.relayCount ?? 8}</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1"><Gauge className="h-3 w-3" /> Inputs</span>
-                        <span className="text-foreground/70">{device.inputCount ?? 7}</span>
-                      </div>
-                    </div>
-
-                    <div className={`mt-3 px-2 py-1 rounded-lg text-center text-[11px] font-medium ${
-                      device.status === 'online'
-                        ? 'bg-green-500/10 text-green-400'
-                        : 'bg-slate-500/10 text-slate-400'
-                    }`}>
-                      {device.status === 'online' ? 'Online — click to control' : 'Offline'}
-                    </div>
-                  </div>
-                </Link>
-              ))}
-            </div>
-          )}
-        </motion.div>
+      {/* ── Change WiFi Modal ────────────────────────────────────────────── */}
+      <ChangeWifiModal
+        device={wifiChangeTarget}
+        open={changeWifiOpen}
+        onClose={() => { setChangeWifiOpen(false); setWifiChangeTarget(null); }}
+      />
 
       {/* ── Create LoRaWAN Device Modal ───────────────────────────────────── */}
       <CreateDeviceModal

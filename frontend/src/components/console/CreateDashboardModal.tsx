@@ -42,7 +42,7 @@ export function CreateDashboardModal({ onClose }: Props) {
   const [ttnApps, setTtnApps]           = useState<{ applicationId: string; name: string }[]>([]);
   const [ttnDevices, setTtnDevices]     = useState<{ deviceId: string; name: string }[]>([]);
 
-  useEffect(() => { if (templates.length === 0) dispatch(fetchTemplates()); }, []);
+  useEffect(() => { if (templates.length === 0) dispatch(fetchTemplates()); }, [dispatch, templates.length]);
 
   useEffect(() => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
@@ -61,7 +61,7 @@ export function CreateDashboardModal({ onClose }: Props) {
     const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
     const h: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
     fetch(API_ENDPOINTS.TTN_DEVICES(ttnAppId), { headers: h }).then(r => r.json()).then(d => setTtnDevices(d.devices ?? []));
-  }, [ttnAppId]);
+  }, [ttnAppId, deviceType]);
 
   const filteredTemplates = templates.filter(t => !deviceType || t.deviceType === deviceType);
 

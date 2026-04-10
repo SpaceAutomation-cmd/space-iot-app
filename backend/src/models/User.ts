@@ -29,7 +29,7 @@ export type PurposeType =
 export const SUBPAGE_DEFINITIONS: Record<string, string[]> = {
   admin:   ['admin.users', 'admin.roles', 'admin.teams', 'admin.system', 'admin.infrastructure', 'admin.activity'],
   reports: ['reports.pump', 'reports.electrical', 'reports.oms', 'reports.rssi'],
-  devices: ['devices.lorawan', 'devices.wifi', 'devices.gsm', 'devices.bluetooth'],
+  devices: ['devices.lorawan', 'devices.wifi', 'devices.gsm', 'devices.bluetooth', 'devices.esp32'],
 };
 
 export type PagePermission =

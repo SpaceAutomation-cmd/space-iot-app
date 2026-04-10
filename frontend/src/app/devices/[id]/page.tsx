@@ -7,7 +7,7 @@ import { RootState } from '@/store/store';
 import { API_ENDPOINTS, SOCKET_CONFIG } from '@/lib/config';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, ReferenceLine } from 'recharts';
 import { io, Socket } from 'socket.io-client';
-import { ArrowLeft, Download, RefreshCw, Wifi, WifiOff, Activity, RotateCcw } from 'lucide-react';
+import { ArrowLeft, Download, RefreshCw, Wifi, WifiOff, Activity, RotateCcw, Settings, ChevronDown, ChevronUp, Save, AlertCircle, X } from 'lucide-react';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -97,6 +97,22 @@ export default function DeviceScadaPage() {
   const [wifiResetOpen, setWifiResetOpen] = useState(false);
   const [wifiResetting, setWifiResetting] = useState(false);
 
+  // Settings panel
+  const [settingsOpen,  setSettingsOpen]  = useState(false);
+  const [editName,      setEditName]      = useState('');
+  const [editRelayLabels, setEditRelayLabels] = useState<string[]>([]);
+  const [editInputLabels, setEditInputLabels] = useState<string[]>([]);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+
+  // Inline toast
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const toastRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastRef.current) clearTimeout(toastRef.current);
+    toastRef.current = setTimeout(() => setToastMsg(null), 4000);
+  }, []);
+
   const socketRef   = useRef<Socket | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevRelays  = useRef<boolean[]>([]);               // for optimistic rollback
@@ -135,6 +151,9 @@ export default function DeviceScadaPage() {
         setLastSeen(dev.lastSeen);
         setRelays(Array(dev.relayCount ?? 8).fill(false));
         setInputs(Array(dev.inputCount ?? 7).fill(false));
+        setEditName(dev.name);
+        setEditRelayLabels(dev.relayLabels ?? Array(dev.relayCount ?? 8).fill(''));
+        setEditInputLabels(dev.inputLabels ?? Array(dev.inputCount ?? 7).fill(''));
       }
       if (histRes.ok) {
         const rows: DataPoint[] = await histRes.json();
@@ -223,7 +242,7 @@ export default function DeviceScadaPage() {
     setRelays(next);
     setPendingRelay(i);
     const ok = await sendControl({ relay: i, state: next[i] });
-    if (!ok) setRelays(prevRelays.current);   // rollback on error
+    if (!ok) { setRelays(prevRelays.current); showToast('Failed to toggle relay. Check device connection.'); }
     setPendingRelay(null);
   };
 
@@ -232,19 +251,50 @@ export default function DeviceScadaPage() {
     prevRelays.current = snapshot;
     setRelays(Array(relays.length).fill(state));
     const ok = await sendControl({ relay: 'all', state });
-    if (!ok) setRelays(prevRelays.current);
+    if (!ok) { setRelays(prevRelays.current); showToast('Failed to send command. Check device connection.'); }
   };
 
   const handleSetpointChange = (val: number) => {
     setSetpoint(val);
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => sendControl({ setpoint: val }), 300);
+    debounceRef.current = setTimeout(async () => {
+      const ok = await sendControl({ setpoint: val });
+      if (!ok) showToast('Failed to update setpoint. Check device connection.');
+    }, 300);
   };
 
   const handleWifiReset = async () => {
     setWifiResetting(true);
-    await sendControl({ cmd: 'reset_wifi' });
+    const ok = await sendControl({ cmd: 'reset_wifi' });
+    if (!ok) showToast('Failed to send WiFi reset command.');
     setTimeout(() => { setWifiResetting(false); setWifiResetOpen(false); }, 2000);
+  };
+
+  const handleSaveSettings = async () => {
+    if (!id) return;
+    setSettingsSaving(true);
+    try {
+      const res = await fetch(API_ENDPOINTS.DEVICE_DETAIL(id), {
+        method: 'PUT',
+        headers: headers(),
+        body: JSON.stringify({
+          name: editName.trim() || device?.name,
+          relayLabels: editRelayLabels,
+          inputLabels: editInputLabels,
+        }),
+      });
+      if (res.ok) {
+        const updated: DeviceInfo = await res.json();
+        setDevice(updated);
+        setSettingsOpen(false);
+      } else {
+        showToast('Failed to save settings.');
+      }
+    } catch {
+      showToast('Failed to save settings.');
+    } finally {
+      setSettingsSaving(false);
+    }
   };
 
   // ── Chart data ────────────────────────────────────────────────────────────
@@ -281,6 +331,17 @@ export default function DeviceScadaPage() {
 
   return (
     <div className="p-4 md:p-6 space-y-4 max-w-7xl mx-auto">
+
+      {/* ── Error toast ─────────────────────────────────────────────────── */}
+      {toastMsg && (
+        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-3 px-4 py-3 rounded-xl bg-red-500/15 border border-red-500/30 text-red-400 text-sm shadow-xl backdrop-blur-sm animate-in slide-in-from-bottom-2">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{toastMsg}</span>
+          <button onClick={() => setToastMsg(null)} className="ml-1 hover:text-red-300 transition-colors">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* ── Header ──────────────────────────────────────────────────────── */}
       <div className="flex items-start justify-between gap-4 flex-wrap">
@@ -505,6 +566,79 @@ export default function DeviceScadaPage() {
             );
           })}
         </div>
+      </div>
+
+      {/* ── Settings Panel ──────────────────────────────────────────── */}
+      <div className="bg-card/60 border border-border/30 rounded-xl overflow-hidden backdrop-blur-sm">
+        <button
+          onClick={() => setSettingsOpen(v => !v)}
+          className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-white/04 transition-colors"
+        >
+          <div className="flex items-center gap-2">
+            <Settings className="h-3.5 w-3.5 text-muted-foreground/50" />
+            <span className="text-[11px] font-semibold text-foreground/70">Device Settings</span>
+          </div>
+          {settingsOpen ? <ChevronUp className="h-3.5 w-3.5 text-muted-foreground/40" /> : <ChevronDown className="h-3.5 w-3.5 text-muted-foreground/40" />}
+        </button>
+        {settingsOpen && (
+          <div className="px-4 pb-4 border-t border-border/20 pt-4 space-y-4">
+            <div>
+              <label className="block text-[10px] uppercase tracking-widest text-muted-foreground/40 font-semibold mb-1.5">Device Name</label>
+              <input
+                className="w-full px-3 py-2 text-sm bg-background/60 border border-border/50 rounded-xl focus:border-cyan-500/40 focus:ring-1 focus:ring-cyan-500/20 outline-none transition-colors"
+                value={editName}
+                onChange={e => setEditName(e.target.value)}
+                placeholder="Device name"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] uppercase tracking-widest text-muted-foreground/40 font-semibold mb-1.5">
+                Relay Labels <span className="normal-case tracking-normal text-muted-foreground/30">(leave blank for default)</span>
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {Array.from({ length: device.relayCount ?? 8 }).map((_, i) => (
+                  <div key={i} className="flex items-center gap-1.5">
+                    <span className="text-[10px] text-muted-foreground/40 w-6 shrink-0">R{i + 1}</span>
+                    <input
+                      className="flex-1 min-w-0 px-2 py-1.5 text-xs bg-background/60 border border-border/50 rounded-lg focus:border-cyan-500/40 outline-none transition-colors"
+                      value={editRelayLabels[i] ?? ''}
+                      onChange={e => { const a = [...editRelayLabels]; a[i] = e.target.value; setEditRelayLabels(a); }}
+                      placeholder={`R${i + 1}`}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label className="block text-[10px] uppercase tracking-widest text-muted-foreground/40 font-semibold mb-1.5">
+                Input Labels <span className="normal-case tracking-normal text-muted-foreground/30">(leave blank for default)</span>
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {Array.from({ length: device.inputCount ?? 7 }).map((_, i) => (
+                  <div key={i} className="flex items-center gap-1.5">
+                    <span className="text-[10px] text-muted-foreground/40 w-6 shrink-0">I{i + 1}</span>
+                    <input
+                      className="flex-1 min-w-0 px-2 py-1.5 text-xs bg-background/60 border border-border/50 rounded-lg focus:border-cyan-500/40 outline-none transition-colors"
+                      value={editInputLabels[i] ?? ''}
+                      onChange={e => { const a = [...editInputLabels]; a[i] = e.target.value; setEditInputLabels(a); }}
+                      placeholder={`IN${i + 1}`}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="flex justify-end pt-1">
+              <button
+                onClick={handleSaveSettings}
+                disabled={settingsSaving}
+                className="flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-cyan-500/10 text-cyan-400 border border-cyan-500/25 rounded-xl hover:bg-cyan-500/20 transition-all disabled:opacity-50"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {settingsSaving ? 'Saving…' : 'Save Settings'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ── Change WiFi confirmation modal ──────────────────────────── */}

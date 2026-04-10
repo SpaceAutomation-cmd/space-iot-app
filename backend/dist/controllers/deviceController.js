@@ -12,11 +12,29 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.exportDeviceHistory = exports.getDeviceHistory = exports.registerDevice = exports.controlDevice = exports.deleteDevice = exports.updateDevice = exports.getDevice = exports.getDevices = exports.createDevice = void 0;
+exports.exportDeviceHistory = exports.getDeviceHistory = exports.registerDevice = exports.controlDevice = exports.deleteDevice = exports.updateDevice = exports.getDevice = exports.getDevices = exports.createDevice = exports.generatePairCode = exports.pairCodes = void 0;
 const crypto_1 = __importDefault(require("crypto"));
 const mongoose_1 = __importDefault(require("mongoose"));
 const Device_1 = require("../models/Device");
 const DeviceData_1 = require("../models/DeviceData");
+// ─── Pair Code Store ──────────────────────────────────────────────────────────
+// In-memory map; single-use, 10-minute expiry. Survives restarts poorly —
+// acceptable for onboarding UX (user would just generate a new code).
+exports.pairCodes = new Map();
+const generatePairCode = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
+    try {
+        const code = Math.random().toString(36).substring(2, 8).toUpperCase();
+        exports.pairCodes.set(code, {
+            userId: req.user._id.toString(),
+            expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
+        });
+        res.json({ code, expiresIn: 600 });
+    }
+    catch (error) {
+        res.status(500).json({ error: 'Error generating pair code' });
+    }
+});
+exports.generatePairCode = generatePairCode;
 const createDevice = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     try {
         let { name, type, mqttTopic } = req.body;
@@ -48,10 +66,7 @@ const createDevice = (req, res) => __awaiter(void 0, void 0, void 0, function* (
 exports.createDevice = createDevice;
 const getDevices = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     try {
-        // Return devices owned by this user + all SCADA auto-registered devices (have macAddress)
-        const devices = yield Device_1.Device.find({
-            $or: [{ owner: req.user._id }, { macAddress: { $exists: true, $ne: null } }]
-        }).sort('-lastSeen');
+        const devices = yield Device_1.Device.find({ owner: req.user._id }).sort('-lastSeen');
         res.json(devices);
     }
     catch (error) {
@@ -62,11 +77,7 @@ const getDevices = (req, res) => __awaiter(void 0, void 0, void 0, function* () 
 exports.getDevices = getDevices;
 const getDevice = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     try {
-        // Try owner-scoped first; fall back to _id-only for SCADA auto-registered devices
-        let device = yield Device_1.Device.findOne({ _id: req.params.id, owner: req.user._id });
-        if (!device) {
-            device = yield Device_1.Device.findOne({ _id: req.params.id, macAddress: { $exists: true } });
-        }
+        const device = yield Device_1.Device.findOne({ _id: req.params.id, owner: req.user._id });
         if (!device) {
             return res.status(404).json({ error: 'Device not found' });
         }
@@ -159,7 +170,7 @@ exports.controlDevice = controlDevice;
 // POST /api/devices/register — called by ESP32 on boot (no auth required)
 const registerDevice = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     try {
-        const { mac, firmwareVersion, ip, relayCount = 8, inputCount = 7 } = req.body;
+        const { mac, firmwareVersion, ip, relayCount = 8, inputCount = 7, pairCode } = req.body;
         if (!mac) {
             return res.status(400).json({ error: 'MAC address is required' });
         }
@@ -193,23 +204,20 @@ const registerDevice = (req, res) => __awaiter(void 0, void 0, void 0, function*
                 mqttPassword,
             });
         }
+        // New device — resolve owner from pair code (single-use, 10-minute expiry)
+        let owner;
+        if (pairCode) {
+            const entry = exports.pairCodes.get(String(pairCode).toUpperCase());
+            if (entry && entry.expiresAt > Date.now()) {
+                owner = new mongoose_1.default.Types.ObjectId(entry.userId);
+                exports.pairCodes.delete(String(pairCode).toUpperCase()); // single-use
+            }
+        }
         // New device — generate apiKey and create record
         const plainApiKey = crypto_1.default.randomBytes(32).toString('hex');
         const newId = new mongoose_1.default.Types.ObjectId();
-        device = new Device_1.Device({
-            _id: newId,
-            name: `ESP32-${mac.replace(/:/g, '').slice(-6)}`,
-            type: 'sensor',
-            mqttTopic: `devices/${newId}`, // matches firmware MQTT topic pattern
-            owner: new mongoose_1.default.Types.ObjectId(), // unassigned placeholder
-            macAddress: mac,
-            apiKey: plainApiKey,
-            firmwareVersion: firmwareVersion || '',
-            ipAddress: ip || '',
-            relayCount,
-            inputCount,
-            status: 'offline',
-        });
+        device = new Device_1.Device(Object.assign(Object.assign({ _id: newId, name: `ESP32-${mac.replace(/:/g, '').slice(-6)}`, type: 'sensor', mqttTopic: `devices/${newId}` }, (owner ? { owner } : {})), { macAddress: mac, apiKey: plainApiKey, firmwareVersion: firmwareVersion || '', ipAddress: ip || '', relayCount,
+            inputCount, status: 'offline' }));
         yield device.save();
         return res.status(201).json({
             deviceId: device._id,
@@ -229,9 +237,7 @@ exports.registerDevice = registerDevice;
 // GET /api/devices/:id/history
 const getDeviceHistory = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     try {
-        let device = yield Device_1.Device.findOne({ _id: req.params.id, owner: req.user._id });
-        if (!device)
-            device = yield Device_1.Device.findOne({ _id: req.params.id, macAddress: { $exists: true } });
+        const device = yield Device_1.Device.findOne({ _id: req.params.id, owner: req.user._id });
         if (!device)
             return res.status(404).json({ error: 'Device not found' });
         const { from, to, limit = '500', field } = req.query;

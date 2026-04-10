@@ -623,24 +623,35 @@ setInterval(() => __awaiter(void 0, void 0, void 0, function* () {
 }), 60000);
 // Socket.io authentication middleware
 io.use((socket, next) => {
+    var _a, _b;
     const token = socket.handshake.auth.token;
     if (!token) {
         return next(new Error('Authentication required'));
     }
     try {
-        jsonwebtoken_1.default.verify(token, config.jwtSecret);
+        const decoded = jsonwebtoken_1.default.verify(token, config.jwtSecret);
+        socket.data.userId = (_b = (_a = decoded._id) !== null && _a !== void 0 ? _a : decoded.id) !== null && _b !== void 0 ? _b : decoded.sub;
         next();
     }
-    catch (_a) {
+    catch (_c) {
         next(new Error('Invalid token'));
     }
 });
 // Socket.io connection
 io.on('connection', (socket) => {
     console.log('A user connected');
-    socket.on('joinDevice', (deviceId) => {
-        socket.join(deviceId);
-    });
+    socket.on('joinDevice', (deviceId) => __awaiter(void 0, void 0, void 0, function* () {
+        var _a;
+        try {
+            const device = yield Device_1.Device.findById(deviceId).select('owner').lean();
+            if (!device || ((_a = device.owner) === null || _a === void 0 ? void 0 : _a.toString()) !== socket.data.userId)
+                return;
+            socket.join(`device_${deviceId}`);
+        }
+        catch (_b) {
+            // silently ignore invalid deviceId
+        }
+    }));
     socket.on('joinNetworkDevice', (id) => {
         socket.join(`netdev-${id}`);
     });

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useSelector, useDispatch } from 'react-redux';
@@ -179,7 +180,7 @@ export function AppSidebar() {
         <div className={`flex items-center h-14 border-b border-border/40 shrink-0 ${isCollapsed ? 'justify-center px-3' : 'px-4 gap-3'}`}>
           {/* Icon */}
           <div className="relative shrink-0">
-            <img src="/icon.png" alt="Space IoT" className="w-8 h-8 rounded-xl object-contain" />
+            <Image src="/icon.png" alt="Space IoT" width={32} height={32} className="w-8 h-8 rounded-xl object-contain" />
           </div>
 
           <AnimatePresence initial={false}>

@@ -18,7 +18,7 @@ const bcryptjs_1 = __importDefault(require("bcryptjs"));
 exports.SUBPAGE_DEFINITIONS = {
     admin: ['admin.users', 'admin.roles', 'admin.teams', 'admin.system', 'admin.infrastructure', 'admin.activity'],
     reports: ['reports.pump', 'reports.electrical', 'reports.oms', 'reports.rssi'],
-    devices: ['devices.lorawan', 'devices.wifi', 'devices.gsm', 'devices.bluetooth'],
+    devices: ['devices.lorawan', 'devices.wifi', 'devices.gsm', 'devices.bluetooth', 'devices.esp32'],
 };
 exports.ALL_PAGES = [
     'dashboard', 'devices', 'scada', 'oms', 'reports',

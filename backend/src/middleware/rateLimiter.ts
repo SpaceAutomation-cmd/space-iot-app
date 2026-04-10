@@ -48,6 +48,21 @@ export const apiLimiter = rateLimit({
 });
 
 /**
+ * Device registration rate limiter
+ * Prevents abuse of the public /api/devices/register endpoint
+ */
+export const registerLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000, // 10 minutes
+  max: 5,
+  message: {
+    error: 'Too many registration attempts',
+    message: 'Too many device registration attempts. Please try again later.',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+/**
  * Valve command rate limiter
  * Prevents rapid valve commands that could damage relay hardware
  * Critical for industrial manifold systems to prevent relay burnout

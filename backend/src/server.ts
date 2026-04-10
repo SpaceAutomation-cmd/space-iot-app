@@ -673,7 +673,8 @@ io.use((socket, next) => {
     return next(new Error('Authentication required'));
   }
   try {
-    jwt.verify(token, config.jwtSecret);
+    const decoded = jwt.verify(token, config.jwtSecret) as { _id?: string; id?: string; sub?: string };
+    socket.data.userId = decoded._id ?? decoded.id ?? decoded.sub;
     next();
   } catch {
     next(new Error('Invalid token'));
@@ -684,8 +685,14 @@ io.use((socket, next) => {
 io.on('connection', (socket) => {
   console.log('A user connected');
 
-  socket.on('joinDevice', (deviceId) => {
-    socket.join(deviceId);
+  socket.on('joinDevice', async (deviceId: string) => {
+    try {
+      const device = await Device.findById(deviceId).select('owner').lean();
+      if (!device || device.owner?.toString() !== socket.data.userId) return;
+      socket.join(`device_${deviceId}`);
+    } catch {
+      // silently ignore invalid deviceId
+    }
   });
 
   socket.on('joinNetworkDevice', (id: string) => {

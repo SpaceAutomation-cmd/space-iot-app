@@ -68,6 +68,7 @@ String backendUrl     = BACKEND_URL_DEFAULT;
 String mqttHost       = MQTT_BROKER_DEFAULT;
 String mqttUser       = "";
 String mqttPass       = "";
+String pairCode       = "";   // 6-char owner code entered in portal
 
 bool   relayState[8]  = {false};
 bool   inputState[7]  = {false};
@@ -131,14 +132,14 @@ String buildPortalPage() {
   <span class="label">WiFi Password</span>
   <input type="password" id="pass" placeholder="Enter WiFi password"/>
   <input type="hidden" id="ssid"/>
+  <span class="label">Device Owner Code</span>
+  <input type="text" id="pairCode" placeholder="6-char code from dashboard" maxlength="6" style="text-transform:uppercase"/>
+  <p class="hint" style="margin-top:-10px;margin-bottom:12px">Get this code from the SpaceIoT dashboard → Add ESP32</p>
   <div class="adv-toggle" onclick="toggleAdv()">⚙ Advanced settings</div>
   <div class="adv" id="adv">
     <span class="label" style="margin-top:8px">Backend URL</span>
     <input type="url" id="backend" value="BACKEND_PLACEHOLDER"/>
     <p class="hint">e.g. https://api.spaceautotech.com or http://192.168.137.1:5000</p>
-    <span class="label">MQTT Broker Host</span>
-    <input type="text" id="mqtt" value="MQTT_PLACEHOLDER"/>
-    <p class="hint">Hostname only, no protocol. e.g. api.spaceautotech.com</p>
   </div>
   <button class="btn" onclick="saveWifi()">Connect &amp; Save</button>
   <div id="status"></div>
@@ -167,12 +168,12 @@ function saveWifi(){
   var ssid=document.getElementById('ssid').value;
   var pass=document.getElementById('pass').value;
   var backend=document.getElementById('backend').value.trim();
-  var mqtt=document.getElementById('mqtt').value.trim();
+  var code=document.getElementById('pairCode').value.trim().toUpperCase();
   if(!ssid){document.getElementById('status').textContent='Please select a network first';return;}
   document.getElementById('status').textContent='Saving... Device will restart shortly.';
   var fd=new FormData();
   fd.append('ssid',ssid);fd.append('pass',pass);
-  fd.append('backend',backend);fd.append('mqtt',mqtt);
+  fd.append('backend',backend);fd.append('pairCode',code);
   fetch('/save',{method:'POST',body:fd})
     .then(function(){document.getElementById('status').innerHTML='<span style="color:#22c55e">✓ Saved! Connecting to WiFi...</span>';})
     .catch(function(){document.getElementById('status').textContent='Error — please try again';});
@@ -181,7 +182,6 @@ loadNetworks();
 </script>
 </body></html>)rawhtml";
   page.replace("BACKEND_PLACEHOLDER", backendUrl);
-  page.replace("MQTT_PLACEHOLDER",    mqttHost);
   return page;
 }
 
@@ -205,10 +205,10 @@ void handlePortalScan() {
 }
 
 void handlePortalSave() {
-  String ssid    = apServer.arg("ssid");
-  String pass    = apServer.arg("pass");
-  String backend = apServer.arg("backend");
-  String mqtt    = apServer.arg("mqtt");
+  String ssid     = apServer.arg("ssid");
+  String pass     = apServer.arg("pass");
+  String backend  = apServer.arg("backend");
+  String code     = apServer.arg("pairCode");
 
   if (ssid.length() == 0) {
     apServer.send(400, "text/plain", "SSID required");
@@ -222,7 +222,7 @@ void handlePortalSave() {
 
   prefs.begin("config", false);
   if (backend.length() > 0) prefs.putString("backendUrl", backend);
-  if (mqtt.length() > 0)    prefs.putString("mqttHost",   mqtt);
+  if (code.length() > 0)    prefs.putString("pairCode",   code);
   prefs.end();
 
   apServer.send(200, "text/plain", "Saved");
@@ -293,6 +293,7 @@ bool registerWithBackend() {
   body["ip"]              = WiFi.localIP().toString();
   body["relayCount"]      = 8;
   body["inputCount"]      = 7;
+  if (pairCode.length() > 0) body["pairCode"] = pairCode;
 
   String payload;
   serializeJson(body, payload);
@@ -321,6 +322,14 @@ bool registerWithBackend() {
       prefs.putString("mqttPass", mqttPass);
       prefs.putString("mqttHost", mqttHost);
       prefs.end();
+
+      // Clear pair code — single use
+      if (pairCode.length() > 0) {
+        prefs.begin("config", false);
+        prefs.remove("pairCode");
+        prefs.end();
+        pairCode = "";
+      }
 
       Serial.println("[REG] Registered: " + deviceId);
       Serial.println("[REG] MQTT broker: " + mqttHost);
@@ -388,6 +397,25 @@ void onMqttMessage(char* topic, byte* payload, unsigned int len) {
     Serial.println("[CTRL] Restarting into config portal...");
     delay(500);
     ESP.restart();
+  }
+
+  // Remote WiFi change: {"cmd": "change_wifi", "ssid": "...", "pass": "..."}
+  if (doc["cmd"] == "change_wifi") {
+    String newSsid = doc["ssid"] | "";
+    String newPass = doc["pass"] | "";
+    if (newSsid.length() > 0) {
+      Serial.println("[CTRL] Change WiFi — saving new credentials");
+      mqttClient.publish(topicOnline, "false", true);
+      mqttClient.disconnect();
+      delay(200);
+      prefs.begin("wifi", false);
+      prefs.putString("ssid", newSsid);
+      prefs.putString("pass", newPass);
+      prefs.end();
+      Serial.println("[CTRL] WiFi credentials updated — restarting");
+      delay(500);
+      ESP.restart();
+    }
   }
 
   // Remote reboot: {"cmd": "reboot"}
@@ -557,6 +585,7 @@ void setup() {
   prefs.begin("config", true);
   backendUrl = prefs.getString("backendUrl", BACKEND_URL_DEFAULT);
   mqttHost   = prefs.getString("mqttHost",   MQTT_BROKER_DEFAULT);
+  pairCode   = prefs.getString("pairCode",   "");
   prefs.end();
 
   // Load registration credentials — mqttHost from here overrides portal value

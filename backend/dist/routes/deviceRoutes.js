@@ -5,10 +5,13 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = __importDefault(require("express"));
 const auth_1 = require("../middleware/auth");
+const rateLimiter_1 = require("../middleware/rateLimiter");
 const deviceController_1 = require("../controllers/deviceController");
 const router = express_1.default.Router();
-// Public — ESP32 auto-registration (no auth)
-router.post('/register', deviceController_1.registerDevice);
+// Authenticated — generate pair code for ESP32 onboarding
+router.post('/pair/generate', auth_1.auth, deviceController_1.generatePairCode);
+// Public — ESP32 auto-registration (no auth, rate-limited)
+router.post('/register', rateLimiter_1.registerLimiter, deviceController_1.registerDevice);
 // Authenticated device routes
 router.get('/', auth_1.auth, deviceController_1.getDevices);
 router.get('/:id', auth_1.auth, deviceController_1.getDevice);

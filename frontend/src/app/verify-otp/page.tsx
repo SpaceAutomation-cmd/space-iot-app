@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback, Suspense } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
+import Image from 'next/image';
 import { verifyOTP, sendOTP, clearError } from '@/store/slices/authSlice';
 import { OtpInput } from '@/components/OtpInput';
 import { RootState, AppDispatch } from '@/store/store';
@@ -127,7 +128,7 @@ function VerifyOTPForm() {
           <div className="flex items-center gap-2.5 mb-8">
             <div className="relative">
               <div className="absolute inset-0 bg-[#00e5ff]/20 rounded-xl blur-sm" />
-              <img src="/icon.png" alt="SpaceIoT" className="relative w-8 h-8 rounded-xl object-contain" />
+              <Image src="/icon.png" alt="SpaceIoT" width={32} height={32} className="relative w-8 h-8 rounded-xl object-contain" />
             </div>
             <span className="font-display font-bold text-xl text-white">
               Space<span style={{ color: '#00e5ff' }}>IoT</span>

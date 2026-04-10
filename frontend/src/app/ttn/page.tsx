@@ -29,6 +29,8 @@ import {
   addLogEntry,
   updateDownlinkStatus,
   updateGatewayFromUplink,
+  deviceJoined,
+  deviceOffline,
   clearError,
   clearSuccess,
   TTNDevice,
@@ -256,12 +258,24 @@ export default function TTNPage() {
       });
 
       newSocket.on('ttnUplink', (data) => {
-        dispatch(addUplink(data.uplink));
+        dispatch(addUplink({ uplink: data.uplink, deviceUpdate: data.deviceUpdate }));
         dispatch(addLogEntry({
           ...data.uplink,
           _type: 'uplink',
           _timestamp: data.uplink.receivedAt,
         } as TTNLogEntry));
+      });
+
+      newSocket.on('ttnDeviceOnline', (data: { deviceId: string; connectedSince: string }) => {
+        dispatch(deviceJoined({ deviceId: data.deviceId, connectedSince: data.connectedSince }));
+      });
+
+      newSocket.on('ttnDeviceJoin', (data: { deviceId: string; devAddr: string; connectedSince: string }) => {
+        dispatch(deviceJoined({ deviceId: data.deviceId, devAddr: data.devAddr, connectedSince: data.connectedSince }));
+      });
+
+      newSocket.on('ttnDeviceOffline', (data: { deviceId: string; timestamp: string }) => {
+        dispatch(deviceOffline({ deviceId: data.deviceId, disconnectedAt: data.timestamp }));
       });
 
       newSocket.on('ttnGatewayUpdate', (data) => {

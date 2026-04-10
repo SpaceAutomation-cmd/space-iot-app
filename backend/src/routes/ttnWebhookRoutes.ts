@@ -114,6 +114,15 @@ router.post('/:applicationId/uplink', verifyWebhookSignature, async (req: Reques
         deviceId: uplinkData.deviceId,
         applicationId,
         uplink: uplinkData,
+        deviceUpdate: {
+          isOnline: true,
+          lastSeen: uplinkData.receivedAt instanceof Date
+            ? uplinkData.receivedAt.toISOString()
+            : new Date().toISOString(),
+          connectedSince: existingDevice?.connectedSince
+            ? existingDevice.connectedSince.toString()
+            : null,
+        },
         timestamp: new Date(),
       });
     }
@@ -166,7 +175,9 @@ router.post('/:applicationId/join', verifyWebhookSignature, async (req: Request,
         deviceId,
         applicationId,
         devAddr,
-        timestamp: new Date(),
+        connectedSince: joinedAt.toISOString(),
+        wasOffline: !existingDevice?.isOnline,
+        timestamp: joinedAt.toISOString(),
       });
     }
 

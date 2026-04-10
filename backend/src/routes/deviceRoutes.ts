@@ -1,5 +1,6 @@
 import express from 'express';
 import { auth } from '../middleware/auth';
+import { registerLimiter } from '../middleware/rateLimiter';
 import {
   createDevice,
   getDevices,
@@ -8,14 +9,18 @@ import {
   deleteDevice,
   controlDevice,
   registerDevice,
+  generatePairCode,
   getDeviceHistory,
   exportDeviceHistory,
 } from '../controllers/deviceController';
 
 const router = express.Router();
 
-// Public — ESP32 auto-registration (no auth)
-router.post('/register', registerDevice);
+// Authenticated — generate pair code for ESP32 onboarding
+router.post('/pair/generate', auth, generatePairCode);
+
+// Public — ESP32 auto-registration (no auth, rate-limited)
+router.post('/register', registerLimiter, registerDevice);
 
 // Authenticated device routes
 router.get('/', auth, getDevices);

@@ -401,7 +401,22 @@ export const getDevices = async (req: Request, res: Response) => {
       owner: ownerId,
     }).sort({ lastSeen: -1 });
 
-    res.json(devices);
+    // Correct stale isOnline values based on lastSeen timestamp
+    // (MQTT offline timers are lost on server restart)
+    const OFFLINE_THRESHOLD_MS = 60 * 60 * 1000; // 60 minutes
+    const now = Date.now();
+    const correctedDevices = await Promise.all(
+      devices.map(async (device) => {
+        const shouldBeOnline = !!(device.lastSeen && now - device.lastSeen.getTime() < OFFLINE_THRESHOLD_MS);
+        if (device.isOnline !== shouldBeOnline) {
+          device.isOnline = shouldBeOnline;
+          await TTNDevice.updateOne({ _id: device._id }, { $set: { isOnline: shouldBeOnline } });
+        }
+        return device;
+      })
+    );
+
+    res.json(correctedDevices);
   } catch (error) {
     console.error('Error fetching TTN devices:', error);
     res.status(500).json({ error: 'Failed to fetch devices' });
@@ -1065,7 +1080,21 @@ export const getGateways = async (req: Request, res: Response) => {
       owner: req.user._id,
     }).sort({ lastSeen: -1 });
 
-    res.json(gateways);
+    // Correct stale isOnline values based on lastSeen timestamp
+    const OFFLINE_THRESHOLD_MS = 60 * 60 * 1000; // 60 minutes
+    const now = Date.now();
+    const correctedGateways = await Promise.all(
+      gateways.map(async (gw) => {
+        const shouldBeOnline = !!(gw.lastSeen && now - gw.lastSeen.getTime() < OFFLINE_THRESHOLD_MS);
+        if (gw.isOnline !== shouldBeOnline) {
+          gw.isOnline = shouldBeOnline;
+          await TTNGateway.updateOne({ _id: gw._id }, { $set: { isOnline: shouldBeOnline } });
+        }
+        return gw;
+      })
+    );
+
+    res.json(correctedGateways);
   } catch (error) {
     console.error('Error fetching TTN gateways:', error);
     res.status(500).json({ error: 'Failed to fetch gateways' });

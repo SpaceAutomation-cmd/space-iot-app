@@ -4,6 +4,24 @@ import mongoose from 'mongoose';
 import { Device } from '../models/Device';
 import { DeviceData } from '../models/DeviceData';
 
+// ─── Pair Code Store ──────────────────────────────────────────────────────────
+// In-memory map; single-use, 10-minute expiry. Survives restarts poorly —
+// acceptable for onboarding UX (user would just generate a new code).
+export const pairCodes = new Map<string, { userId: string; expiresAt: number }>();
+
+export const generatePairCode = async (req: Request, res: Response) => {
+  try {
+    const code = Math.random().toString(36).substring(2, 8).toUpperCase();
+    pairCodes.set(code, {
+      userId:    req.user._id.toString(),
+      expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
+    });
+    res.json({ code, expiresIn: 600 });
+  } catch (error) {
+    res.status(500).json({ error: 'Error generating pair code' });
+  }
+};
+
 export const createDevice = async (req: Request, res: Response) => {
   try {
     let { name, type, mqttTopic } = req.body;
@@ -39,10 +57,7 @@ export const createDevice = async (req: Request, res: Response) => {
 
 export const getDevices = async (req: Request, res: Response) => {
   try {
-    // Return devices owned by this user + all SCADA auto-registered devices (have macAddress)
-    const devices = await Device.find({
-      $or: [{ owner: req.user._id }, { macAddress: { $exists: true, $ne: null } }]
-    }).sort('-lastSeen');
+    const devices = await Device.find({ owner: req.user._id }).sort('-lastSeen');
     res.json(devices);
   } catch (error) {
     console.error('Error fetching devices:', error);
@@ -52,16 +67,10 @@ export const getDevices = async (req: Request, res: Response) => {
 
 export const getDevice = async (req: Request, res: Response) => {
   try {
-    // Try owner-scoped first; fall back to _id-only for SCADA auto-registered devices
-    let device = await Device.findOne({ _id: req.params.id, owner: req.user._id });
-    if (!device) {
-      device = await Device.findOne({ _id: req.params.id, macAddress: { $exists: true } });
-    }
-
+    const device = await Device.findOne({ _id: req.params.id, owner: req.user._id });
     if (!device) {
       return res.status(404).json({ error: 'Device not found' });
     }
-
     res.json(device);
   } catch (error) {
     res.status(500).json({ error: 'Error fetching device' });
@@ -165,7 +174,7 @@ export const controlDevice = async (req: Request, res: Response) => {
 // POST /api/devices/register — called by ESP32 on boot (no auth required)
 export const registerDevice = async (req: Request, res: Response) => {
   try {
-    const { mac, firmwareVersion, ip, relayCount = 8, inputCount = 7 } = req.body;
+    const { mac, firmwareVersion, ip, relayCount = 8, inputCount = 7, pairCode } = req.body;
 
     if (!mac) {
       return res.status(400).json({ error: 'MAC address is required' });
@@ -205,6 +214,16 @@ export const registerDevice = async (req: Request, res: Response) => {
       });
     }
 
+    // New device — resolve owner from pair code (single-use, 10-minute expiry)
+    let owner: mongoose.Types.ObjectId | undefined;
+    if (pairCode) {
+      const entry = pairCodes.get(String(pairCode).toUpperCase());
+      if (entry && entry.expiresAt > Date.now()) {
+        owner = new mongoose.Types.ObjectId(entry.userId);
+        pairCodes.delete(String(pairCode).toUpperCase()); // single-use
+      }
+    }
+
     // New device — generate apiKey and create record
     const plainApiKey = crypto.randomBytes(32).toString('hex');
     const newId = new mongoose.Types.ObjectId();
@@ -214,7 +233,7 @@ export const registerDevice = async (req: Request, res: Response) => {
       name:            `ESP32-${mac.replace(/:/g, '').slice(-6)}`,
       type:            'sensor',
       mqttTopic:       `devices/${newId}`,   // matches firmware MQTT topic pattern
-      owner:           new mongoose.Types.ObjectId(), // unassigned placeholder
+      ...(owner ? { owner } : {}),           // only set if valid pair code provided
       macAddress:      mac,
       apiKey:          plainApiKey,
       firmwareVersion: firmwareVersion || '',
@@ -242,8 +261,7 @@ export const registerDevice = async (req: Request, res: Response) => {
 // GET /api/devices/:id/history
 export const getDeviceHistory = async (req: Request, res: Response) => {
   try {
-    let device = await Device.findOne({ _id: req.params.id, owner: req.user._id });
-    if (!device) device = await Device.findOne({ _id: req.params.id, macAddress: { $exists: true } });
+    const device = await Device.findOne({ _id: req.params.id, owner: req.user._id });
     if (!device) return res.status(404).json({ error: 'Device not found' });
 
     const { from, to, limit = '500', field } = req.query as Record<string, string>;

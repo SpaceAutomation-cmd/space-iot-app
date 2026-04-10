@@ -5,6 +5,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
+import Image from 'next/image';
 import { login, login2FA, clearError } from '@/store/slices/authSlice';
 import { OtpInput } from '@/components/OtpInput';
 import { GoogleAuthButton } from '@/components/GoogleAuthButton';
@@ -190,7 +191,7 @@ function LoginForm() {
         >
           <div className="relative">
             <div className="absolute inset-0 bg-[#00e5ff]/30 rounded-xl blur-md" />
-            <img src="/icon.png" alt="Space IoT" className="relative w-10 h-10 rounded-xl object-contain shadow-[0_0_20px_rgba(0,229,255,0.4)]" />
+            <Image src="/icon.png" alt="Space IoT" width={40} height={40} className="relative w-10 h-10 rounded-xl object-contain shadow-[0_0_20px_rgba(0,229,255,0.4)]" />
           </div>
           <div>
             <p className="font-display font-bold text-xl leading-none text-white">
@@ -287,7 +288,7 @@ function LoginForm() {
         <div className="lg:hidden flex items-center gap-2.5 px-6 pt-6">
           <div className="relative">
             <div className="absolute inset-0 bg-[#00e5ff]/20 rounded-xl blur-sm" />
-            <img src="/icon.png" alt="Space IoT" className="relative w-8 h-8 rounded-xl object-contain" />
+            <Image src="/icon.png" alt="Space IoT" width={32} height={32} className="relative w-8 h-8 rounded-xl object-contain" />
           </div>
           <span className="font-display font-bold text-xl">
             <span className="text-foreground">Space</span>

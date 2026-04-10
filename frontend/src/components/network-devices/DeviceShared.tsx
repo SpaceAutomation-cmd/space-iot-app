@@ -161,6 +161,13 @@ export function MiniTag({ children, color }: { children: React.ReactNode; color:
 
 // ─── Premium Card Shell ───────────────────────────────────────────────────────
 
+export interface CardMenuItem {
+  label: string;
+  icon: React.ReactNode;
+  onClick: () => void;
+  destructive?: boolean;
+}
+
 interface CardShellProps {
   accentClass: string;         // gradient class for top glow strip e.g. "from-sky-500 to-sky-600"
   glowClass: string;           // glow shadow class e.g. "shadow-sky-500/20"
@@ -173,6 +180,7 @@ interface CardShellProps {
   lastSeen?: string;
   onEdit: () => void;
   onDelete: () => void;
+  menuItems?: CardMenuItem[];  // optional override for Edit/Delete defaults
   children: React.ReactNode;
 }
 
@@ -188,6 +196,7 @@ export function CardShell({
   lastSeen,
   onEdit,
   onDelete,
+  menuItems,
   children,
 }: CardShellProps) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -240,26 +249,29 @@ export function CardShell({
                   {/* Backdrop */}
                   <div className="fixed inset-0 z-10" onClick={() => setMenuOpen(false)} />
                   <motion.div
-                    className="absolute right-0 top-8 z-20 min-w-[120px] overflow-hidden rounded-xl border border-border/60 bg-card/95 py-1 shadow-xl shadow-black/20 backdrop-blur-xl dark:bg-slate-900/95 dark:border-slate-700/70"
+                    className="absolute right-0 top-8 z-20 min-w-[130px] overflow-hidden rounded-xl border border-border/60 bg-card/95 py-1 shadow-xl shadow-black/20 backdrop-blur-xl dark:bg-slate-900/95 dark:border-slate-700/70"
                     initial={{ opacity: 0, scale: 0.95, y: -4 }}
                     animate={{ opacity: 1, scale: 1, y: 0 }}
                     exit={{ opacity: 0, scale: 0.95, y: -4 }}
                     transition={{ duration: 0.15 }}
                   >
-                    <button
-                      onClick={() => { setMenuOpen(false); onEdit(); }}
-                      className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm transition-colors hover:bg-muted/70 dark:hover:bg-slate-800/80"
-                    >
-                      <Edit3 className="w-3.5 h-3.5 text-muted-foreground" />
-                      Edit
-                    </button>
-                    <button
-                      onClick={() => { setMenuOpen(false); onDelete(); }}
-                      className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-destructive transition-colors hover:bg-destructive/10 dark:hover:bg-red-900/20"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Delete
-                    </button>
+                    {(menuItems ?? [
+                      { label: 'Edit', icon: <Edit3 className="w-3.5 h-3.5 text-muted-foreground" />, onClick: onEdit },
+                      { label: 'Delete', icon: <Trash2 className="w-3.5 h-3.5" />, onClick: onDelete, destructive: true },
+                    ]).map((item) => (
+                      <button
+                        key={item.label}
+                        onClick={() => { setMenuOpen(false); item.onClick(); }}
+                        className={`flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm transition-colors ${
+                          item.destructive
+                            ? 'text-destructive hover:bg-destructive/10 dark:hover:bg-red-900/20'
+                            : 'hover:bg-muted/70 dark:hover:bg-slate-800/80'
+                        }`}
+                      >
+                        {item.icon}
+                        {item.label}
+                      </button>
+                    ))}
                   </motion.div>
                 </>
               )}
