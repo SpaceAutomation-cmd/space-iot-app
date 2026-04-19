@@ -77,7 +77,8 @@ export function AuthGuard({ children }: AuthGuardProps) {
       router.push(`/login?redirect=${encodeURIComponent(pathname || '/dashboard')}`);
     }
     // Redirect to dashboard if already authenticated and trying to access auth routes
-    else if (isAuthRoute && storedToken) {
+    // Require `user` (server-validated) to avoid redirect loops when token is stale/expired
+    else if (isAuthRoute && storedToken && user) {
       router.push('/dashboard');
     }
   }, [isAuthenticated, isProtectedRoute, isAdminRoute, isAuthRoute, isBypassRoute, token, pathname, router, loading, isInitialized, user]);

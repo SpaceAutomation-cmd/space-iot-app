@@ -76,10 +76,12 @@ async function enforceSuperAdminIfNeeded(user: any): Promise<void> {
   if (user.email !== ADMIN_EMAIL_CONST) return;
   const needsUpdate =
     user.role !== 'super_admin' ||
+    user.isActive === false ||
     !user.permissions ||
     user.permissions.length < SUPER_ADMIN_PERMISSIONS.length;
   if (needsUpdate) {
     user.role = 'super_admin';
+    user.isActive = true;
     user.permissions = SUPER_ADMIN_PERMISSIONS;
     await user.save();
   }

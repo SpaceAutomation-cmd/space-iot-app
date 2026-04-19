@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useRef, useEffect, useState } from 'react'
+import { useRef, useEffect, useState, useMemo } from 'react'
 import { motion, useScroll, useTransform, useInView } from 'framer-motion'
 import { MainLayout } from '@/components/MainLayout'
 import {
@@ -299,6 +299,7 @@ export default function HomePage() {
   const heroOpacity    = useTransform(scrollYProgress, [0, 0.7], [1, 0])
   const mockupRotateX  = useTransform(scrollYProgress, [0, 0.5], [10, 0])
   const mockupY        = useTransform(scrollYProgress, [0, 1],   [0, 50])
+  const isLoggedIn = useMemo(() => typeof window !== 'undefined' && !!localStorage.getItem('token'), [])
 
   return (
     <MainLayout padNavbar={false}>
@@ -309,7 +310,7 @@ export default function HomePage() {
         className="relative min-h-screen flex flex-col items-center justify-center overflow-hidden bg-background"
       >
         {/* Dot-grid background */}
-        <div className="absolute inset-0 opacity-[0.025]" style={{
+        <div className="absolute inset-0 opacity-[0.025] pointer-events-none" style={{
           backgroundImage: `radial-gradient(circle, rgba(99,102,241,0.9) 1px, transparent 1px)`,
           backgroundSize: '36px 36px',
         }} />
@@ -410,13 +411,15 @@ export default function HomePage() {
                   Open Dashboard <ArrowRight className="h-5 w-5 group-hover:translate-x-0.5 transition-transform" />
                 </span>
               </Link>
-              <Link
-                href="/login"
-                className="inline-flex items-center justify-center gap-2 px-8 py-4 rounded-full font-display font-bold text-base tracking-wide transition-all duration-300 border border-[#00e5ff]/25 bg-[#00e5ff]/5 hover:bg-[#00e5ff]/10 hover:border-[#00e5ff]/40"
-                style={{ color: '#00e5ff' }}
-              >
-                Sign In to Portal
-              </Link>
+              {!isLoggedIn && (
+                <Link
+                  href="/login"
+                  className="inline-flex items-center justify-center gap-2 px-8 py-4 rounded-full font-display font-bold text-base tracking-wide transition-all duration-300 border border-[#00e5ff]/25 bg-[#00e5ff]/5 hover:bg-[#00e5ff]/10 hover:border-[#00e5ff]/40"
+                  style={{ color: '#00e5ff' }}
+                >
+                  Sign In to Portal
+                </Link>
+              )}
             </motion.div>
 
             {/* Stats row */}
