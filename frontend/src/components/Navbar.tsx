@@ -307,18 +307,16 @@ export function Navbar() {
                   <Link href="/login">Sign in</Link>
                 </Button>
                 <motion.div whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}>
-                  <motion.div whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}>
-                    <Button
-                      size="sm"
-                      asChild
-                      className="bg-gradient-to-r from-brand-500 to-purple-500 hover:from-brand-600 hover:to-purple-600 text-white border-0 rounded-full px-5 shadow-lg shadow-brand-500/25 hover:shadow-brand-500/40 transition-all duration-300"
-                    >
-                      <Link href="/register" className="flex items-center gap-1">
-                        Register
-                        <ChevronRight className="h-4 w-4" />
-                      </Link>
-                    </Button>
-                  </motion.div>
+                  <Button
+                    size="sm"
+                    asChild
+                    className="bg-gradient-to-r from-brand-500 to-purple-500 hover:from-brand-600 hover:to-purple-600 text-white border-0 rounded-full px-5 shadow-lg shadow-brand-500/25 hover:shadow-brand-500/40 transition-all duration-300"
+                  >
+                    <Link href="/register" className="flex items-center gap-1">
+                      Register
+                      <ChevronRight className="h-4 w-4" />
+                    </Link>
+                  </Button>
                 </motion.div>
               </div>
             )}

@@ -76,7 +76,7 @@ function CircuitBoard() {
 
 function Field({
   label, icon: Icon, focused, type, value, onChange, placeholder, autoComplete, children,
-  id, onFocus, onBlur,
+  id, onFocus, onBlur, required = true,
 }: {
   label: string;
   icon: React.ElementType;
@@ -90,6 +90,7 @@ function Field({
   id: string;
   onFocus: () => void;
   onBlur: () => void;
+  required?: boolean;
 }) {
   return (
     <div className="space-y-1.5">
@@ -107,7 +108,7 @@ function Field({
         <input
           id={id}
           type={type}
-          required
+          required={required}
           autoComplete={autoComplete}
           placeholder={placeholder}
           value={value}
@@ -230,15 +231,12 @@ function RegisterForm() {
         try {
           await dispatch(setupSystem({ name, email, password, userType: 'individual' })).unwrap();
           setSuccessMsg('System configured! You are now the administrator.');
-          router.push(redirectTo);
         } catch (err: unknown) {
           const msg = typeof err === 'string' ? err : (err as { message?: string })?.message ?? '';
           if (msg.toLowerCase().includes('already') || msg.toLowerCase().includes('complete')) {
             const result = await dispatch(register({ name, email, password, userType: 'individual' })).unwrap();
             if (result.requireEmailVerification) {
               router.push(`/verify-otp?email=${encodeURIComponent(email)}&type=email_verification&redirect=${encodeURIComponent(redirectTo)}`);
-            } else {
-              router.push(redirectTo);
             }
           } else throw err;
         }
@@ -252,8 +250,6 @@ function RegisterForm() {
         })).unwrap();
         if (result.requireEmailVerification) {
           router.push(`/verify-otp?email=${encodeURIComponent(email)}&type=email_verification&redirect=${encodeURIComponent(redirectTo)}`);
-        } else {
-          router.push(redirectTo);
         }
       }
     } catch { /* shown via state */ }
@@ -535,6 +531,7 @@ function RegisterForm() {
               />
               <Field
                 id="phone" label="Phone (optional)" icon={Phone} type="tel"
+                required={false}
                 value={phone} onChange={e => setPhone(e.target.value)}
                 placeholder="+1 234 567 8900" autoComplete="tel"
                 focused={focused === 'phone'}

@@ -447,7 +447,7 @@ export default function HomePage() {
           transition={{ duration: 1, delay: 0.6, ease: [0.16, 1, 0.3, 1] }}
           className="relative z-10 w-full max-w-5xl mx-auto px-4 pb-16"
         >
-          <div style={{ boxShadow: `0 -20px 80px ${BRAND}0d, 0 40px 80px rgba(0,0,0,0.6)` }}>
+          <div className="dark" style={{ boxShadow: `0 -20px 80px ${BRAND}0d, 0 40px 80px rgba(0,0,0,0.6)` }}>
             <HeroDashboard />
           </div>
           <div className="absolute bottom-0 left-0 right-0 h-24 pointer-events-none bg-gradient-to-b from-transparent to-background" />
@@ -982,7 +982,7 @@ export default function HomePage() {
             </div>
 
             {/* app shell */}
-            <div style={{ display: 'flex', height: 520, background: 'hsl(217.2 33% 10%)' }}>
+            <div className="dark" style={{ display: 'flex', height: 520, background: 'hsl(217.2 33% 10%)' }}>
               {/* sidebar */}
               <div style={{ width: 220, borderRight: '1px solid rgba(255,255,255,0.05)', background: 'hsl(217.2 33% 8%)', padding: '16px 12px' }}>
                 <div style={{ color: BRAND4, fontWeight: 700, fontSize: 14, marginBottom: 20, display: 'flex', alignItems: 'center', gap: 8, fontFamily: 'Rajdhani, sans-serif', letterSpacing: 1 }}>

@@ -132,8 +132,6 @@ function LoginForm() {
       if (result.require2FA) {
         setTempToken(result.tempToken);
         setTwoFARequired(true);
-      } else {
-        router.push(redirectTo);
       }
     } catch { /* error shown via state */ }
   };
