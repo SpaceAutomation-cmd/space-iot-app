@@ -7,6 +7,7 @@
  */
 import { createSlice, createAsyncThunk, PayloadAction } from '@reduxjs/toolkit';
 import { API_ENDPOINTS } from '@/lib/config';
+import type { ControllerIoConfig } from '@/lib/controllerRegistry';
 import {
   AgeAnchor, ControllerLinkState, ControllerThresholds, DEFAULT_THRESHOLDS, describeApiError,
   HISTORY_RANGES, HistoryRangeKey, HistorySample, restartAgeFromSnapshot, pickThresholds,
@@ -38,6 +39,19 @@ export interface ControllerLiveSnapshot {
   commandsEnabled?: never;
 }
 
+/** Registration metadata entered by an authorized user (D3.1). Declared values, not reported. */
+export interface ControllerRegistrationInfo {
+  communicationType: string;
+  project: string;
+  siteName: string;
+  simNumber?: string;
+  simProvider?: string;
+  hardwareVersion?: string;
+  firmwareVersion?: string;           // declared at registration
+  installationNotes?: string;
+  registeredAt?: string;
+}
+
 /** NetworkDevice JSON with the public controller section (the password hash is never sent). */
 export interface ControllerDevice {
   _id: string;
@@ -45,11 +59,16 @@ export interface ControllerDevice {
   description?: string;
   status: 'online' | 'offline' | 'error' | 'provisioning';
   tags: string[];
+  gsm?: { imei?: string; location?: { lat: number; lng: number } };
   controller: {
     controllerId: string;
     model: string;
-    credentialsIssuedAt?: string;
-    firmwareVersion?: string;
+    credentialsIssuedAt?: string;       // timestamps only; passwords/hashes never reach the store
+    credentialsRotatedAt?: string;
+    firmwareVersion?: string;           // firmware-REPORTED version
+    assetId?: string;                   // human Controller ID (D3.1); never an MQTT identity
+    io?: ControllerIoConfig;
+    registration?: ControllerRegistrationInfo;
   };
   createdAt: string;
   updatedAt: string;
@@ -114,20 +133,57 @@ const initialState: ControllerState = {
 
 // ─── Safe field selection ────────────────────────────────────────────────────
 // API responses may contain fields that must not reach the UI (pendingCommands,
-// commandsEnabled, MQTT topics, mqttMode, user-entered SIM notes, any credential metadata).
-// Only the fields named below are ever copied into the store.
+// commandsEnabled, MQTT topics, mqttMode, ICCID/APN, any credential metadata).
+// Only the fields named below are ever copied into the store. Registration metadata (asset ID,
+// IMEI, project, site, SIM number/provider, notes) is copied for the registry and edit form
+// only; the D2 monitoring panels do not render it.
+
+const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+const nonNeg = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
+
+function pickRegistration(r: unknown): ControllerRegistrationInfo | undefined {
+  if (!r || typeof r !== 'object') return undefined;
+  const x = r as Record<string, unknown>;
+  const picked: ControllerRegistrationInfo = {
+    communicationType: String(x.communicationType ?? ''),
+    project: String(x.project ?? ''),
+    siteName: String(x.siteName ?? ''),
+  };
+  for (const k of ['simNumber', 'simProvider', 'hardwareVersion', 'firmwareVersion', 'installationNotes', 'registeredAt'] as const) {
+    const v = str(x[k]);
+    if (v !== undefined) picked[k] = v;
+  }
+  return picked;
+}
+
+function pickGsm(g: unknown): ControllerDevice['gsm'] {
+  if (!g || typeof g !== 'object') return undefined;
+  const x = g as Record<string, any>;
+  const loc = x.location;
+  return {
+    ...(str(x.imei) ? { imei: x.imei } : {}),
+    ...(loc && typeof loc.lat === 'number' && typeof loc.lng === 'number' ? { location: { lat: loc.lat, lng: loc.lng } } : {}),
+  };
+}
 
 function pickDevice(d: ControllerDevice): ControllerDevice {
+  const io = d.controller?.io;
   return {
     _id: String(d._id),
     name: String(d.name ?? ''),
     description: typeof d.description === 'string' ? d.description : undefined,
     status: d.status,
     tags: Array.isArray(d.tags) ? d.tags.filter((t) => typeof t === 'string') : [],
+    gsm: pickGsm(d.gsm),
     controller: {
       controllerId: String(d.controller?.controllerId ?? ''),
       model: String(d.controller?.model ?? ''),
       ...(typeof d.controller?.firmwareVersion === 'string' ? { firmwareVersion: d.controller.firmwareVersion } : {}),
+      ...(str(d.controller?.assetId) ? { assetId: d.controller.assetId } : {}),
+      ...(str(d.controller?.credentialsIssuedAt) ? { credentialsIssuedAt: d.controller.credentialsIssuedAt } : {}),
+      ...(str(d.controller?.credentialsRotatedAt) ? { credentialsRotatedAt: d.controller.credentialsRotatedAt } : {}),
+      ...(io && typeof io === 'object' ? { io: { di: nonNeg(io.di), do: nonNeg(io.do), ai: nonNeg(io.ai), ao: nonNeg(io.ao) } } : {}),
+      ...(d.controller?.registration ? { registration: pickRegistration(d.controller.registration) } : {}),
     },
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,
@@ -179,7 +235,7 @@ function pickSample(s: unknown): HistorySample | null {
 
 // ─── Thunks ──────────────────────────────────────────────────────────────────
 
-const authHeaders = (): Record<string, string> => {
+export const authHeaders = (): Record<string, string> => {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (typeof window !== 'undefined') {
     const token = localStorage.getItem('token');

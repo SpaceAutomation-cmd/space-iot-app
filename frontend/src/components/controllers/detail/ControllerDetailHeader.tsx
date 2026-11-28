@@ -7,7 +7,10 @@ import { ControllerLinkBadge, NotReported } from '../ControllerLinkBadge';
 
 interface Props {
   name: string;
+  /** System-generated MQTT identity (c4g-…). */
   controllerId: string;
+  /** User-entered Controller ID (D3.1 asset ID), when registered. */
+  assetId?: string | null;
   model: string;
   link: ControllerLinkState;
   ageMs: number | null;
@@ -27,7 +30,7 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 }
 
 /** Controller identity + headline status. The controller ID is never truncated. */
-export function ControllerDetailHeader({ name, controllerId, model, link, ageMs, lastTelemetryAt, uptime, firmware, signal }: Props) {
+export function ControllerDetailHeader({ name, controllerId, assetId, model, link, ageMs, lastTelemetryAt, uptime, firmware, signal }: Props) {
   return (
     <section className="rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm p-4 sm:p-5" aria-label="Controller summary">
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
@@ -40,7 +43,14 @@ export function ControllerDetailHeader({ name, controllerId, model, link, ageMs,
           </div>
           <div className="min-w-0">
             <h1 className="text-xl sm:text-2xl font-bold text-foreground break-words">{name}</h1>
-            <p className="mt-0.5 font-mono text-xs sm:text-[13px] text-muted-foreground break-all">{controllerId}</p>
+            {assetId && (
+              <p className="mt-0.5 font-mono text-xs sm:text-[13px] text-foreground break-all">
+                <span className="sr-only">Controller ID: </span>{assetId}
+              </p>
+            )}
+            <p className="mt-0.5 text-xs sm:text-[13px] text-muted-foreground break-all">
+              <span className="font-sans">MQTT identity: </span><span className="font-mono">{controllerId}</span>
+            </p>
             <p className="mt-1 text-xs text-muted-foreground">{model}</p>
           </div>
         </div>

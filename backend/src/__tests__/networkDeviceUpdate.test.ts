@@ -112,6 +112,34 @@ describe('PUT /api/network-devices/:id handler', () => {
     assert.ok(r.headers['X-Ignored-Fields'].includes('owner'));
   });
 
+  test('controller IMEI cannot be changed or cleared through the generic PUT (no validation bypass)', async () => {
+    for (const imei of ['490154203237518', 'not-an-imei', '', null]) {
+      const r = res();
+      await updateNetworkDevice(req(String(ctrl._id), { name: 'Renamed', gsm: { imei } }), r as any);
+      assert.equal(r.statusCode, 400, String(imei));
+      assert.equal(r.body.code, 'IMEI_CHANGE_NOT_ALLOWED');
+    }
+    const stored = devices.docs.find((d) => String(d._id) === String(ctrl._id));
+    assert.equal(stored.gsm.imei, '111111111111111', 'IMEI unchanged');
+    assert.equal(stored.name, 'Controller', 'the whole request is refused, nothing partially applied');
+  });
+
+  test('controller: the generic modal may resend the unchanged IMEI alongside other edits', async () => {
+    const r = res();
+    await updateNetworkDevice(req(String(ctrl._id), { name: 'Renamed', gsm: { imei: ' 111111111111111 ', apn: 'iot.apn' } }), r as any);
+    assert.equal(r.statusCode, 200);
+    const stored = devices.docs.find((d) => String(d._id) === String(ctrl._id));
+    assert.equal(stored.name, 'Renamed');
+    assert.equal(stored.gsm.imei, '111111111111111');
+    assert.equal(stored.gsm.apn, 'iot.apn');
+  });
+
+  test('ordinary GSM device IMEI edits are unaffected', async () => {
+    const r = res();
+    await updateNetworkDevice(req(String(plain._id), { gsm: { imei: '123' } }), r as any);
+    assert.equal(r.statusCode, 200);
+  });
+
   test('ordinary device: legitimate edit works, owner change is ignored', async () => {
     const r = res();
     await updateNetworkDevice(req(String(plain._id), { name: 'Edited', owner: String(ATTACKER), mqttDeviceId: 'gsm-z', status: 'online' }), r as any);

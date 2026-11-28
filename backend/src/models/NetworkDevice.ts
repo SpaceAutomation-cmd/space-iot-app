@@ -1,5 +1,19 @@
 import mongoose from 'mongoose';
-import { CONTROLLER_MODELS, ControllerModel } from '../services/controllerProtocol';
+import { CONTROLLER_MODELS, ControllerModel, ControllerIoConfig } from '../services/controllerProtocol';
+
+/** Registration metadata entered by an authorized user (D3.1). Declared, not reported. */
+export interface IControllerRegistration {
+  communicationType: '4G' | 'GSM';
+  project: string;
+  siteName: string;
+  simNumber?: string;
+  simProvider?: string;
+  hardwareVersion?: string;
+  firmwareVersion?: string;            // declared at registration, NOT the firmware-reported value
+  installationNotes?: string;
+  registeredBy: mongoose.Types.ObjectId;
+  registeredAt: Date;
+}
 
 /**
  * Controller-specific section, present ONLY on devices provisioned through
@@ -9,8 +23,11 @@ import { CONTROLLER_MODELS, ControllerModel } from '../services/controllerProtoc
 export interface INetworkDeviceController {
   controllerId: string;                 // 'c4g-…' — MQTT client ID, username and topic segment
   model: ControllerModel;
+  assetId?: string;                     // human "Controller ID" (e.g. PH-ALPHA-01); never an MQTT identity
+  io?: ControllerIoConfig;              // copied from the model catalogue at registration
+  registration?: IControllerRegistration;
   mqttPasswordHash?: string;            // select:false; absent in AWS (certificate) mode
-  credentialsIssuedAt: Date;
+  credentialsIssuedAt?: Date;           // absent until credentials are issued (registration issues none)
   credentialsRotatedAt?: Date;
   firmwareVersion?: string;             // only when the firmware reports it
   lastTelemetryAt?: Date;
@@ -82,12 +99,41 @@ const controllerStateSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const controllerIoSchema = new mongoose.Schema(
+  {
+    di: { type: Number, min: 0, max: 64, required: true },
+    do: { type: Number, min: 0, max: 64, required: true },
+    ai: { type: Number, min: 0, max: 64, required: true },
+    ao: { type: Number, min: 0, max: 64, required: true },
+  },
+  { _id: false }
+);
+
+const controllerRegistrationSchema = new mongoose.Schema<IControllerRegistration>(
+  {
+    communicationType: { type: String, enum: ['4G', 'GSM'], required: true },
+    project: { type: String, trim: true, required: true, maxlength: 80 },
+    siteName: { type: String, trim: true, required: true, maxlength: 120 },
+    simNumber: { type: String, trim: true, maxlength: 20 },
+    simProvider: { type: String, trim: true, maxlength: 60 },
+    hardwareVersion: { type: String, trim: true, maxlength: 32 },
+    firmwareVersion: { type: String, trim: true, maxlength: 32 },
+    installationNotes: { type: String, trim: true, maxlength: 1000 },
+    registeredBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    registeredAt: { type: Date, required: true },
+  },
+  { _id: false }
+);
+
 const controllerSchema = new mongoose.Schema<INetworkDeviceController>(
   {
     controllerId: { type: String, required: true, immutable: true },
     model: { type: String, enum: CONTROLLER_MODELS, required: true, immutable: true },
+    assetId: { type: String, trim: true, uppercase: true, maxlength: 40 },
+    io: { type: controllerIoSchema },
+    registration: { type: controllerRegistrationSchema },
     mqttPasswordHash: { type: String, select: false },
-    credentialsIssuedAt: { type: Date, required: true },
+    credentialsIssuedAt: { type: Date },
     credentialsRotatedAt: { type: Date },
     firmwareVersion: { type: String, trim: true, maxlength: 32 },
     lastTelemetryAt: { type: Date },
@@ -202,6 +248,17 @@ networkDeviceSchema.index({ 'gsm.imei': 1 }, { sparse: true });
 networkDeviceSchema.index(
   { 'controller.controllerId': 1 },
   { unique: true, partialFilterExpression: { 'controller.controllerId': { $type: 'string' } } }
+);
+// Registered controllers: unique human asset ID, and unique IMEI among registered controllers.
+// Partial filters keep legacy devices and pre-registration controllers out of both indexes. The
+// API also checks both up front, so users get a clear 409 rather than a raw duplicate-key error.
+networkDeviceSchema.index(
+  { 'controller.assetId': 1 },
+  { unique: true, partialFilterExpression: { 'controller.assetId': { $type: 'string' } } }
+);
+networkDeviceSchema.index(
+  { 'gsm.imei': 1, protocol: 1 },
+  { unique: true, partialFilterExpression: { 'controller.assetId': { $type: 'string' }, 'gsm.imei': { $type: 'string' } } }
 );
 
 export const NetworkDevice = mongoose.model<INetworkDevice>('NetworkDevice', networkDeviceSchema);

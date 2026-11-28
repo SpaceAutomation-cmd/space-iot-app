@@ -88,6 +88,12 @@ export const API_ENDPOINTS = {
   // Read-only detail + sampled history (Stage D2). GET only.
   CONTROLLER_DETAIL: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}`,
   CONTROLLER_TELEMETRY: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/telemetry`,
+  // Registration (D3.1): POST CONTROLLERS registers, PATCH CONTROLLER_DETAIL edits metadata,
+  // unregister uses DELETE NETWORK_DEVICE_DETAIL. No credentials are ever returned.
+  CONTROLLER_CATALOG: `${API_BASE_URL}/api/controllers/catalog`,
+  CONTROLLER_PROJECTS: `${API_BASE_URL}/api/controllers/projects`,
+  // D3.2: issue (first call) or rotate MQTT credentials. One-time password, Cache-Control: no-store.
+  CONTROLLER_CREDENTIALS: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/credentials/rotate`,
 
   // TTN (The Things Network)
   TTN_APPLICATIONS: `${API_BASE_URL}/api/ttn/applications`,

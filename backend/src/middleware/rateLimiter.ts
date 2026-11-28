@@ -27,6 +27,11 @@ export const controllerProvisionLimiter = controllerLimiter(
   60 * 60 * 1000, 10, 'provision', 'Too many controller provisioning requests. Try again later.'
 );
 
+/** 4G controller registration edits: 60 per hour per user. */
+export const controllerUpdateLimiter = controllerLimiter(
+  60 * 60 * 1000, 60, 'update_registration', 'Too many controller updates. Try again later.'
+);
+
 /** 4G controller credential rotation: 5 per hour per user. */
 export const controllerCredentialLimiter = controllerLimiter(
   60 * 60 * 1000, 5, 'rotate_credentials', 'Too many credential rotation requests. Try again later.'

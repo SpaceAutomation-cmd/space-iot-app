@@ -24,6 +24,7 @@ import { controllerService } from '../services/controllerService';
 import { verifySecret } from '../services/controllerCredentials';
 import { joinControllerRoom } from '../sockets/controllerSocket';
 import { memoryCollection, installStubs, seed, MemoryCollection } from './helpers/memoryModel';
+import { regBody, TEST_PROJECT } from './helpers/registration';
 
 const users = memoryCollection();
 const devices = memoryCollection([['controller.controllerId']]);
@@ -133,8 +134,8 @@ describe('role-based control', () => {
 
   test('every approved control role passes the role check', async () => {
     for (const role of ['super_admin', 'admin', 'engineer', 'supervisor', 'ews', 'ows']) {
-      const u = await mkUser(role);
-      const r = await call('POST', '/api/controllers', u, { name: `${role} ctrl` });
+      const u = await mkUser(role, { project: TEST_PROJECT });
+      const r = await call('POST', '/api/controllers', u, regBody({ name: `${role} ctrl` }));
       assert.equal(r.status, 201, role);
     }
   });
@@ -156,33 +157,53 @@ describe('commands through HTTP', () => {
   });
 });
 
-describe('credentials are shown once and never stored or returned in plaintext', () => {
-  test('provision (local mode): one-time password, no-store, only a hash persisted', async () => {
-    const r = await call('POST', '/api/controllers', owner, { name: 'Pump house 1', gsm: { imei: '123456789012345' } });
+describe('credentials: never issued at registration, never stored or returned in plaintext', () => {
+  test('registration (local mode) creates the record only: no password, no hash, no provisioning block', async () => {
+    const u = await mkUser('engineer', { project: TEST_PROJECT });
+    const r = await call('POST', '/api/controllers', u, regBody({ name: 'Pump house 1' }));
     assert.equal(r.status, 201);
-    assert.equal(r.headers.get('cache-control'), 'no-store');
-    const { credentials, firmwareConfig, broker } = r.json.provisioning;
+    assert.equal(r.json.provisioning, undefined);
+    assert.ok(!/password|credential/i.test(r.text), 'no credential material in the response');
     const id = r.json.controller.controller.controllerId;
-    assert.match(id, /^c4g-[0-9a-f]{16}$/);
-    assert.equal(credentials.username, id);
-    assert.equal(credentials.clientId, id);
-    assert.equal(firmwareConfig.MQTT_ROOT, `controllers/${id}`);
-    assert.equal(broker.enforcement, 'automatic');
-    assert.equal(r.json.controller.controller.mqttPasswordHash, undefined);
+    assert.match(id, /^c4g-[0-9a-f]{16}$/, 'MQTT identity is still system-generated');
     assert.equal(r.json.controller.status, 'provisioning');
 
     const stored = devices.docs.find((d) => d.controller?.controllerId === id);
-    assert.ok(stored.controller.mqttPasswordHash.startsWith('scrypt$'));
-    assert.ok(!JSON.stringify(stored).includes(credentials.password), 'plaintext never persisted');
-    assert.equal(await verifySecret(credentials.password, stored.controller.mqttPasswordHash), true);
-    assert.ok(!JSON.stringify(logs.docs).includes(credentials.password), 'plaintext never logged');
+    assert.equal(stored.controller.mqttPasswordHash, undefined);
+    assert.equal(stored.controller.credentialsIssuedAt, undefined);
+    // The broker's authenticate hook verifies against the stored hash, so it refuses this controller.
+    assert.equal(await verifySecret('any-password', stored.controller.mqttPasswordHash), false);
     assert.ok(!r.text.includes(process.env.MQTT_PASSWORD ?? '__no_shared_password__'));
 
-    const detail = await call('GET', `/api/controllers/${stored._id}`, owner);
-    assert.ok(!detail.text.includes(credentials.password));
+    const detail = await call('GET', `/api/controllers/${stored._id}`, u);
     assert.ok(!detail.text.includes('mqttPasswordHash'));
-    const list = await call('GET', '/api/controllers', owner);
+    const list = await call('GET', '/api/controllers', u);
     assert.ok(!list.text.includes('mqttPasswordHash'));
+  });
+
+  test('credentials are issued later only through rotation (one-time password, only a hash stored)', async () => {
+    const u = await mkUser('engineer', { project: TEST_PROJECT });
+    const created = await call('POST', '/api/controllers', u, regBody());
+    const stored = devices.docs.find((d) => d.controller?.controllerId === created.json.controller.controller.controllerId);
+    const r = await call('POST', `/api/controllers/${stored._id}/credentials/rotate`, u, {});
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('cache-control'), 'no-store');
+    assert.equal(r.json.firstIssue, true);
+    assert.ok(stored.controller.credentialsIssuedAt, 'first issuance records credentialsIssuedAt');
+    assert.equal(stored.controller.credentialsRotatedAt, undefined);
+    assert.ok(logs.docs.some((l) => l.action === 'CONTROLLER_CREDENTIALS_ISSUED'));
+    assert.equal(r.json.credentials.username, stored.controller.controllerId);
+    assert.ok(stored.controller.mqttPasswordHash.startsWith('scrypt$'));
+    assert.ok(!JSON.stringify(stored).includes(r.json.credentials.password), 'plaintext never persisted');
+    assert.ok(!JSON.stringify(logs.docs).includes(r.json.credentials.password), 'plaintext never logged');
+    assert.equal(await verifySecret(r.json.credentials.password, stored.controller.mqttPasswordHash), true);
+
+    // A second call ROTATES: the previous password stops verifying.
+    const again = await call('POST', `/api/controllers/${stored._id}/credentials/rotate`, u, {});
+    assert.equal(again.json.firstIssue, false);
+    assert.ok(stored.controller.credentialsRotatedAt);
+    assert.equal(await verifySecret(r.json.credentials.password, stored.controller.mqttPasswordHash), false);
+    assert.equal(await verifySecret(again.json.credentials.password, stored.controller.mqttPasswordHash), true);
   });
 
   test('the controller identity cannot be chosen by the client', async () => {
@@ -202,12 +223,10 @@ describe('credentials are shown once and never stored or returned in plaintext',
   test('AWS mode: certificate-based — no password issued, rotation not applicable', async () => {
     process.env.MQTT_MODE = 'aws';
     try {
-      const u = await mkUser('engineer');
-      const r = await call('POST', '/api/controllers', u, { name: 'aws ctrl' });
+      const u = await mkUser('engineer', { project: TEST_PROJECT });
+      const r = await call('POST', '/api/controllers', u, regBody({ name: 'aws ctrl' }));
       assert.equal(r.status, 201);
-      assert.equal(r.json.provisioning.credentials, null);
-      assert.equal(r.json.provisioning.broker.authentication, 'x509-certificate');
-      assert.ok(r.json.provisioning.broker.policy.Statement.length === 4);
+      assert.equal(r.json.provisioning, undefined);
       const stored = devices.docs.find((d) => d.controller?.controllerId === r.json.controller.controller.controllerId);
       assert.equal(stored.controller.mqttPasswordHash, undefined);
       assert.equal((await call('POST', `/api/controllers/${stored._id}/credentials/rotate`, u, {})).status, 400);
@@ -219,9 +238,9 @@ describe('credentials are shown once and never stored or returned in plaintext',
 
 describe('rate limits', () => {
   test('provisioning is limited to 10 per hour per user', async () => {
-    const u = await mkUser('supervisor');
+    const u = await mkUser('supervisor', { project: TEST_PROJECT });
     const statuses: number[] = [];
-    for (let i = 0; i < 11; i++) statuses.push((await call('POST', '/api/controllers', u, { name: `rl ${i}` })).status);
+    for (let i = 0; i < 11; i++) statuses.push((await call('POST', '/api/controllers', u, regBody({ name: `rl ${i}` }))).status);
     assert.deepEqual(statuses.slice(0, 10), Array(10).fill(201));
     assert.equal(statuses[10], 429);
     assert.ok(logs.docs.some((l) => l.action === 'CONTROLLER_RATE_LIMITED' && String(l.user) === String(u._id)));

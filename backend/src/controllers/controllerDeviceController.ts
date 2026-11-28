@@ -15,10 +15,11 @@ import { NetworkDevice } from '../models/NetworkDevice';
 import { ControllerCommand, OPEN_COMMAND_STATUSES } from '../models/ControllerCommand';
 import { ControllerTelemetry } from '../models/ControllerTelemetry';
 import {
-  CONTROLLER_MODELS, AO_MAX_V, AO_MIN_V, AO_CONFIRM_TOLERANCE_V, COMMAND_TIMEOUT_MS,
+  CONTROLLER_MODELS, CONTROLLER_MODEL_CATALOG, AO_MAX_V, AO_MIN_V, AO_CONFIRM_TOLERANCE_V, COMMAND_TIMEOUT_MS,
   LIVE_MAX_AGE_MS, OFFLINE_AFTER_MS, HISTORY_INTERVAL_MS, HISTORY_RETENTION_DAYS,
-  commandTopic, stateTopic,
+  ASSET_ID_REGEX, commandTopic, stateTopic, ioConfigForModel, isValidImei, normalizeAssetId,
 } from '../services/controllerProtocol';
+import { User } from '../models/User';
 import { generateControllerId, generateMqttPassword, hashSecret } from '../services/controllerCredentials';
 import { controllerService, ControllerServiceError, publicCommand } from '../services/controllerService';
 import { logActivity } from '../utils/logActivity';
@@ -42,18 +43,78 @@ const THRESHOLDS = {
 
 // ─── Validation schemas ───────────────────────────────────────────────────────
 
-const provisionSchema = z.object({
-  name: z.string().trim().min(1).max(80),
-  description: z.string().trim().max(300).optional(),
-  model: z.enum(CONTROLLER_MODELS).default('io-4di4do-2ai2ao'),
-  tags: z.array(z.string().trim().min(1).max(30)).max(10).optional(),
-  gsm: z.object({
-    imei: z.string().regex(/^\d{15}$/, 'IMEI must be 15 digits').optional(),
-    iccid: z.string().regex(/^\d{18,22}$/, 'ICCID must be 18–22 digits').optional(),
-    apn: z.string().trim().max(64).optional(),
-    networkType: z.enum(['2G', '3G', '4G', 'LTE']).optional(),
-  }).strict().optional(),
-}).strict();
+// Registration (D3.1). Strict: unknown keys (e.g. `io`, `controller`, `mqttPassword`) are
+// rejected, so IO counts and the MQTT identity can never be supplied by the client.
+const isBlank = (v: unknown) => typeof v === 'string' && v.trim() === '';
+const blankToUndefined = (v: unknown) => (isBlank(v) ? undefined : v);
+const blankToNull = (v: unknown) => (isBlank(v) ? null : v);
+
+const fieldSchemas = {
+  name: z.string().trim().min(1, 'Controller name is required').max(80),
+  assetId: z.string().trim().transform(normalizeAssetId).pipe(z.string().regex(
+    ASSET_ID_REGEX, 'Controller ID must be 2-40 characters: letters, digits, hyphens or underscores, starting with a letter or digit',
+  )),
+  model: z.enum(CONTROLLER_MODELS, { error: 'Unsupported controller model' }),
+  communicationType: z.enum(['4G', 'GSM'], { error: 'Communication type must be 4G or GSM' }),
+  imei: z.string().trim().refine(isValidImei, 'IMEI must be 15 digits with a valid check digit'),
+  project: z.string().trim().min(1, 'Project is required').max(80),
+  siteName: z.string().trim().min(1, 'Site / location name is required').max(120),
+  simNumber: z.string().trim().regex(/^\+?[0-9][0-9 -]{5,18}$/, 'SIM number must be 6-19 digits (optional leading +)'),
+  simProvider: z.string().trim().max(60),
+  description: z.string().trim().max(300),
+  installationNotes: z.string().trim().max(1000),
+  hardwareVersion: z.string().trim().max(32),
+  firmwareVersion: z.string().trim().max(32),
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
+};
+
+const OPTIONAL_FIELDS = ['simNumber', 'simProvider', 'description', 'installationNotes', 'hardwareVersion', 'firmwareVersion'] as const;
+const optionalOnCreate = <T extends z.ZodType>(s: T) => z.preprocess(blankToUndefined, s.optional());
+/** Update: omitted = unchanged; null or blank = cleared. */
+const clearable = <T extends z.ZodType>(s: T) => z.preprocess(blankToNull, z.union([z.null(), s]).optional());
+
+const registerSchema = z.object({
+  name: fieldSchemas.name,
+  assetId: fieldSchemas.assetId,
+  model: fieldSchemas.model,
+  communicationType: fieldSchemas.communicationType,
+  imei: fieldSchemas.imei,
+  project: fieldSchemas.project,
+  siteName: fieldSchemas.siteName,
+  simNumber: optionalOnCreate(fieldSchemas.simNumber),
+  simProvider: optionalOnCreate(fieldSchemas.simProvider),
+  description: optionalOnCreate(fieldSchemas.description),
+  installationNotes: optionalOnCreate(fieldSchemas.installationNotes),
+  hardwareVersion: optionalOnCreate(fieldSchemas.hardwareVersion),
+  firmwareVersion: optionalOnCreate(fieldSchemas.firmwareVersion),
+  latitude: optionalOnCreate(fieldSchemas.latitude),
+  longitude: optionalOnCreate(fieldSchemas.longitude),
+}).strict().refine((b) => (b.latitude === undefined) === (b.longitude === undefined), {
+  message: 'Latitude and longitude must be provided together', path: ['latitude'],
+});
+
+// The model (and therefore IO configuration) is immutable after registration.
+const updateSchema = z.object({
+  name: fieldSchemas.name.optional(),
+  assetId: fieldSchemas.assetId.optional(),
+  communicationType: fieldSchemas.communicationType.optional(),
+  imei: fieldSchemas.imei.optional(),
+  project: fieldSchemas.project.optional(),
+  siteName: fieldSchemas.siteName.optional(),
+  simNumber: clearable(fieldSchemas.simNumber),
+  simProvider: clearable(fieldSchemas.simProvider),
+  description: clearable(fieldSchemas.description),
+  installationNotes: clearable(fieldSchemas.installationNotes),
+  hardwareVersion: clearable(fieldSchemas.hardwareVersion),
+  firmwareVersion: clearable(fieldSchemas.firmwareVersion),
+  latitude: clearable(fieldSchemas.latitude),
+  longitude: clearable(fieldSchemas.longitude),
+}).strict()
+  .refine((b) => Object.values(b).some((v) => v !== undefined), { message: 'No changes supplied' })
+  .refine((b) => (b.latitude === undefined) === (b.longitude === undefined) && (b.latitude === null) === (b.longitude === null), {
+    message: 'Latitude and longitude must be changed together', path: ['latitude'],
+  });
 
 const commandSchema = z.object({
   channel: z.string().max(8),
@@ -67,15 +128,6 @@ function zodMessage(err: z.ZodError): string {
 }
 
 // ─── Provisioning helpers ─────────────────────────────────────────────────────
-
-function brokerHints(mode: MqttMode) {
-  const port = Number(process.env.CONTROLLER_MQTT_PUBLIC_PORT);
-  return {
-    host: process.env.CONTROLLER_MQTT_PUBLIC_HOST || null,
-    port: Number.isInteger(port) && port > 0 ? port : mode === 'local' ? Number(process.env.MQTT_PORT) || 1883 : 8883,
-    tls: mode !== 'local',
-  };
-}
 
 function brokerProvisioning(mode: MqttMode, controllerId: string) {
   const permissions = [
@@ -121,16 +173,6 @@ function brokerProvisioning(mode: MqttMode, controllerId: string) {
   };
 }
 
-function firmwareConfig(mode: MqttMode, controllerId: string) {
-  return {
-    MQTT_CLIENT_ID: controllerId,
-    MQTT_ROOT: `controllers/${controllerId}`,
-    stateTopic: stateTopic(controllerId),
-    commandTopic: commandTopic(controllerId),
-    broker: brokerHints(mode),
-  };
-}
-
 function publicDevice(device: any) {
   const json = typeof device.toJSON === 'function' ? device.toJSON() : { ...device };
   if (json.controller) delete json.controller.mqttPasswordHash;
@@ -159,21 +201,108 @@ export const listControllers = async (req: Request, res: Response) => {
   }
 };
 
-/** POST /api/controllers — provision a controller (owner + control role). */
-export const provisionController = async (req: Request, res: Response) => {
-  try {
-    const parsed = provisionSchema.safeParse(req.body ?? {});
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid request', message: zodMessage(parsed.error), code: 'VALIDATION_ERROR' });
-    const body = parsed.data;
-    const mode = mqttMode();
+// ─── Registration helpers ─────────────────────────────────────────────────────
 
-    // AWS IoT authenticates with certificates — never issue a password there.
-    const password = mode === 'aws' ? null : generateMqttPassword();
-    const mqttPasswordHash = password ? await hashSecret(password) : undefined;
+const PROJECT_ADMIN_ROLES = ['super_admin', 'admin'];
+const canAssignAnyProject = (user: any) => PROJECT_ADMIN_ROLES.includes(user?.role);
+
+/** Project names already assigned to users (there is no Project entity). Case-insensitive de-dup. */
+async function knownProjects(): Promise<string[]> {
+  const rows: any[] = await User.find({ project: { $exists: true } }).select('project').lean();
+  const byKey = new Map<string, string>();
+  for (const r of rows) {
+    const name = typeof r?.project === 'string' ? r.project.trim() : '';
+    if (name && !byKey.has(name.toLowerCase())) byKey.set(name.toLowerCase(), name);
+  }
+  return [...byKey.values()].sort((a, b) => a.localeCompare(b));
+}
+
+async function assignableProjects(user: any): Promise<string[]> {
+  if (canAssignAnyProject(user)) return knownProjects();
+  const own = typeof user?.project === 'string' ? user.project.trim() : '';
+  return own ? [own] : [];
+}
+
+type Rejection = { status: number; code: string; message: string };
+
+/** Resolves the requested project to its canonical name, or explains why it is not allowed. */
+async function resolveProject(user: any, requested: string): Promise<{ project: string } | Rejection> {
+  const wanted = requested.trim().toLowerCase();
+  if (canAssignAnyProject(user)) {
+    const match = (await knownProjects()).find((p) => p.toLowerCase() === wanted);
+    return match
+      ? { project: match }
+      : { status: 400, code: 'UNKNOWN_PROJECT', message: 'Unknown project. Choose a project that is assigned to at least one user.' };
+  }
+  const own = typeof user?.project === 'string' ? user.project.trim() : '';
+  if (!own) return { status: 403, code: 'NO_PROJECT_ASSIGNED', message: 'Your account has no project assigned. Ask an administrator to assign one.' };
+  if (own.toLowerCase() !== wanted) return { status: 403, code: 'PROJECT_NOT_ALLOWED', message: 'You can only assign controllers to your own project.' };
+  return { project: own };
+}
+
+/** Asset ID and IMEI are unique across ALL registered controllers (not only the caller's). */
+async function findIdentityConflict(assetId: string | undefined, imei: string | undefined, excludeId?: string): Promise<Rejection | null> {
+  const other = (d: any) => d && String(d._id) !== excludeId;
+  if (assetId && other(await NetworkDevice.findOne({ 'controller.assetId': assetId }))) {
+    return { status: 409, code: 'DUPLICATE_CONTROLLER_ID', message: `Controller ID ${assetId} is already registered.` };
+  }
+  if (imei && other(await NetworkDevice.findOne({ 'gsm.imei': imei, 'controller.controllerId': { $exists: true } }))) {
+    return { status: 409, code: 'DUPLICATE_IMEI', message: 'A controller with this IMEI is already registered.' };
+  }
+  return null;
+}
+
+const DUPLICATE_KEY: Rejection = { status: 409, code: 'DUPLICATE', message: 'This Controller ID or IMEI is already registered.' };
+const reject = (res: Response, r: Rejection) => res.status(r.status).json({ error: r.message, message: r.message, code: r.code });
+const validationError = (res: Response, err: z.ZodError) =>
+  res.status(400).json({ error: 'Invalid request', message: zodMessage(err), code: 'VALIDATION_ERROR' });
+
+/** GET /api/controllers/catalog — supported models and their fixed IO capability. */
+export const getControllerCatalog = (_req: Request, res: Response) => {
+  res.json({
+    models: CONTROLLER_MODELS.map((id) => ({ id, label: CONTROLLER_MODEL_CATALOG[id].label, io: ioConfigForModel(id) })),
+  });
+};
+
+/** GET /api/controllers/projects — projects the caller may assign controllers to. */
+export const getAssignableProjects = async (req: Request, res: Response) => {
+  try {
+    res.json({ projects: await assignableProjects(req.user), scope: canAssignAnyProject(req.user) ? 'all' : 'own' });
+  } catch (error) {
+    console.error('getAssignableProjects error:', error);
+    res.status(500).json({ error: 'Failed to load projects' });
+  }
+};
+
+/**
+ * POST /api/controllers — register a 4G controller (owner + control role).
+ * Creates the record ONLY: no MQTT password is generated or returned. Until credentials are
+ * issued (POST /:id/credentials/rotate), the broker refuses the controller (no hash to verify).
+ */
+export const registerController = async (req: Request, res: Response) => {
+  try {
+    const parsed = registerSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return validationError(res, parsed.error);
+    const body = parsed.data;
+
+    const project = await resolveProject(req.user, body.project);
+    if ('status' in project) return reject(res, project);
+    const conflict = await findIdentityConflict(body.assetId, body.imei);
+    if (conflict) return reject(res, conflict);
+
+    const registration: Record<string, unknown> = {
+      communicationType: body.communicationType,
+      project: project.project,
+      siteName: body.siteName,
+      registeredBy: req.user._id,
+      registeredAt: new Date(),
+    };
+    for (const key of OPTIONAL_FIELDS) {
+      if (key !== 'description' && body[key] !== undefined) registration[key] = body[key];
+    }
 
     let device: any = null;
     for (let attempt = 0; attempt < 3 && !device; attempt++) {
-      const controllerId = generateControllerId();
       try {
         device = await NetworkDevice.create({
           name: body.name,
@@ -181,41 +310,108 @@ export const provisionController = async (req: Request, res: Response) => {
           protocol: 'gsm',
           status: 'provisioning',
           owner: req.user._id,
-          tags: body.tags ?? [],
-          gsm: body.gsm,
+          tags: [],
+          gsm: {
+            imei: body.imei,
+            ...(body.latitude !== undefined && body.longitude !== undefined ? { location: { lat: body.latitude, lng: body.longitude } } : {}),
+          },
           controller: {
-            controllerId,
+            controllerId: generateControllerId(),   // system MQTT identity; never user-supplied
             model: body.model,
-            ...(mqttPasswordHash ? { mqttPasswordHash } : {}),
-            credentialsIssuedAt: new Date(),
+            assetId: body.assetId,
+            io: ioConfigForModel(body.model),
+            registration,
             rejectedTelemetryCount: 0,
           },
         });
       } catch (err: any) {
-        if (err?.code !== 11000) throw err; // retry only on (astronomically unlikely) ID collision
+        if (err?.code !== 11000) throw err;
+        // Retry only on an (astronomically unlikely) generated-ID collision; anything else is a
+        // concurrent duplicate Asset ID / IMEI that slipped past the pre-check.
+        if (!err.keyPattern || !('controller.controllerId' in err.keyPattern)) return reject(res, DUPLICATE_KEY);
       }
     }
     if (!device) return res.status(500).json({ error: 'Could not allocate a unique controller ID' });
 
-    const controllerId = device.controller.controllerId;
-    void logActivity(req.user, 'CONTROLLER_PROVISIONED', 'controllers', device.name, String(device._id), {
-      controllerId, model: body.model, mqttMode: mode,
+    void logActivity(req.user, 'CONTROLLER_REGISTERED', 'controllers', device.name, String(device._id), {
+      assetId: body.assetId, model: body.model, project: project.project,
     });
-
-    noStore(res);
-    res.status(201).json({
-      controller: publicDevice(device),
-      provisioning: {
-        credentials: password
-          ? { username: controllerId, clientId: controllerId, password, shownOnce: true }
-          : null,
-        firmwareConfig: firmwareConfig(mode, controllerId),
-        broker: brokerProvisioning(mode, controllerId),
-      },
-    });
+    res.status(201).json({ controller: publicDevice(device) });
   } catch (error) {
-    console.error('provisionController error:', error);
-    res.status(500).json({ error: 'Failed to provision controller' });
+    console.error('registerController error:', error);
+    res.status(500).json({ error: 'Failed to register controller' });
+  }
+};
+
+/**
+ * PATCH /api/controllers/:id — update registration metadata (owner + control role).
+ * Model/IO, the MQTT identity, credentials and telemetry state are not editable here.
+ * A controller provisioned before D3.1 (no registration yet) must supply the required fields.
+ */
+export const updateControllerRegistration = async (req: Request, res: Response) => {
+  try {
+    const parsed = updateSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return validationError(res, parsed.error);
+    const body = parsed.data;
+    const device = req.controllerDevice;
+    const hasRegistration = !!device.controller?.registration;
+
+    if (!hasRegistration) {
+      const missing = (['assetId', 'imei', 'communicationType', 'project', 'siteName'] as const).filter((k) => body[k] === undefined);
+      if (missing.length) {
+        return reject(res, { status: 400, code: 'REGISTRATION_INCOMPLETE', message: `This controller is not registered yet. Also provide: ${missing.join(', ')}.` });
+      }
+    }
+
+    const $set: Record<string, unknown> = {};
+    const $unset: Record<string, ''> = {};
+
+    if (body.project !== undefined) {
+      const project = await resolveProject(req.user, body.project);
+      if ('status' in project) return reject(res, project);
+      $set['controller.registration.project'] = project.project;
+    }
+    const conflict = await findIdentityConflict(body.assetId, body.imei, String(device._id));
+    if (conflict) return reject(res, conflict);
+
+    if (body.name !== undefined) $set.name = body.name;
+    if (body.assetId !== undefined) $set['controller.assetId'] = body.assetId;
+    if (body.imei !== undefined) $set['gsm.imei'] = body.imei;
+    if (body.communicationType !== undefined) $set['controller.registration.communicationType'] = body.communicationType;
+    if (body.siteName !== undefined) $set['controller.registration.siteName'] = body.siteName;
+    for (const key of OPTIONAL_FIELDS) {
+      const value = body[key];
+      if (value === undefined) continue;
+      const path = key === 'description' ? 'description' : `controller.registration.${key}`;
+      if (value === null) $unset[path] = ''; else $set[path] = value;
+    }
+    if (body.latitude === null) $unset['gsm.location'] = '';
+    else if (typeof body.latitude === 'number' && typeof body.longitude === 'number') {
+      $set['gsm.location'] = { lat: body.latitude, lng: body.longitude };
+    }
+    if (!hasRegistration) {
+      $set['controller.io'] = ioConfigForModel(device.controller.model);
+      $set['controller.registration.registeredBy'] = req.user._id;
+      $set['controller.registration.registeredAt'] = new Date();
+    }
+
+    try {
+      await NetworkDevice.updateOne(
+        { _id: device._id, owner: req.user._id },
+        { ...(Object.keys($set).length ? { $set } : {}), ...(Object.keys($unset).length ? { $unset } : {}) },
+      );
+    } catch (err: any) {
+      if (err?.code === 11000) return reject(res, DUPLICATE_KEY);
+      throw err;
+    }
+    const updated = await NetworkDevice.findOne({ _id: device._id, owner: req.user._id });
+    void logActivity(req.user, 'CONTROLLER_REGISTRATION_UPDATED', 'controllers', updated?.name ?? device.name, String(device._id), {
+      fields: Object.keys(body).filter((k) => (body as Record<string, unknown>)[k] !== undefined),
+    });
+    res.json({ controller: publicDevice(updated) });
+  } catch (error) {
+    console.error('updateControllerRegistration error:', error);
+    res.status(500).json({ error: 'Failed to update controller' });
   }
 };
 
@@ -326,23 +522,37 @@ export const rotateControllerCredentials = async (req: Request, res: Response) =
       });
     }
     const device = req.controllerDevice;
+    // Registered controllers (D3.1) start without credentials: the first call ISSUES them.
+    const firstIssue = !device.controller.credentialsIssuedAt;
     const password = generateMqttPassword();
     const mqttPasswordHash = await hashSecret(password);
     await NetworkDevice.updateOne(
       { _id: device._id, owner: req.user._id },
-      { $set: { 'controller.mqttPasswordHash': mqttPasswordHash, 'controller.credentialsRotatedAt': new Date() } }
+      { $set: {
+        'controller.mqttPasswordHash': mqttPasswordHash,
+        [firstIssue ? 'controller.credentialsIssuedAt' : 'controller.credentialsRotatedAt']: new Date(),
+      } }
     );
     const controllerId = device.controller.controllerId;
-    void logActivity(req.user, 'CONTROLLER_CREDENTIALS_ROTATED', 'controllers', device.name, String(device._id), {
+    void logActivity(req.user, firstIssue ? 'CONTROLLER_CREDENTIALS_ISSUED' : 'CONTROLLER_CREDENTIALS_ROTATED', 'controllers', device.name, String(device._id), {
       controllerId, mqttMode: mode,
     });
     noStore(res);
+    let note: string;
+    if (firstIssue) {
+      note = mode === 'local'
+        ? 'The local broker accepts this controller with these credentials from now on.'
+        : 'Create this credential on the external broker with only the permissions listed. It is not active until you do.';
+    } else {
+      note = mode === 'local'
+        ? 'The local broker now refuses new connections using the previous password. A session that is already connected stays connected until it reconnects.'
+        : 'Update this credential on the external broker; the old one stays valid there until you change it.';
+    }
     res.json({
       credentials: { username: controllerId, clientId: controllerId, password, shownOnce: true },
+      firstIssue,
       broker: brokerProvisioning(mode, controllerId),
-      note: mode === 'local'
-        ? 'The local broker now refuses new connections using the previous password. A session that is already connected stays connected until it reconnects.'
-        : 'Update this credential on the external broker; the old one stays valid there until you change it.',
+      note,
     });
   } catch (error) {
     console.error('rotateControllerCredentials error:', error);

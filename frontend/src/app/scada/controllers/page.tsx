@@ -1,24 +1,31 @@
 'use client';
 
 /**
- * 4G Industrial Controllers — READ-ONLY listing (Stage D1).
+ * 4G Industrial Controllers — monitoring listing (Stage D1) + registration (D3.1).
  *
  * Data: GET /api/controllers (owner-scoped by the backend) + authorized Socket.io room
- * updates. No commands, provisioning, credentials or MQTT access exist on this page.
+ * updates. Registration creates/edits the controller RECORD only (no MQTT credentials are
+ * issued or shown). No commands or MQTT access exist on this page.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useDispatch, useSelector } from 'react-redux';
 import { motion } from 'framer-motion';
-import { AlertTriangle, Cpu, RefreshCw, Search, SlidersHorizontal, Radio } from 'lucide-react';
+import { Activity, AlertTriangle, CheckCircle2, ClipboardList, Cpu, Plus, RefreshCw, Search, SlidersHorizontal, Radio, X } from 'lucide-react';
 import { MainLayout } from '@/components/MainLayout';
 import { RoleGuard } from '@/components/RoleGuard';
+import { useRole } from '@/hooks/useRole';
 import { AppDispatch, RootState } from '@/store/store';
 import { fetchControllers } from '@/store/slices/controllerSlice';
+import { canManageControllers, describeCredentials, formatIoSummary, matchesAnyField } from '@/lib/controllerRegistry';
+import { CredentialsDialog, CredentialsTarget } from '@/components/controllers/CredentialsDialog';
+import { unregisterControllerApi } from '@/lib/controllerRegistryApi';
+import { ControllerRegistry, RegistryRow, UnregisterDialog } from '@/components/controllers/ControllerRegistry';
+import { RegisterControllerModal } from '@/components/controllers/RegisterControllerModal';
 import { useControllerListSocket, MAX_CONTROLLER_ROOMS } from '@/hooks/useControllerListSocket';
 import { useMonotonicNow } from '@/hooks/useMonotonicNow';
 import {
-  countLinkStates, currentAgeMs, formatAge, formatSignal, formatUptime, linkStateFromAge, matchesSearch,
+  countLinkStates, currentAgeMs, formatAge, formatSignal, formatUptime, linkStateFromAge,
 } from '@/lib/controllerStatus';
 import { ControllerSummaryCards, LinkFilter } from '@/components/controllers/ControllerSummaryCards';
 import { ControllerList, ControllerListSkeleton, ControllerRow } from '@/components/controllers/ControllerList';
@@ -40,6 +47,16 @@ function ControllersListing() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<LinkFilter>('all');
   const nowMono = useMonotonicNow(1000);
+  const { role } = useRole();
+  const canManage = canManageControllers(role);   // UI hint only; the backend enforces roles
+  const [view, setView] = useState<'monitoring' | 'registry'>('monitoring');
+  const [editor, setEditor] = useState<{ deviceId?: string } | null>(null);
+  const [unregisterId, setUnregisterId] = useState<string | null>(null);
+  const [unregisterBusy, setUnregisterBusy] = useState(false);
+  const [unregisterError, setUnregisterError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  // Snapshot taken when the dialog opens, so list refreshes cannot change it mid-flow.
+  const [credTarget, setCredTarget] = useState<CredentialsTarget | null>(null);
 
   // Initial load (read-only GET — never sends anything to a controller).
   useEffect(() => { dispatch(fetchControllers()); }, [dispatch]);
@@ -65,6 +82,7 @@ function ControllersListing() {
       name: e.device.name,
       model: e.device.controller?.model ?? '4G I/O controller',
       controllerId: e.live.controllerId ?? e.device.controller?.controllerId ?? '—',
+      assetId: e.device.controller?.assetId ?? null,
       link: linkStateFromAge(ageMs, thresholds),
       ageMs,
       lastTelemetryAt: e.live.lastTelemetryAt,
@@ -76,9 +94,66 @@ function ControllersListing() {
 
   const counts = useMemo(() => countLinkStates(rows.map((r) => r.link)), [rows]);
   const visible = useMemo(
-    () => rows.filter((r) => (filter === 'all' || r.link === filter) && matchesSearch(r.name, r.controllerId, search)),
+    () => rows.filter((r) => (filter === 'all' || r.link === filter) && matchesAnyField(search, [r.name, r.assetId, r.controllerId])),
     [rows, filter, search]
   );
+
+  // Registry view: registration data + the same real link state (never a faked status).
+  const linkById = useMemo(() => new Map(rows.map((r) => [r.id, r])), [rows]);
+  const registryRows: RegistryRow[] = useMemo(() => entries.map((e) => {
+    const d = e.device;
+    const reg = d.controller?.registration;
+    const live = linkById.get(d._id);
+    return {
+      id: d._id,
+      name: d.name,
+      assetId: d.controller?.assetId ?? null,
+      model: d.controller?.model || '—',
+      io: formatIoSummary(d.controller?.io),
+      imei: d.gsm?.imei ?? null,
+      project: reg?.project || null,
+      site: reg?.siteName || null,
+      link: live?.link ?? 'provisioning',
+      ageMs: live?.ageMs ?? null,
+      registeredAt: reg?.registeredAt ?? d.createdAt,
+      credentials: describeCredentials(d.controller?.credentialsIssuedAt, d.controller?.credentialsRotatedAt),
+    };
+  }), [entries, linkById]);
+  const visibleRegistry = useMemo(
+    () => registryRows.filter((r) => (filter === 'all' || r.link === filter)
+      && matchesAnyField(search, [r.name, r.assetId, r.imei, r.project, r.site])),
+    [registryRows, filter, search]
+  );
+
+  const editingDevice = editor?.deviceId ? entries.find((e) => e.device._id === editor.deviceId)?.device : undefined;
+  const unregistering = unregisterId ? registryRows.find((r) => r.id === unregisterId) : undefined;
+  const closeEditor = useCallback(() => setEditor(null), []);
+  const onSaved = useCallback((message: string) => {
+    setEditor(null);
+    setNotice(message);
+    setView('registry');
+    dispatch(fetchControllers());
+  }, [dispatch]);
+  const openCredentials = (id: string) => {
+    const row = registryRows.find((r) => r.id === id);
+    if (row) setCredTarget({ id: row.id, name: row.name, assetId: row.assetId, issued: row.credentials.issued });
+  };
+  const refreshList = useCallback(() => { dispatch(fetchControllers()); }, [dispatch]);
+  const closeCredentials = useCallback(() => setCredTarget(null), []);
+  const cancelUnregister = useCallback(() => { setUnregisterId(null); setUnregisterError(null); }, []);
+  const confirmUnregister = async () => {
+    if (!unregistering) return;
+    setUnregisterBusy(true);
+    setUnregisterError(null);
+    const r = await unregisterControllerApi(unregistering.id);
+    setUnregisterBusy(false);
+    if (!r.ok) { setUnregisterError(r.message); return; }
+    setUnregisterId(null);
+    setNotice(`Controller "${unregistering.name}" unregistered.`);
+    dispatch(fetchControllers());
+  };
+  const isRegistry = view === 'registry';
+  const shownCount = isRegistry ? visibleRegistry.length : visible.length;
 
   const lastLoadedAge = lastLoadedAt ? formatAge(Date.now() - new Date(lastLoadedAt).getTime()) : null;
   const firstLoad = !loaded && (loading || !error);
@@ -108,10 +183,10 @@ function ControllersListing() {
               4G Industrial Controllers
             </h1>
           </div>
-          <p className="text-muted-foreground sm:ml-[52px]">Cellular I/O controllers — read-only monitoring</p>
+          <p className="text-muted-foreground sm:ml-[52px]">Cellular I/O controllers — monitoring and registration</p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <span
             className="inline-flex items-center gap-2 text-xs text-muted-foreground"
             title={socket.connected
@@ -131,8 +206,29 @@ function ControllersListing() {
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             Refresh
           </button>
+          {canManage && (
+            <button
+              type="button"
+              onClick={() => setEditor({})}
+              className="flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white hover:shadow-lg hover:shadow-brand-500/25 transition-shadow"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              Register 4G Controller
+            </button>
+          )}
         </div>
       </motion.div>
+
+      {notice && (
+        <div role="status" className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-emerald-500/25 bg-emerald-500/5 text-sm">
+          <span className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
+            <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" /> {notice}
+          </span>
+          <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss" className="p-1 rounded-lg text-muted-foreground hover:text-foreground">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {blockingError ? (
         /* ── Error state (nothing loaded yet) ─────────────────────────── */
@@ -183,13 +279,26 @@ function ControllersListing() {
               <ControllerSummaryCards counts={counts} active={filter} onSelect={setFilter} />
 
               {/* ── Controls ──────────────────────────────────────────── */}
+              <div role="group" aria-label="View" className="inline-flex rounded-xl border border-border/50 bg-card/60 p-1">
+                {([['monitoring', 'Monitoring', Activity], ['registry', 'Registry', ClipboardList]] as const).map(([key, label, Icon]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={view === key}
+                    onClick={() => setView(key)}
+                    className={`flex items-center gap-2 px-3 py-1.5 text-sm rounded-lg transition-colors ${view === key ? 'bg-brand-500/15 text-brand-600 dark:text-brand-400 font-medium' : 'text-muted-foreground hover:text-foreground'}`}
+                  >
+                    <Icon className="w-4 h-4" aria-hidden="true" /> {label}
+                  </button>
+                ))}
+              </div>
               <div className="flex flex-col sm:flex-row gap-3">
                 <div className="relative flex-1">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" aria-hidden="true" />
                   <input
                     type="search"
-                    aria-label="Search controllers by name or controller ID"
-                    placeholder="Search by name or controller ID…"
+                    aria-label={isRegistry ? 'Search registered controllers' : 'Search controllers by name or controller ID'}
+                    placeholder={isRegistry ? 'Search by name, Controller ID, IMEI, project or site…' : 'Search by name or controller ID…'}
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     className="w-full pl-9 pr-4 py-2 text-sm bg-card/80 border border-border/50 rounded-xl focus:border-brand-500/40 focus:ring-1 focus:ring-brand-500/20 outline-none transition-colors"
@@ -220,10 +329,17 @@ function ControllersListing() {
                   <Cpu className="w-10 h-10 text-muted-foreground/40 mb-3" aria-hidden="true" />
                   <h2 className="text-base font-semibold mb-1">No 4G controllers yet</h2>
                   <p className="text-sm text-muted-foreground max-w-sm">
-                    Controllers you own appear here once they have been provisioned.
+                    {canManage
+                      ? 'Register a 4G controller to add it to SCADA. Controllers you register appear here.'
+                      : 'Controllers you own appear here once they have been registered.'}
                   </p>
+                  {canManage && (
+                    <button type="button" onClick={() => setEditor({})} className="mt-4 flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white">
+                      <Plus className="w-4 h-4" aria-hidden="true" /> Register 4G Controller
+                    </button>
+                  )}
                 </div>
-              ) : visible.length === 0 ? (
+              ) : shownCount === 0 ? (
                 <div className="flex flex-col items-center justify-center text-center py-16 rounded-2xl border border-dashed border-border/50">
                   <Search className="w-8 h-8 text-muted-foreground/40 mb-3" aria-hidden="true" />
                   <h2 className="text-base font-semibold mb-1">No matching controllers</h2>
@@ -236,12 +352,37 @@ function ControllersListing() {
                     Clear filters
                   </button>
                 </div>
+              ) : isRegistry ? (
+                <ControllerRegistry
+                  rows={visibleRegistry}
+                  canManage={canManage}
+                  onEdit={(id) => setEditor({ deviceId: id })}
+                  onUnregister={(id) => { setUnregisterError(null); setUnregisterId(id); }}
+                  onCredentials={openCredentials}
+                />
               ) : (
                 <ControllerList rows={visible} />
               )}
             </>
           )}
         </>
+      )}
+
+      {editor && canManage && (editor.deviceId === undefined || editingDevice) && (
+        <RegisterControllerModal device={editingDevice} onClose={closeEditor} onSaved={onSaved} />
+      )}
+      {credTarget && canManage && (
+        <CredentialsDialog target={credTarget} onIssued={refreshList} onClose={closeCredentials} />
+      )}
+      {unregistering && canManage && (
+        <UnregisterDialog
+          name={unregistering.name}
+          assetId={unregistering.assetId}
+          busy={unregisterBusy}
+          error={unregisterError}
+          onCancel={cancelUnregister}
+          onConfirm={confirmUnregister}
+        />
       )}
     </div>
   );

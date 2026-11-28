@@ -51,18 +51,22 @@ function DiagnosticsPanelImpl(p: DiagnosticsProps) {
 }
 
 interface DeviceInfoProps {
+  /** System-generated MQTT identity (c4g-…). */
   controllerId: string;
+  /** User-entered Controller ID (D3.1 asset ID), when registered. */
+  assetId?: string | null;
   name: string;
   model: string;
   registeredAt: string | undefined;
 }
 
 /** Identity only. MQTT topics, SIM notes and any credential data are intentionally not shown. */
-function DeviceInfoPanelImpl({ controllerId, name, model, registeredAt }: DeviceInfoProps) {
+function DeviceInfoPanelImpl({ controllerId, assetId, name, model, registeredAt }: DeviceInfoProps) {
   return (
     <DetailCard title="Device Information" icon={Info}>
       <dl>
-        <InfoRow label="Controller ID"><span className="font-mono text-[13px] break-all">{controllerId}</span></InfoRow>
+        {assetId && <InfoRow label="Controller ID"><span className="font-mono text-[13px] break-all">{assetId}</span></InfoRow>}
+        <InfoRow label="MQTT identity"><span className="font-mono text-[13px] break-all">{controllerId}</span></InfoRow>
         <InfoRow label="Name">{name}</InfoRow>
         <InfoRow label="Model">{model || <NotReported label="—" />}</InfoRow>
         <InfoRow label="Registered">{registeredAt ? new Date(registeredAt).toLocaleString() : <NotReported label="—" />}</InfoRow>

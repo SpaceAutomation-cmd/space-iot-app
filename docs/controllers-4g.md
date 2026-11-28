@@ -119,13 +119,28 @@ surfaces as TIMEOUT. The backend never re-publishes, and joining/reconnecting so
 sends commands. (Note: in `aws` mode the existing `awsIotService` wrapper upgrades QoS 0 to
 QoS 1 — review this before enabling commands in AWS mode.)
 
-## 4. Provisioning — per MQTT mode
+## 4. Registration and provisioning — per MQTT mode
 
-`POST /api/controllers` (owner + control role, 10/hour/user) creates the device with a new
-`controllerId` and returns, **once** (`Cache-Control: no-store`): credentials (where
-applicable), the firmware settings and the broker provisioning instructions. Only a scrypt
-hash of the password is stored. The password is never logged. The platform's shared broker
-credentials are never returned.
+**Registration (D3.1).** `POST /api/controllers` (owner + control role, 10/hour/user) creates
+the controller **record only**. It generates no MQTT credentials and returns none. Until
+credentials are issued, the broker refuses the controller, because there is no stored hash to
+verify against.
+- **Identity:**
+  - the system-generated `controllerId` (`c4g-…`) remains the MQTT client ID, username, topic segment and socket-room key;
+  - the user-entered **Controller ID** (`controller.assetId`, e.g. `PH-ALPHA-01`, stored upper-case) is a management label only and is never used for MQTT.
+- **Uniqueness:** Asset IDs are unique across all registered controllers, and so are IMEIs (15 digits, Luhn check).
+- **IO configuration:** copied from the model catalogue (`CONTROLLER_MODEL_CATALOG` in `services/controllerProtocol.ts`). It is never user input, and the model is immutable after registration.
+- **Projects:** there is no Project entity. Assignable projects are derived from users' `project` values: super_admin and admin may pick any of them, and other control roles only their own.
+
+**Credential issuance** is a separate step: `POST /api/controllers/:id/credentials/rotate`
+returns a one-time password once (`Cache-Control: no-store`); only a scrypt hash is stored and
+the password is never logged. The platform's shared broker credentials are never returned.
+The first call **issues** credentials (sets `credentialsIssuedAt`; `firstIssue: true`), and later
+calls **rotate** them (sets `credentialsRotatedAt`). UI (D3.2): 4G Controllers → Registry → *Issue / Rotate
+credentials*, for control roles only:
+- **First issue** needs an acknowledgement checkbox. **Rotation** needs the Controller ID typed in.
+- The password is masked and kept out of the page until revealed, and it is held in component state only (never Redux, storage or URLs).
+- The dialog cannot be dismissed until the user confirms the password is stored; it is dropped on close.
 
 ### local (Aedes) — automatic
 
@@ -149,7 +164,7 @@ The external broker cannot read SpaceIoT's database, so an administrator must cr
 credential on the broker. **Do not reuse the platform/shared broker credentials.**
 
 1. HiveMQ Cloud console → *Access Management* → create a credential:
-   username = `controllerId`, password = the one-time password from provisioning.
+   username = `controllerId`, password = the one-time password from credential issuance (rotate).
 2. Attach a permission/role that allows **only**:
    - `controllers/{controllerId}/state` — **publish**
    - `controllers/{controllerId}/cmd` — **subscribe**
@@ -168,7 +183,7 @@ No password is generated in this mode. Create:
 
 1. A Thing named `controllerId`.
 2. An X.509 certificate for the Thing (the EC200U supports TLS client certificates).
-3. The policy returned by provisioning (Connect as `client/{controllerId}`, Publish
+3. A policy that allows only this controller (Connect as `client/{controllerId}`, Publish
    `topic/controllers/{id}/state`, Subscribe `topicfilter/controllers/{id}/cmd`,
    Receive `topic/controllers/{id}/cmd`), attached to the certificate.
 4. Allow the **backend's** IoT policy to subscribe `topicfilter/controllers/+/state`,
@@ -182,15 +197,19 @@ Credential rotation returns 400 in this mode — rotate the certificate in AWS I
 | Method & path | Access | Notes |
 |---|---|---|
 | `GET /` | owner | own controllers + live snapshot |
-| `POST /` | owner + control role | provision; one-time credentials |
+| `GET /catalog` | any authenticated user | supported models and their fixed IO counts |
+| `GET /projects` | any authenticated user | projects the caller may assign (`scope: all` or `own`) |
+| `POST /` | owner + control role, 10/hour/user | register; **no credentials** issued or returned |
 | `GET /:id` | owner | detail, link state, backend broker status, open commands, `commandsEnabled` |
+| `PATCH /:id` | owner + control role, 60/hour/user | edit registration metadata; the model, IO and MQTT identity are immutable |
 | `POST /:id/commands` | owner + control role, 20/min/user | `{channel, value, clientRequestId}`; 202 = accepted, **not** confirmed |
 | `GET /:id/commands?limit≤200` | owner | audit |
 | `GET /:id/telemetry?from&to&limit≤2000` | owner | history |
 | `POST /:id/credentials/rotate` | owner + control role, 5/hour/user | not in AWS mode |
 
 Edits: `PUT /api/network-devices/:id` (allowlist — controllers may change only name,
-description, tags and `gsm.imei/iccid/apn/networkType`). Delete:
+description, tags and `gsm.iccid/apn/networkType`; an unchanged `gsm.imei` is accepted, but
+changing it returns 400 `IMEI_CHANGE_NOT_ALLOWED`. IMEI changes go through `PATCH /api/controllers/:id`). Delete:
 `DELETE /api/network-devices/:id` (controllers require a control role; open commands are
 cancelled, sockets removed from the room). `PATCH /api/network-devices/:id/status` is
 refused for controllers.

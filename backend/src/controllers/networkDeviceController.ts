@@ -204,6 +204,22 @@ export const updateNetworkDevice = async (req: Request, res: Response) => {
     const built = buildNetworkDeviceUpdate(req.body, isController);
     if ('error' in built) return res.status(400).json({ error: built.error, code: 'VALIDATION_ERROR' });
 
+    // A 4G controller's IMEI is a validated registration identity (15 digits + Luhn, unique
+    // among controllers, control role + project rules). It may only change through
+    // PATCH /api/controllers/:id. The generic edit modal resends the current value, so an
+    // unchanged IMEI is accepted (and simply not written).
+    if (isController && 'gsm.imei' in built.set) {
+      const next = (built.set['gsm.imei'] as string | undefined) || undefined;
+      const current = existing.gsm?.imei?.trim() || undefined;
+      if (next !== current) {
+        return res.status(400).json({
+          error: 'The IMEI of a 4G controller can only be changed through controller registration (4G Controllers → Registry → Edit).',
+          code: 'IMEI_CHANGE_NOT_ALLOWED',
+        });
+      }
+      delete built.set['gsm.imei'];
+    }
+
     const device = await NetworkDevice.findOneAndUpdate(
       { _id: existing._id, owner: req.user._id },
       { $set: built.set },

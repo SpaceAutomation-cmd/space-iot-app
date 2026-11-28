@@ -6,12 +6,14 @@ import { ChevronRight, Cpu } from 'lucide-react';
 import type { ControllerLinkState } from '@/lib/controllerStatus';
 import { formatAge } from '@/lib/controllerStatus';
 import { ControllerLinkBadge, NotReported } from './ControllerLinkBadge';
+import { listIdentity } from '@/lib/controllerRegistry';
 
 export interface ControllerRow {
   id: string;                     // NetworkDevice _id (detail route)
   name: string;
   model: string;
-  controllerId: string;
+  controllerId: string;           // system MQTT identity (c4g-...)
+  assetId: string | null;         // registered Controller ID (D3.1); null = legacy/unregistered
   link: ControllerLinkState;
   ageMs: number | null;
   lastTelemetryAt: string | null; // server time of last telemetry (tooltip only)
@@ -29,6 +31,24 @@ function LastSeen({ row }: { row: ControllerRow }) {
     <span title={absolute(row.lastTelemetryAt)} className="tabular-nums">
       {row.ageMs === null ? <NotReported label="Never" /> : formatAge(row.ageMs)}
     </span>
+  );
+}
+
+/**
+ * Controller ID under the name: the registered asset ID when present, otherwise (legacy) the
+ * MQTT identity exactly as before. For registered controllers the MQTT identity stays available
+ * as a tooltip and to screen readers, without adding a visible line.
+ */
+function RowIdentity({ row, className, small = false }: { row: ControllerRow; className: string; small?: boolean }) {
+  const id = listIdentity(row.assetId, row.controllerId);
+  return (
+    <p
+      className={`font-mono ${small ? 'text-[11px]' : 'text-[12px]'} text-muted-foreground ${className}`}
+      title={id.mqttIdentity ? `MQTT identity: ${id.mqttIdentity}` : undefined}
+    >
+      {id.primary}
+      {id.mqttIdentity && <span className="sr-only"> (MQTT identity {id.mqttIdentity})</span>}
+    </p>
   );
 }
 
@@ -75,7 +95,7 @@ export function ControllerList({ rows }: { rows: ControllerRow[] }) {
                   >
                     {row.name}
                   </Link>
-                  <p className="font-mono text-[12px] text-muted-foreground whitespace-nowrap mt-0.5">{row.controllerId}</p>
+                  <RowIdentity row={row} className="whitespace-nowrap mt-0.5" />
                 </td>
                 <td className="px-3 py-3 whitespace-nowrap"><ControllerLinkBadge state={row.link} /></td>
                 <td className="px-3 py-3 whitespace-nowrap"><LastSeen row={row} /></td>
@@ -105,7 +125,7 @@ export function ControllerList({ rows }: { rows: ControllerRow[] }) {
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="font-semibold leading-snug break-words">{row.name}</p>
-                  <p className="font-mono text-[11px] text-muted-foreground break-all mt-0.5">{row.controllerId}</p>
+                  <RowIdentity row={row} className="break-all mt-0.5" small />
                 </div>
               </div>
               <div className="mt-3">

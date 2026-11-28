@@ -65,6 +65,46 @@ export const AO_MAX_V = 3.3;                      // prototype ESP32 DAC range �
 export const AO_DAC_STEPS = 255;                  // 8-bit DAC
 export const AO_CONFIRM_TOLERANCE_V = 0.02;
 
+// ─── Model catalogue (registration) ───────────────────────────────────────────
+// IO capability is defined per model here — never entered per controller. Counts reuse the
+// constants the telemetry parser validates against, so a registered controller's IO
+// configuration always matches what ingestion and the D2 dashboard accept. To support a new
+// model, add it to CONTROLLER_MODELS and here (and extend the parser for its IO shape).
+
+export interface ControllerIoConfig { di: number; do: number; ai: number; ao: number }
+export interface ControllerModelSpec { label: string; io: ControllerIoConfig }
+
+export const CONTROLLER_MODEL_CATALOG: Readonly<Record<ControllerModel, ControllerModelSpec>> = Object.freeze({
+  'io-4di4do-2ai2ao': {
+    label: 'ESP32 + EC200U I/O controller',
+    io: { di: DI_COUNT, do: DO_COUNT, ai: AI_COUNT, ao: AO_COUNT },
+  },
+});
+
+export const ioConfigForModel = (model: ControllerModel): ControllerIoConfig => ({ ...CONTROLLER_MODEL_CATALOG[model].io });
+
+// ─── Registration identifiers ─────────────────────────────────────────────────
+
+/**
+ * Human asset ID ("Controller ID" in the UI), e.g. PH-ALPHA-01. Stored upper-case.
+ * It is ONLY a management label: it is never an MQTT client ID, username, topic segment or
+ * socket room — those always use the system-generated `c4g-…` controllerId.
+ */
+export const ASSET_ID_REGEX = /^[A-Z0-9][A-Z0-9_-]{1,39}$/;
+export const normalizeAssetId = (value: string): string => value.trim().toUpperCase();
+
+/** IMEI: exactly 15 digits with a valid Luhn check digit. */
+export function isValidImei(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{15}$/.test(value)) return false;
+  let sum = 0;
+  for (let i = 0; i < 15; i++) {
+    let d = value.charCodeAt(i) - 48;
+    if (i % 2 === 1) { d *= 2; if (d > 9) d -= 9; }
+    sum += d;
+  }
+  return sum % 10 === 0;
+}
+
 // ─── Link state ───────────────────────────────────────────────────────────────
 
 export type ControllerLinkState = 'provisioning' | 'live' | 'stale' | 'offline';

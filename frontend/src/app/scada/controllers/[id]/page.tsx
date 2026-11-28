@@ -169,6 +169,7 @@ function ControllerDetail({ id }: { id: string }) {
       <ControllerDetailHeader
         name={entry.device.name}
         controllerId={entry.device.controller.controllerId || live.controllerId}
+        assetId={entry.device.controller.assetId ?? null}
         model={entry.device.controller.model}
         link={link}
         ageMs={ageMs}
@@ -256,9 +257,10 @@ function ControllerDetail({ id }: { id: string }) {
         />
         <DeviceInfoPanel
           controllerId={entry.device.controller.controllerId || live.controllerId}
+          assetId={entry.device.controller.assetId ?? null}
           name={entry.device.name}
           model={entry.device.controller.model}
-          registeredAt={entry.device.createdAt}
+          registeredAt={entry.device.controller.registration?.registeredAt ?? entry.device.createdAt}
         />
       </div>
     </div>

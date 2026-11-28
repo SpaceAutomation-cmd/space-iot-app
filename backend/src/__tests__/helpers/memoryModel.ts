@@ -38,6 +38,11 @@ function applyUpdate(doc: any, update: Record<string, any>) {
   const ops = Object.keys(update).some((k) => k.startsWith('$')) ? update : { $set: update };
   for (const [path, v] of Object.entries(ops.$set ?? {})) setPath(doc, path, v);
   for (const [path, v] of Object.entries(ops.$inc ?? {})) setPath(doc, path, (get(doc, path) ?? 0) + (v as number));
+  for (const path of Object.keys(ops.$unset ?? {})) {
+    const keys = path.split('.');
+    const parent = keys.length > 1 ? get(doc, keys.slice(0, -1).join('.')) : doc;
+    if (parent && typeof parent === 'object') delete parent[keys[keys.length - 1]];
+  }
   doc.updatedAt = new Date();
 }
 
