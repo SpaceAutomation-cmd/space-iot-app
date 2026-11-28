@@ -1,4 +1,26 @@
 import mongoose from 'mongoose';
+import { CONTROLLER_MODELS, ControllerModel } from '../services/controllerProtocol';
+
+/**
+ * Controller-specific section, present ONLY on devices provisioned through
+ * POST /api/controllers. Identity fields are server-generated and immutable — the
+ * generic network-device update endpoint can never change them.
+ */
+export interface INetworkDeviceController {
+  controllerId: string;                 // 'c4g-…' — MQTT client ID, username and topic segment
+  model: ControllerModel;
+  mqttPasswordHash?: string;            // select:false; absent in AWS (certificate) mode
+  credentialsIssuedAt: Date;
+  credentialsRotatedAt?: Date;
+  firmwareVersion?: string;             // only when the firmware reports it
+  lastTelemetryAt?: Date;
+  lastUptimeS?: number;
+  lastRebootDetectedAt?: Date;
+  state?: { di: boolean[]; do: boolean[]; aiV: number[]; aoV: number[]; uptimeS: number };
+  rejectedTelemetryCount: number;
+  lastRejectReason?: string;
+  lastRejectedAt?: Date;
+}
 
 export interface INetworkDevice extends mongoose.Document {
   name: string;
@@ -44,9 +66,40 @@ export interface INetworkDevice extends mongoose.Document {
       altitude?: number;
     };
   };
+  controller?: INetworkDeviceController;
   createdAt: Date;
   updatedAt: Date;
 }
+
+const controllerStateSchema = new mongoose.Schema(
+  {
+    di: { type: [Boolean], default: undefined },
+    do: { type: [Boolean], default: undefined },
+    aiV: { type: [Number], default: undefined },
+    aoV: { type: [Number], default: undefined },
+    uptimeS: { type: Number },
+  },
+  { _id: false }
+);
+
+const controllerSchema = new mongoose.Schema<INetworkDeviceController>(
+  {
+    controllerId: { type: String, required: true, immutable: true },
+    model: { type: String, enum: CONTROLLER_MODELS, required: true, immutable: true },
+    mqttPasswordHash: { type: String, select: false },
+    credentialsIssuedAt: { type: Date, required: true },
+    credentialsRotatedAt: { type: Date },
+    firmwareVersion: { type: String, trim: true, maxlength: 32 },
+    lastTelemetryAt: { type: Date },
+    lastUptimeS: { type: Number },
+    lastRebootDetectedAt: { type: Date },
+    state: { type: controllerStateSchema },
+    rejectedTelemetryCount: { type: Number, default: 0 },
+    lastRejectReason: { type: String, maxlength: 120 },
+    lastRejectedAt: { type: Date },
+  },
+  { _id: false }
+);
 
 const networkDeviceSchema = new mongoose.Schema(
   {
@@ -125,9 +178,18 @@ const networkDeviceSchema = new mongoose.Schema(
         altitude: { type: Number },
       },
     },
+    // Only provisioned 4G controllers have this section (default undefined, so ordinary
+    // devices never get an empty object).
+    controller: { type: controllerSchema, default: undefined },
   },
   {
     timestamps: true,
+    toJSON: {
+      transform: (_doc, ret: any) => {
+        if (ret.controller) delete ret.controller.mqttPasswordHash;
+        return ret;
+      },
+    },
   }
 );
 
@@ -136,5 +198,10 @@ networkDeviceSchema.index({ owner: 1 });
 networkDeviceSchema.index({ owner: 1, protocol: 1 });
 networkDeviceSchema.index({ 'lorawan.devEui': 1 }, { sparse: true });
 networkDeviceSchema.index({ 'gsm.imei': 1 }, { sparse: true });
+// Unique controller identity. Partial: existing devices (no controller section) are unaffected.
+networkDeviceSchema.index(
+  { 'controller.controllerId': 1 },
+  { unique: true, partialFilterExpression: { 'controller.controllerId': { $type: 'string' } } }
+);
 
 export const NetworkDevice = mongoose.model<INetworkDevice>('NetworkDevice', networkDeviceSchema);

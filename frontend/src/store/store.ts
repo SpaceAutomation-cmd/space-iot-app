@@ -7,6 +7,7 @@ import ttnReducer from './slices/ttnSlice';
 import networkDeviceReducer from './slices/networkDeviceSlice';
 import configReducer from './slices/configSlice';
 import consoleReducer from './slices/consoleSlice';
+import controllerReducer from './slices/controllerSlice';
 
 export const store = configureStore({
   reducer: {
@@ -18,6 +19,7 @@ export const store = configureStore({
     networkDevices: networkDeviceReducer,
     config: configReducer,
     console: consoleReducer,
+    controllers: controllerReducer,
   },
 });
 

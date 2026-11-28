@@ -172,7 +172,7 @@ a, button, input, textarea, select, .transition-all {
   background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
-  background-image: linear-gradient(to right, var(--primary), #3b82f6);
+  background-image: linear-gradient(to right, hsl(var(--primary)), #3b82f6);
 }
 
 /* Card hover effects */

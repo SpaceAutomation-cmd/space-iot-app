@@ -5,10 +5,10 @@
 Enable **Windows Mobile Hotspot**:
 `Settings → Network & Internet → Mobile Hotspot → Turn ON`
 
-Note down:
+Note down (keep these local — never commit real credentials):
 ```
-Hotspot SSID     : ASHWIN_HINGVE 5294
-Hotspot Password : qwerty123
+Hotspot SSID     : <your-hotspot-ssid>
+Hotspot Password : <your-hotspot-password>
 Your PC IP       : 192.168.137.1
 ```
 

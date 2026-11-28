@@ -1,0 +1,261 @@
+'use client';
+
+/**
+ * 4G Industrial Controllers — READ-ONLY listing (Stage D1).
+ *
+ * Data: GET /api/controllers (owner-scoped by the backend) + authorized Socket.io room
+ * updates. No commands, provisioning, credentials or MQTT access exist on this page.
+ */
+import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useDispatch, useSelector } from 'react-redux';
+import { motion } from 'framer-motion';
+import { AlertTriangle, Cpu, RefreshCw, Search, SlidersHorizontal, Radio } from 'lucide-react';
+import { MainLayout } from '@/components/MainLayout';
+import { RoleGuard } from '@/components/RoleGuard';
+import { AppDispatch, RootState } from '@/store/store';
+import { fetchControllers } from '@/store/slices/controllerSlice';
+import { useControllerListSocket, MAX_CONTROLLER_ROOMS } from '@/hooks/useControllerListSocket';
+import { useMonotonicNow } from '@/hooks/useMonotonicNow';
+import {
+  countLinkStates, currentAgeMs, formatAge, formatSignal, formatUptime, linkStateFromAge, matchesSearch,
+} from '@/lib/controllerStatus';
+import { ControllerSummaryCards, LinkFilter } from '@/components/controllers/ControllerSummaryCards';
+import { ControllerList, ControllerListSkeleton, ControllerRow } from '@/components/controllers/ControllerList';
+
+/** REST refresh while live updates are unavailable (socket down or rooms over the cap). */
+const FALLBACK_REFRESH_MS = 30_000;
+
+const FILTER_OPTIONS: Array<{ value: LinkFilter; label: string }> = [
+  { value: 'all', label: 'All statuses' },
+  { value: 'live', label: 'Online' },
+  { value: 'stale', label: 'Stale' },
+  { value: 'offline', label: 'Offline' },
+  { value: 'provisioning', label: 'Awaiting telemetry' },
+];
+
+function ControllersListing() {
+  const dispatch = useDispatch<AppDispatch>();
+  const { entries, thresholds, loading, loaded, error, lastLoadedAt } = useSelector((s: RootState) => s.controllers);
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<LinkFilter>('all');
+  const nowMono = useMonotonicNow(1000);
+
+  // Initial load (read-only GET — never sends anything to a controller).
+  useEffect(() => { dispatch(fetchControllers()); }, [dispatch]);
+
+  const deviceIds = useMemo(() => entries.map((e) => e.device._id), [entries]);
+  const socket = useControllerListSocket(deviceIds);
+
+  // Safe refresh fallback: only while live updates are not covering every controller.
+  const needsFallback = !socket.connected || socket.overflowCount > 0;
+  useEffect(() => {
+    if (!needsFallback || !loaded) return;
+    const id = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      dispatch(fetchControllers());
+    }, FALLBACK_REFRESH_MS);
+    return () => clearInterval(id);
+  }, [needsFallback, loaded, dispatch]);
+
+  const rows: ControllerRow[] = useMemo(() => entries.map((e) => {
+    const ageMs = currentAgeMs(e.ageAnchor, nowMono);
+    return {
+      id: e.device._id,
+      name: e.device.name,
+      model: e.device.controller?.model ?? '4G I/O controller',
+      controllerId: e.live.controllerId ?? e.device.controller?.controllerId ?? '—',
+      link: linkStateFromAge(ageMs, thresholds),
+      ageMs,
+      lastTelemetryAt: e.live.lastTelemetryAt,
+      signal: formatSignal(e.signal),
+      firmware: e.live.firmwareVersion ?? null,
+      uptime: formatUptime(e.live.state?.uptimeS),
+    };
+  }), [entries, nowMono, thresholds]);
+
+  const counts = useMemo(() => countLinkStates(rows.map((r) => r.link)), [rows]);
+  const visible = useMemo(
+    () => rows.filter((r) => (filter === 'all' || r.link === filter) && matchesSearch(r.name, r.controllerId, search)),
+    [rows, filter, search]
+  );
+
+  const lastLoadedAge = lastLoadedAt ? formatAge(Date.now() - new Date(lastLoadedAt).getTime()) : null;
+  const firstLoad = !loaded && (loading || !error);
+  const blockingError = !loaded && !!error;
+
+  return (
+    <div className="space-y-6">
+      {/* ── Header ───────────────────────────────────────────────────── */}
+      <motion.div
+        className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4"
+        initial={{ opacity: 0, y: -12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+      >
+        <div>
+          <div className="flex items-center gap-3 mb-1">
+            <div className="relative">
+              <div className="absolute inset-0 bg-gradient-to-br from-brand-500 to-cyan-500 rounded-xl blur-lg opacity-40" />
+              <div className="relative p-2.5 bg-gradient-to-br from-brand-500/10 to-cyan-500/10 rounded-xl border border-brand-500/20">
+                <Cpu className="h-6 w-6 text-brand-600 dark:text-brand-400" />
+              </div>
+            </div>
+            {/* Solid colour on purpose: the `bg-clip-text text-transparent from-foreground` gradient
+                pattern used elsewhere renders invisible (the theme's `foreground` colour resolves to a
+                bare HSL triplet, which is not a valid gradient colour stop). */}
+            <h1 className="text-2xl sm:text-3xl font-bold text-foreground">
+              4G Industrial Controllers
+            </h1>
+          </div>
+          <p className="text-muted-foreground sm:ml-[52px]">Cellular I/O controllers — read-only monitoring</p>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <span
+            className="inline-flex items-center gap-2 text-xs text-muted-foreground"
+            title={socket.connected
+              ? `Live updates for ${socket.joinedCount} controller(s)`
+              : `Live updates unavailable — refreshing every ${FALLBACK_REFRESH_MS / 1000} s`}
+          >
+            <Radio className={`w-3.5 h-3.5 ${socket.connected ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`} aria-hidden="true" />
+            {socket.connected ? 'Live' : 'Reconnecting…'}
+            {lastLoadedAge && <span className="hidden sm:inline">· Updated {lastLoadedAge}</span>}
+          </span>
+          <button
+            type="button"
+            onClick={() => dispatch(fetchControllers())}
+            disabled={loading}
+            className="flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-xl border border-border/50 bg-card/80 hover:border-brand-500/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            Refresh
+          </button>
+        </div>
+      </motion.div>
+
+      {blockingError ? (
+        /* ── Error state (nothing loaded yet) ─────────────────────────── */
+        <div role="alert" className="flex flex-col items-center justify-center text-center py-16 px-6 rounded-2xl border border-red-500/25 bg-red-500/5">
+          <AlertTriangle className="w-10 h-10 text-red-700 dark:text-red-400 mb-3" aria-hidden="true" />
+          <h2 className="text-base font-semibold mb-1">Could not load controllers</h2>
+          <p className="text-sm text-muted-foreground max-w-md mb-5">{error?.message}</p>
+          <div className="flex gap-3">
+            <button
+              type="button"
+              onClick={() => dispatch(fetchControllers())}
+              disabled={loading}
+              className="px-4 py-2 text-sm font-medium rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white disabled:opacity-50"
+            >
+              {loading ? 'Retrying…' : 'Retry'}
+            </button>
+            {error?.status === 401 && (
+              <Link href="/login?redirect=%2Fscada%2Fcontrollers" className="px-4 py-2 text-sm font-medium rounded-xl border border-border/50">
+                Sign in
+              </Link>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Refresh failed but we still have data — keep showing it, clearly flagged. */}
+          {error && loaded && (
+            <div role="status" className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-amber-500/25 bg-amber-500/5 text-sm">
+              <span className="flex items-center gap-2 text-amber-700 dark:text-amber-400">
+                <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                {error.message} Showing the last loaded data.
+              </span>
+              <button type="button" onClick={() => dispatch(fetchControllers())} disabled={loading} className="text-xs font-semibold underline underline-offset-2 disabled:opacity-50">
+                Retry
+              </button>
+            </div>
+          )}
+
+          {firstLoad ? (
+            <>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                {[0, 1, 2, 3].map((i) => <div key={i} className="h-[76px] bg-card/50 rounded-xl border border-border/30 animate-pulse" />)}
+              </div>
+              <ControllerListSkeleton />
+            </>
+          ) : (
+            <>
+              <ControllerSummaryCards counts={counts} active={filter} onSelect={setFilter} />
+
+              {/* ── Controls ──────────────────────────────────────────── */}
+              <div className="flex flex-col sm:flex-row gap-3">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" aria-hidden="true" />
+                  <input
+                    type="search"
+                    aria-label="Search controllers by name or controller ID"
+                    placeholder="Search by name or controller ID…"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    className="w-full pl-9 pr-4 py-2 text-sm bg-card/80 border border-border/50 rounded-xl focus:border-brand-500/40 focus:ring-1 focus:ring-brand-500/20 outline-none transition-colors"
+                  />
+                </div>
+                <div className="relative">
+                  <SlidersHorizontal className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" aria-hidden="true" />
+                  <select
+                    aria-label="Filter by status"
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value as LinkFilter)}
+                    className="pl-9 pr-8 py-2 text-sm bg-card/80 border border-border/50 rounded-xl focus:border-brand-500/40 focus:ring-1 focus:ring-brand-500/20 outline-none transition-colors appearance-none cursor-pointer text-foreground dark:[color-scheme:dark]"
+                  >
+                    {FILTER_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </select>
+                </div>
+              </div>
+
+              {socket.overflowCount > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  Live updates cover the first {MAX_CONTROLLER_ROOMS} controllers; the remaining {socket.overflowCount} refresh every {FALLBACK_REFRESH_MS / 1000} s.
+                </p>
+              )}
+
+              {/* ── List / empty states ───────────────────────────────── */}
+              {rows.length === 0 ? (
+                <div className="flex flex-col items-center justify-center text-center py-20 rounded-2xl border border-dashed border-border/50">
+                  <Cpu className="w-10 h-10 text-muted-foreground/40 mb-3" aria-hidden="true" />
+                  <h2 className="text-base font-semibold mb-1">No 4G controllers yet</h2>
+                  <p className="text-sm text-muted-foreground max-w-sm">
+                    Controllers you own appear here once they have been provisioned.
+                  </p>
+                </div>
+              ) : visible.length === 0 ? (
+                <div className="flex flex-col items-center justify-center text-center py-16 rounded-2xl border border-dashed border-border/50">
+                  <Search className="w-8 h-8 text-muted-foreground/40 mb-3" aria-hidden="true" />
+                  <h2 className="text-base font-semibold mb-1">No matching controllers</h2>
+                  <p className="text-sm text-muted-foreground mb-4">Try a different search or status filter.</p>
+                  <button
+                    type="button"
+                    onClick={() => { setSearch(''); setFilter('all'); }}
+                    className="text-xs font-semibold underline underline-offset-2"
+                  >
+                    Clear filters
+                  </button>
+                </div>
+              ) : (
+                <ControllerList rows={visible} />
+              )}
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+export default function ControllersPage() {
+  return (
+    <MainLayout>
+      {/* Container wraps the guard so the "Access Restricted" state gets the same page padding. */}
+      <div className="container mx-auto px-4 py-6 md:py-8 max-w-7xl">
+        <RoleGuard permission="scada" showDenied>
+          <ControllersListing />
+        </RoleGuard>
+      </div>
+    </MainLayout>
+  );
+}

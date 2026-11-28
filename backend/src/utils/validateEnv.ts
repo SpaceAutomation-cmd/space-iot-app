@@ -9,6 +9,8 @@ interface EnvConfig {
   minLength?: number;
   pattern?: RegExp;
   description: string;
+  /** Invalid values only log a warning (the feature stays off) instead of aborting startup. */
+  warnOnly?: boolean;
 }
 
 const envSchema: Record<string, EnvConfig> = {
@@ -29,6 +31,11 @@ const envSchema: Record<string, EnvConfig> = {
     minLength: 64,
     description: 'JWT signing secret (minimum 64 characters)'
   },
+  JWT_REFRESH_SECRET: {
+    required: false,
+    minLength: 64,
+    description: 'Optional separate refresh-token signing secret (minimum 64 characters, must differ from JWT_SECRET). If unset, a key derived from JWT_SECRET is used.'
+  },
   WIFI_ENCRYPTION_KEY: {
     required: true,
     minLength: 64,
@@ -46,6 +53,27 @@ const envSchema: Record<string, EnvConfig> = {
   MQTT_MODE: {
     required: false,
     description: 'MQTT mode: local (default), aws, or cloud'
+  },
+  CONTROLLER_COMMANDS_ENABLED: {
+    required: false,
+    pattern: /^(true|false)$/,
+    description: '4G controller physical commands: "true" to enable; anything unset/other keeps them DISABLED'
+  },
+  CONTROLLER_MQTT_SUBSCRIBE: {
+    required: false,
+    pattern: /^(true|false)$/,
+    warnOnly: true,
+    description: '4G controller state subscription on external brokers (cloud/aws): exactly "true" to enable; any other value keeps it DISABLED'
+  },
+  CONTROLLER_MQTT_PUBLIC_HOST: {
+    required: false,
+    pattern: /^[A-Za-z0-9.-]{1,253}$/,
+    description: 'Broker hostname shown to users when provisioning 4G controllers (hint only)'
+  },
+  CONTROLLER_MQTT_PUBLIC_PORT: {
+    required: false,
+    pattern: /^\d{1,5}$/,
+    description: 'Broker port shown to users when provisioning 4G controllers (hint only)'
   }
 };
 
@@ -132,11 +160,22 @@ export function validateEnv(): void {
 
     // Check pattern
     if (config.pattern && !config.pattern.test(value)) {
+      if (config.warnOnly) {
+        console.warn(`  [WARN] ${name} has an unrecognised value; treating it as disabled - ${config.description}`);
+        continue;
+      }
       errors.push({
         variable: name,
         message: `${name} has invalid format - ${config.description}`
       });
     }
+  }
+
+  if (process.env.JWT_REFRESH_SECRET && process.env.JWT_REFRESH_SECRET === process.env.JWT_SECRET) {
+    errors.push({
+      variable: 'JWT_REFRESH_SECRET',
+      message: 'JWT_REFRESH_SECRET must be different from JWT_SECRET (or leave it unset to use a derived key)'
+    });
   }
 
   // If there are errors, print them all and exit

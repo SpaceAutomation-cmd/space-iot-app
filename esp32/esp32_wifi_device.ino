@@ -28,9 +28,10 @@
 // ===== DEFAULT WIFI CONFIGURATION =====
 // ============================================================
 
-// UPDATE THESE to your Windows Mobile Hotspot credentials:
-const char* DEFAULT_SSID = "ASHWIN_HINGVE 5294";      // <-- Change this
-const char* DEFAULT_PASSWORD = "qwerty123";      // <-- Change this
+// UPDATE THESE to your Windows Mobile Hotspot credentials before flashing.
+// Do NOT commit real Wi-Fi credentials to the repository.
+const char* DEFAULT_SSID = "YOUR_HOTSPOT_SSID";          // <-- Change this locally
+const char* DEFAULT_PASSWORD = "YOUR_HOTSPOT_PASSWORD";  // <-- Change this locally
 
 // ============================================================
 // ===== MQTT BROKER CONFIGURATION =====

@@ -114,11 +114,11 @@ export const cardVariants: Variants = {
 // Switch animations
 export const switchVariants = {
   checked: {
-    backgroundColor: "var(--primary)",
+    backgroundColor: "hsl(var(--primary))",
     transition: { duration: 0.2 }
   },
   unchecked: {
-    backgroundColor: "var(--muted)",
+    backgroundColor: "hsl(var(--muted))",
     transition: { duration: 0.2 }
   }
 };

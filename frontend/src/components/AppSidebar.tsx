@@ -9,7 +9,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard, Radio, Activity, Map, BarChart3,
   Ticket, FileText, ShieldAlert, LogOut, ChevronLeft,
-  Menu, X, Settings, LayoutGrid,
+  Menu, X, Settings, LayoutGrid, Cpu,
 } from 'lucide-react';
 import { RootState, AppDispatch } from '@/store/store';
 import { logoutUser } from '@/store/slices/authSlice';
@@ -23,6 +23,7 @@ const PRIMARY_NAV = [
   { label: 'Devices',   href: '/devices',   icon: Radio,           permission: 'devices'   as PagePermission },
   { label: 'Console',   href: '/console',   icon: LayoutGrid,      permission: 'console'   as PagePermission },
   { label: 'SCADA',     href: '/scada',     icon: Activity,        permission: 'scada'     as PagePermission },
+  { label: '4G Controllers', href: '/scada/controllers', icon: Cpu, permission: 'scada' as PagePermission },
   { label: 'OMS',       href: '/oms',       icon: Map,             permission: 'oms'       as PagePermission },
   { label: 'Reports',   href: '/reports',   icon: BarChart3,       permission: 'reports'   as PagePermission },
 ];
@@ -31,6 +32,8 @@ const SECONDARY_NAV = [
   { label: 'Tickets',   href: '/tickets',   icon: Ticket,   permission: 'tickets'   as PagePermission },
   { label: 'Documents', href: '/documents', icon: FileText, permission: 'documents' as PagePermission },
 ];
+
+const NAV_HREFS = [...PRIMARY_NAV, ...SECONDARY_NAV].map(i => i.href);
 
 // ─── NavItem ──────────────────────────────────────────────────────────────────
 
@@ -58,7 +61,7 @@ function NavItem({ href, icon: Icon, label, collapsed, active, variant = 'defaul
         ${active
           ? isDanger
             ? 'bg-red-500/10 text-red-400'
-            : 'bg-[#00e5ff]/10 text-[#00e5ff]'
+            : 'bg-cyan-500/10 text-cyan-700 dark:bg-[#00e5ff]/10 dark:text-[#00e5ff]'
           : isDanger
             ? 'text-muted-foreground/70 hover:text-red-400 hover:bg-red-500/8'
             : 'text-muted-foreground/70 hover:text-foreground hover:bg-muted/50'
@@ -69,7 +72,7 @@ function NavItem({ href, icon: Icon, label, collapsed, active, variant = 'defaul
       {active && (
         <motion.div
           layoutId={`${idPrefix}-pill-${isDanger ? 'danger' : 'default'}`}
-          className={`absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-r-full ${isDanger ? 'bg-red-400' : 'bg-[#00e5ff]'}`}
+          className={`absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-r-full ${isDanger ? 'bg-red-400' : 'bg-cyan-600 dark:bg-[#00e5ff]'}`}
           transition={{ type: 'spring', stiffness: 500, damping: 40 }}
         />
       )}
@@ -145,7 +148,12 @@ export function AppSidebar() {
   const { hasPermission } = useRole();
   const canAccessAdminPanel = hasPermission('admin');
 
-  const isActive = (href: string) => !!(pathname?.startsWith(href));
+  // Longest matching nav href wins, so '/scada/controllers' does not also highlight '/scada'.
+  // For all other items this behaves exactly like the previous startsWith check.
+  const isActive = (href: string) => {
+    if (!pathname?.startsWith(href)) return false;
+    return !NAV_HREFS.some(other => other.length > href.length && other.startsWith(href) && pathname.startsWith(other));
+  };
 
   useEffect(() => { setMobileOpen(false); }, [pathname]);
 
@@ -165,10 +173,10 @@ export function AppSidebar() {
 
   const roleLabel = (user?.role as string | undefined) ?? 'operator';
   const roleColor =
-    roleLabel === 'super_admin' ? 'text-purple-400 bg-purple-500/10 border-purple-500/20' :
-    roleLabel === 'admin'       ? 'text-red-400 bg-red-500/10 border-red-500/20' :
-    roleLabel === 'engineer'    ? 'text-amber-400 bg-amber-500/10 border-amber-500/20' :
-                                  'text-sky-400 bg-sky-500/10 border-sky-500/20';
+    roleLabel === 'super_admin' ? 'text-purple-700 dark:text-purple-400 bg-purple-500/10 border-purple-500/20' :
+    roleLabel === 'admin'       ? 'text-red-700 dark:text-red-400 bg-red-500/10 border-red-500/20' :
+    roleLabel === 'engineer'    ? 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/20' :
+                                  'text-sky-700 dark:text-sky-400 bg-sky-500/10 border-sky-500/20';
 
   const SidebarInner = ({ isMobile = false }: { isMobile?: boolean }) => {
     const isCollapsed = collapsed && !isMobile;
@@ -195,7 +203,7 @@ export function AppSidebar() {
               >
                 <p className="font-display font-bold text-base leading-none tracking-wide">
                   <span className="text-foreground">Space</span>
-                  <span style={{ color: '#00e5ff' }}>IoT</span>
+                  <span className="text-cyan-600 dark:text-[#00e5ff]">IoT</span>
                 </p>
                 <p className="text-[9px] text-muted-foreground/40 mt-0.5 font-data tracking-[2px] uppercase">Platform</p>
               </motion.div>

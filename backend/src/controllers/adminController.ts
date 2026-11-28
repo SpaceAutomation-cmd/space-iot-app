@@ -127,6 +127,8 @@ export const createUser = async (req: Request, res: Response) => {
       subpagePermissions: validSubpagePerms,
       authProvider: 'local',
       isActive: true,
+      // Admin-provisioned accounts are vouched for by the admin and skip self-verification.
+      isEmailVerified: true,
       phone: phone?.trim() || undefined,
       department: department?.trim() || undefined,
       village: village?.trim() || undefined,

@@ -83,6 +83,12 @@ export const API_ENDPOINTS = {
   NETWORK_DEVICE_STATUS: (id: string) => `${API_BASE_URL}/api/network-devices/${id}/status`,
   NETWORK_DEVICE_STATS: `${API_BASE_URL}/api/network-devices/stats`,
 
+  // 4G I/O Controllers (backend: /api/controllers — read-only listing used in Stage D1)
+  CONTROLLERS: `${API_BASE_URL}/api/controllers`,
+  // Read-only detail + sampled history (Stage D2). GET only.
+  CONTROLLER_DETAIL: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}`,
+  CONTROLLER_TELEMETRY: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/telemetry`,
+
   // TTN (The Things Network)
   TTN_APPLICATIONS: `${API_BASE_URL}/api/ttn/applications`,
   TTN_APPLICATION_DETAIL: (id: string) => `${API_BASE_URL}/api/ttn/applications/${id}`,

@@ -7,7 +7,6 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import mqtt from 'mqtt';
 import Aedes from 'aedes';
-import jwt from 'jsonwebtoken';
 
 // Import routes and models
 import authRoutes from './routes/authRoutes';
@@ -36,12 +35,27 @@ import { ValveCommand } from './models/ValveCommand';
 import { validateEnv, getEnvConfig } from './utils/validateEnv';
 import { awsIotService, AwsIotConfig } from './services/awsIotService';
 import { ttnMqttService } from './services/ttnMqttService';
+import { connectGsmMqtt, setGsmMessageHandler } from './services/gsmMqttService';
 import { TTNApplication } from './models/TTNApplication';
 import { TTNDevice } from './models/TTNDevice';
 import { ttnService } from './services/ttnService';
 import { seedDefaultRoles } from './controllers/roleController';
 import { registerDevice } from './controllers/deviceController';
 import { forceHttps, secureCookieFlags, securityHeaders } from './middleware/securityHeaders';
+import { socketAuth } from './middleware/socketAuth';
+import crypto from 'crypto';
+import controllerRoutes from './routes/controllerRoutes';
+import { controllerService, commandsEnabled } from './services/controllerService';
+import { createControllerAcl, applyControllerAcl } from './services/mqttAcl';
+import { verifySecret } from './services/controllerCredentials';
+import { registerControllerSocketHandlers } from './sockets/controllerSocket';
+import { subscribeControllerState, mqttJsSubscriber, controllerSubscriptionEnabled } from './services/controllerSubscription';
+
+// Credentials for the backend's own publisher on the LOCAL Aedes broker. Generated per
+// process and held only in memory; required so no other client can impersonate it.
+const INTERNAL_MQTT_CLIENT_ID = 'backend-publisher';
+const INTERNAL_MQTT_USERNAME = 'spaceiot-backend-internal';
+const INTERNAL_MQTT_PASSWORD = crypto.randomBytes(32).toString('base64url');
 
 // Load environment variables
 dotenv.config();
@@ -161,6 +175,17 @@ function escapeRegex(str: string): string {
 
 // MQTT message handler function - works with both Aedes and AWS IoT
 const handleMqttMessage = async (topic: string, message: Buffer) => {
+  // 4G controllers are handled entirely by their own adapter (and never touch the
+  // Device heartbeat map below).
+  if (topic.startsWith('controllers/')) {
+    try {
+      await controllerService.handleMessage(topic, message);
+    } catch (err) {
+      console.error('Controller MQTT handler error:', err);
+    }
+    return;
+  }
+
   const topicParts = topic.split('/');
   const [prefix, deviceId, type] = topicParts;
   console.log(`MQTT message received on topic: ${topic}`);
@@ -466,6 +491,8 @@ async function setupMqtt() {
     await awsIotService.subscribe('gsm/+/data');
     await awsIotService.subscribe('gsm/+/online');
     await awsIotService.subscribe('gsm/+/location');
+    // 4G controllers: opt-in (CONTROLLER_MQTT_SUBSCRIBE === 'true'); never blocks startup.
+    await subscribeControllerState((filter) => awsIotService.subscribe(filter), 'aws');
 
     app.set('mqttClient', {
       publish: (topic: string, message: string, options?: any, callback?: (err?: Error) => void) => {
@@ -512,10 +539,12 @@ async function setupMqtt() {
           console.log('Subscribed to device topics on cloud broker');
         }
       });
+      // 4G controllers: separate, opt-in subscription (CONTROLLER_MQTT_SUBSCRIBE === 'true').
+      void subscribeControllerState(mqttJsSubscriber(cloudMqttClient!), 'cloud');
     });
 
     cloudMqttClient.on('message', async (topic, message) => {
-      if (topic.startsWith('devices/') || topic.startsWith('manifolds/') || topic.startsWith('gsm/')) {
+      if (topic.startsWith('devices/') || topic.startsWith('manifolds/') || topic.startsWith('gsm/') || topic.startsWith('controllers/')) {
         try {
           await handleMqttMessage(topic, message);
         } catch (err) {
@@ -540,6 +569,18 @@ async function setupMqtt() {
   } else {
     // Local Aedes broker (default for development)
     aedes = new Aedes();
+    // Authentication + ACL for the controllers/ namespace only. Other clients and topics
+    // behave exactly as before (see services/mqttAcl.ts).
+    applyControllerAcl(aedes, createControllerAcl({
+      internalClientId: INTERNAL_MQTT_CLIENT_ID,
+      internalUsername: INTERNAL_MQTT_USERNAME,
+      internalPassword: INTERNAL_MQTT_PASSWORD,
+      verifyController: async (controllerId, password) => {
+        const device = await NetworkDevice.findOne({ 'controller.controllerId': controllerId })
+          .select('+controller.mqttPasswordHash');
+        return verifySecret(password, device?.controller?.mqttPasswordHash);
+      },
+    }));
     mqttServer = net.createServer(aedes.handle);
 
     // Handle EADDRINUSE: if port is already in use, connect as client to existing broker
@@ -560,6 +601,9 @@ async function setupMqtt() {
           fallback.on('connect', () => {
             console.log('[MQTT] Connected to existing broker');
             fallback.subscribe(topics, { qos: 0 });
+            // Foreign broker: controller subscription is opt-in, and the broker's ACL will
+            // usually refuse it — 4G controllers are not supported in this fallback mode.
+            void subscribeControllerState(mqttJsSubscriber(fallback), 'local-fallback');
           });
           fallback.on('message', async (topic: string, message: Buffer) => {
             try { await handleMqttMessage(topic, message); } catch {}
@@ -599,7 +643,7 @@ async function setupMqtt() {
         console.log(`MQTT Publish from ${client.id}: ${topic}`);
       }
 
-      if (topic.startsWith('devices/') || topic.startsWith('manifolds/') || topic.startsWith('gsm/')) {
+      if (topic.startsWith('devices/') || topic.startsWith('manifolds/') || topic.startsWith('gsm/') || topic.startsWith('controllers/')) {
         try {
           await handleMqttMessage(topic, packet.payload as Buffer);
         } catch (err) {
@@ -613,7 +657,9 @@ async function setupMqtt() {
       mqttClient = mqtt.connect(`mqtt://localhost:${config.mqttPort}`, {
         reconnectPeriod: 1000,
         connectTimeout: 5000,
-        clientId: 'backend-publisher'
+        clientId: INTERNAL_MQTT_CLIENT_ID,
+        username: INTERNAL_MQTT_USERNAME,
+        password: INTERNAL_MQTT_PASSWORD,
       });
 
       mqttClient.on('connect', () => {
@@ -667,24 +713,15 @@ setInterval(async () => {
   }
 }, 60000);
 
-// Socket.io authentication middleware
-io.use((socket, next) => {
-  const token = socket.handshake.auth.token;
-  if (!token) {
-    return next(new Error('Authentication required'));
-  }
-  try {
-    const decoded = jwt.verify(token, config.jwtSecret) as { _id?: string; id?: string; sub?: string };
-    socket.data.userId = decoded._id ?? decoded.id ?? decoded.sub;
-    next();
-  } catch {
-    next(new Error('Invalid token'));
-  }
-});
+// Socket.io authentication middleware — accepts access tokens only
+io.use(socketAuth);
 
 // Socket.io connection
 io.on('connection', (socket) => {
   console.log('A user connected');
+
+  // 4G controller rooms — ownership-checked joins only.
+  registerControllerSocketHandlers(socket);
 
   socket.on('joinDevice', async (deviceId: string) => {
     try {
@@ -823,6 +860,7 @@ app.use('/api/roles', roleRoutes);
 app.use('/api/teams', teamRoutes);
 app.use('/api/activity-logs', activityLogRoutes);
 app.use('/api/console/dashboards', consoleDashboardRoutes);
+app.use('/api/controllers', controllerRoutes);
 
 // ============================================================
 // ===== SERVER STARTUP =====
@@ -845,6 +883,40 @@ async function startServer() {
 
   // Store Socket.io instance in app for webhook routes
   app.set('io', io);
+
+  // 4G controller service — SINGLE BACKEND INSTANCE ONLY (state, timers and Socket.io
+  // rooms are process-local). Commands are published once at QoS 0 and never replayed.
+  const isBrokerConnected = (): boolean => {
+    if (config.mqttMode === 'aws') return awsIotService.isConnected();
+    const client = app.get('mqttClient');
+    if (!client) return false;
+    return typeof client.connected === 'function' ? !!client.connected() : !!client.connected;
+  };
+  controllerService.init({
+    isBrokerConnected,
+    emit: (room, event, data) => { io.to(room).emit(event, data); },
+    publish: (topic, payload) => new Promise<void>((resolve, reject) => {
+      const client = app.get('mqttClient');
+      if (!client || !isBrokerConnected()) return reject(new Error('MQTT client not connected'));
+      client.publish(topic, payload, { qos: 0 }, (err?: Error) => (err ? reject(err) : resolve()));
+    }),
+  });
+  try {
+    await controllerService.start();
+  } catch (err) {
+    console.error('[Controllers] Failed to start controller service:', err);
+  }
+  console.log(`[Controllers] 4G controller commands are ${commandsEnabled() ? 'ENABLED' : 'DISABLED (CONTROLLER_COMMANDS_ENABLED is not "true")'}`);
+  if (config.mqttMode !== 'local') {
+    console.log(`[Controllers] External-broker controller state subscription is ${controllerSubscriptionEnabled() ? 'ENABLED' : 'DISABLED (CONTROLLER_MQTT_SUBSCRIBE is not "true")'}`);
+  }
+  console.log('[Controllers] Single-instance mode: multi-instance deployment is not supported for 4G controllers');
+
+  // Initialize separate GSM MQTT service
+setGsmMessageHandler(handleMqttMessage);
+connectGsmMqtt();
+
+console.log('[GSM] Separate MQTT service initialized');
 
   // Initialize TTN MQTT connections for all active apps with stored API keys
   ttnMqttService.setSocketIO(io);
@@ -936,6 +1008,9 @@ process.on('SIGTERM', async () => {
 
   // Close TTN MQTT
   ttnMqttService.disconnect();
+
+  // Stop 4G controller tracker
+  controllerService.stop();
 
   // Close MQTT connections
   if (config.mqttMode === 'aws') {

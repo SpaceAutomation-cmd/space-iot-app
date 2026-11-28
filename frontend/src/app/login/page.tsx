@@ -129,6 +129,11 @@ function LoginForm() {
     dispatch(clearError());
     try {
       const result = await dispatch(login({ email, password })).unwrap();
+      if (result.requireEmailVerification) {
+        const verifyEmail = result.email || email;
+        router.push(`/verify-otp?email=${encodeURIComponent(verifyEmail)}&type=email_verification&redirect=${encodeURIComponent(redirectTo)}`);
+        return;
+      }
       if (result.require2FA) {
         setTempToken(result.tempToken);
         setTwoFARequired(true);

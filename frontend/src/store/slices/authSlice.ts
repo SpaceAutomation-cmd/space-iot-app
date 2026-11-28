@@ -88,6 +88,9 @@ export const login = createAsyncThunk(
 
       const data = await response.json();
 
+      // Email not verified — backend sent a fresh OTP; caller redirects to /verify-otp
+      if (response.status === 403 && data.requireEmailVerification) return data;
+
       if (!response.ok) {
         return rejectWithValue(data.message || 'Login failed');
       }
@@ -556,8 +559,8 @@ const authSlice = createSlice({
       .addCase(login.fulfilled, (state, action) => {
         state.loading = false;
         state.error = null;
-        // 2FA required — don't set auth yet, caller handles navigation
-        if (action.payload.require2FA) return;
+        // 2FA or email verification required — don't set auth yet, caller handles navigation
+        if (action.payload.require2FA || action.payload.requireEmailVerification) return;
         state.user = action.payload.user;
         state.token = action.payload.token;
         state.isAuthenticated = true;
