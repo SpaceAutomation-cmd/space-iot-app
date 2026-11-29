@@ -100,6 +100,47 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   operator:              'OWS',
 };
 
+/**
+ * Role given to every self-registered user (email/password and Google sign-up).
+ * Least-privileged: read-only, dashboard + reports only. Admins assign real roles
+ * afterwards. Must NEVER be 'admin' or 'super_admin'.
+ */
+export const DEFAULT_SIGNUP_ROLE: UserRole = 'operator';
+
+/**
+ * Roles allowed to operate physical outputs (4G controllers) and to provision, rotate
+ * credentials for, or delete controllers — always IN ADDITION to device ownership.
+ * Matches the frontend write-role list in useRole.ts. 'operator' is view-only.
+ */
+export const CONTROL_ROLES: UserRole[] = ['super_admin', 'admin', 'engineer', 'supervisor', 'ews', 'ows'];
+
+/**
+ * Email verification shipped in commit ad05c2a (2026-04-08 02:23 +05:30).
+ * Password accounts created before this moment never had a verification step and are
+ * grandfathered. Account age is used instead of "field absent" because Mongoose
+ * persists schema defaults on any later save, so older accounts that logged in since
+ * already have isEmailVerified=false stored.
+ */
+export const EMAIL_VERIFICATION_REQUIRED_SINCE = new Date('2026-04-07T20:53:15Z');
+
+/**
+ * True when this account must verify its email before it may log in or use the API.
+ * Exempt: Google accounts (verified by Google), verified accounts, accounts created
+ * before verification existed, and accounts provisioned or role-assigned by an admin.
+ */
+export function requiresEmailVerification(user: {
+  authProvider?: string;
+  isEmailVerified?: boolean;
+  roleAssignedBy?: unknown;
+  createdAt?: Date;
+}): boolean {
+  if (user.authProvider !== 'local') return false;
+  if (user.isEmailVerified === true) return false;
+  if (user.roleAssignedBy) return false;
+  if (!user.createdAt || user.createdAt < EMAIL_VERIFICATION_REQUIRED_SINCE) return false;
+  return true;
+}
+
 export interface IRefreshToken {
   token: string;   // SHA-256 hash of the raw token
   expiresAt: Date;
@@ -185,6 +226,10 @@ const userSchema = new mongoose.Schema({
   role: {
     type: String,
     enum: SCHEMA_ROLES,
+    // Read-time default only, kept for legacy documents that predate the role field
+    // (they have been treated as 'admin' since 2026-03-28; changing this would silently
+    // demote them). NEW documents never get this default: the pre-save hook below
+    // replaces an unset role with DEFAULT_SIGNUP_ROLE.
     default: 'admin'
   },
   permissions: {
@@ -288,6 +333,12 @@ const userSchema = new mongoose.Schema({
 
 // Auto-assign super_admin role + permissions for the designated super admin email
 userSchema.pre('save', async function (next) {
+  // New users created without an explicit role must never fall back to the legacy
+  // 'admin' schema default — use the least-privileged signup role instead.
+  if (this.isNew && this.$isDefault('role')) {
+    this.role = DEFAULT_SIGNUP_ROLE;
+  }
+
   if (this.isModified('email') || this.isNew) {
     if (this.email === ADMIN_EMAIL) {
       this.role = 'super_admin';

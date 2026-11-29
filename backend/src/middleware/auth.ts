@@ -1,10 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
-import { User } from '../models/User';
-
-interface JwtPayload {
-  _id: string;
-}
+import { User, requiresEmailVerification } from '../models/User';
+import { verifyAccessToken, TokenError } from '../utils/tokens';
 
 declare global {
   namespace Express {
@@ -29,29 +25,36 @@ export const auth = async (req: Request, res: Response, next: NextFunction) => {
       });
     }
 
-    // Verify JWT token
-    let decoded: JwtPayload;
+    // Verify JWT — only ACCESS tokens may authorize API routes.
+    // Refresh and TOTP-challenge tokens are rejected here.
+    let userId: string;
     try {
-      decoded = jwt.verify(token, process.env.JWT_SECRET!) as JwtPayload;
-    } catch (jwtError: any) {
-      if (jwtError.name === 'TokenExpiredError') {
+      userId = verifyAccessToken(token).userId;
+    } catch (tokenError) {
+      if (!(tokenError instanceof TokenError)) throw tokenError;
+      if (tokenError.code === 'TOKEN_EXPIRED') {
         return res.status(401).json({
           error: 'Token expired',
           message: 'Your session has expired. Please login again.',
           code: 'TOKEN_EXPIRED'
         });
-      } else if (jwtError.name === 'JsonWebTokenError') {
+      }
+      if (tokenError.code === 'INVALID_TOKEN_TYPE') {
         return res.status(401).json({
           error: 'Invalid token',
-          message: 'Authentication token is invalid',
-          code: 'INVALID_TOKEN'
+          message: 'This token cannot be used to access the API',
+          code: 'INVALID_TOKEN_TYPE'
         });
       }
-      throw jwtError;
+      return res.status(401).json({
+        error: 'Invalid token',
+        message: 'Authentication token is invalid',
+        code: 'INVALID_TOKEN'
+      });
     }
 
     // Find user
-    const user = await User.findOne({ _id: decoded._id });
+    const user = await User.findOne({ _id: userId });
 
     if (!user) {
       return res.status(401).json({
@@ -67,6 +70,16 @@ export const auth = async (req: Request, res: Response, next: NextFunction) => {
         error: 'Account disabled',
         message: 'Your account has been disabled. Please contact the administrator.',
         code: 'ACCOUNT_DISABLED'
+      });
+    }
+
+    // Unverified self-registered accounts may not use the API, even with a token issued
+    // before login started enforcing verification.
+    if (requiresEmailVerification(user)) {
+      return res.status(403).json({
+        error: 'Email not verified',
+        message: 'Please verify your email address before continuing.',
+        code: 'EMAIL_NOT_VERIFIED'
       });
     }
 

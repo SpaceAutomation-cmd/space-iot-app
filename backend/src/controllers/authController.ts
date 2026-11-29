@@ -1,14 +1,26 @@
 import { Request, Response } from 'express';
-import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import speakeasy from 'speakeasy';
 import QRCode from 'qrcode';
-import { User, ADMIN_EMAIL_CONST, UserRole, SUBPAGE_DEFINITIONS } from '../models/User';
+import {
+  User, ADMIN_EMAIL_CONST, UserRole, SUBPAGE_DEFINITIONS,
+  DEFAULT_SIGNUP_ROLE, requiresEmailVerification,
+} from '../models/User';
+import { SetupLock, INITIAL_SETUP_LOCK_ID } from '../models/SetupLock';
 import { OTPModel, generateOTP, hashOTP, OTPType } from '../models/OTP';
 import bcrypt from 'bcryptjs';
 import { OAuth2Client } from 'google-auth-library';
 import { SystemConfig, invalidateSystemModeCache } from '../models/SystemConfig';
 import { sendOTPEmail, sendPasswordResetEmail, sendSMSOTP } from '../services/emailService';
+import {
+  signAccessToken,
+  signRefreshToken,
+  signTotpChallengeToken,
+  verifyRefreshToken,
+  verifyTotpChallengeToken,
+  TokenError,
+  VerifiedToken,
+} from '../utils/tokens';
 
 // ─── Google OAuth client ──────────────────────────────────────────────────────
 
@@ -26,16 +38,13 @@ import { ROLE_DEFAULT_PERMISSIONS } from '../models/User';
 const SUPER_ADMIN_PERMISSIONS: string[] = ROLE_DEFAULT_PERMISSIONS['super_admin'];
 
 /** 7-day access token (keeps backward-compat with existing localStorage clients) */
-const generateAccessToken = (userId: string): string =>
-  jwt.sign({ _id: userId }, process.env.JWT_SECRET!, { expiresIn: '7d' });
+const generateAccessToken = (userId: string): string => signAccessToken(userId);
 
-/** 30-day rolling refresh token */
-const generateRefreshToken = (userId: string): string =>
-  jwt.sign({ _id: userId, type: 'refresh' }, process.env.JWT_SECRET!, { expiresIn: '30d' });
+/** 30-day rolling refresh token — only accepted by POST /api/auth/refresh */
+const generateRefreshToken = (userId: string): string => signRefreshToken(userId);
 
-/** 5-minute temp token issued during 2FA challenge */
-const generateTempToken = (userId: string): string =>
-  jwt.sign({ _id: userId, type: 'totp_challenge' }, process.env.JWT_SECRET!, { expiresIn: '5m' });
+/** 5-minute temp token issued during 2FA challenge — only accepted by POST /api/auth/login-2fa */
+const generateTempToken = (userId: string): string => signTotpChallengeToken(userId);
 
 /** SHA-256 hash a raw token string for safe DB storage */
 const hashToken = (raw: string): string =>
@@ -56,7 +65,7 @@ async function ensureUserDefaults(user: any): Promise<void> {
   let changed = false;
   if (user.isActive === undefined) { user.isActive = true; changed = true; }
   if (!user.role) {
-    user.role = user.email === ADMIN_EMAIL_CONST ? 'super_admin' : 'admin';
+    user.role = user.email === ADMIN_EMAIL_CONST ? 'super_admin' : DEFAULT_SIGNUP_ROLE;
     changed = true;
   }
   const roleDefaults = ROLE_DEFAULT_PERMISSIONS[user.role as UserRole] || ['dashboard'];
@@ -165,8 +174,10 @@ export const register = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Email already registered', message: 'An account with this email already exists' });
     }
 
+    // Self-registration never grants admin. The designated super-admin email is the only
+    // exception, and it still cannot log in until the inbox is proven via the email OTP.
     const isAdminEmail = email.toLowerCase() === ADMIN_EMAIL_CONST;
-    const role: UserRole = isAdminEmail ? 'super_admin' : 'admin';
+    const role: UserRole = isAdminEmail ? 'super_admin' : DEFAULT_SIGNUP_ROLE;
 
     const user = new User({
       email: email.toLowerCase(),
@@ -273,6 +284,25 @@ export const login = async (req: Request, res: Response) => {
     user.loginAttempts = 0;
     user.lockUntil = undefined;
 
+    // ── Email verification gate (checked only AFTER the password matched, so it
+    //    does not reveal whether an address is registered) ───────────────────────
+    if (requiresEmailVerification(user)) {
+      await user.save();
+      try {
+        await _sendOTPToEmail(user.email);
+      } catch (otpErr) {
+        // The user can still request a new code from the verification page.
+        console.error('Login: failed to send verification OTP:', otpErr);
+      }
+      return res.status(403).json({
+        error: 'Email not verified',
+        message: 'Please verify your email address. We sent a new verification code to your inbox.',
+        code: 'EMAIL_NOT_VERIFIED',
+        requireEmailVerification: true,
+        email: user.email,
+      });
+    }
+
     await enforceSuperAdminIfNeeded(user);
 
     // ── 2FA challenge ──────────────────────────────────────────────────────────
@@ -365,8 +395,8 @@ export const googleAuth = async (req: Request, res: Response) => {
         user.isEmailVerified = true; // Google has already verified the email
         await user.save();
       } else {
-        let role: UserRole = 'admin';
-        if (email!.toLowerCase() === ADMIN_EMAIL_CONST) role = 'super_admin';
+        // Google sign-up follows the same least-privilege policy as email registration.
+        const role: UserRole = email!.toLowerCase() === ADMIN_EMAIL_CONST ? 'super_admin' : DEFAULT_SIGNUP_ROLE;
 
         user = new User({
           email: email!.toLowerCase(),
@@ -417,12 +447,57 @@ export const googleAuth = async (req: Request, res: Response) => {
 
 // ─── Individual mode setup ────────────────────────────────────────────────────
 
-export const setupSystem = async (req: Request, res: Response) => {
+/** A setup lock left 'in_progress' longer than this (e.g. a crash mid-setup) may be taken over. */
+const SETUP_LOCK_STALE_MS = 5 * 60 * 1000;
+
+// NOTE: the frontend register page falls back to normal registration when the setup
+// error message contains "already" or "complete" — keep that wording.
+const SETUP_CLOSED = {
+  error: 'Setup already complete',
+  message: 'The system is already set up. Use the normal registration form.',
+};
+
+/**
+ * Acquire the singleton setup lock. Returns true only for the single request that wins.
+ * The unique _id index makes the insert atomic across concurrent requests and instances.
+ */
+async function acquireSetupLock(): Promise<boolean> {
+  const now = new Date();
   try {
-    const { name, email, password, userType, purposeType, purposeDescription } = req.body;
+    await SetupLock.create({ _id: INITIAL_SETUP_LOCK_ID, status: 'in_progress', startedAt: now });
+    return true;
+  } catch (err: any) {
+    if (err?.code !== 11000) throw err;
+  }
+  // Lock exists. Only a stale, never-completed lock may be taken over (atomically).
+  const takenOver = await SetupLock.findOneAndUpdate(
+    {
+      _id: INITIAL_SETUP_LOCK_ID,
+      status: 'in_progress',
+      startedAt: { $lt: new Date(now.getTime() - SETUP_LOCK_STALE_MS) },
+    },
+    { $set: { startedAt: now } },
+    { new: true }
+  );
+  return !!takenOver;
+}
+
+/**
+ * POST /api/auth/setup — first-time individual-mode setup.
+ * Allowed ONLY while the system is genuinely uninitialized (zero user accounts) and only
+ * once: concurrent requests are serialized by the SetupLock, and a completed setup can
+ * never be rerun.
+ */
+export const setupSystem = async (req: Request, res: Response) => {
+  let lockHeld = false;
+  try {
+    const { name, email, password, purposeType, purposeDescription } = req.body;
 
     if (!name || !email || !password) {
       return res.status(400).json({ error: 'Missing required fields', message: 'Please provide name, email, and password' });
+    }
+    if (typeof name !== 'string' || typeof email !== 'string' || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Invalid input', message: 'Name, email, and password must be strings' });
     }
     if (!isValidEmail(email)) {
       return res.status(400).json({ error: 'Invalid email', message: 'Please provide a valid email address' });
@@ -430,21 +505,28 @@ export const setupSystem = async (req: Request, res: Response) => {
     const pwdError = validatePassword(password);
     if (pwdError) return res.status(400).json({ error: 'Weak password', message: pwdError });
 
-    const adminExists = await User.findOne({ role: 'admin' });
-    if (adminExists) {
-      return res.status(403).json({ error: 'Setup already complete', message: 'An admin already exists. Use the normal registration form.' });
+    // Fast path: any existing account means the system is already initialized.
+    if (await User.exists({})) {
+      return res.status(403).json(SETUP_CLOSED);
     }
 
-    const existing = await User.findOne({ email: email.toLowerCase() });
-    if (existing) {
-      return res.status(400).json({ error: 'Email already registered', message: 'An account with this email already exists' });
+    lockHeld = await acquireSetupLock();
+    if (!lockHeld) {
+      return res.status(409).json({
+        error: 'Setup already in progress',
+        message: 'Setup is already complete or in progress. Use the normal registration form.',
+      });
     }
 
-    let cfg = await SystemConfig.findOne();
-    if (!cfg) cfg = new SystemConfig({ mode: 'single' });
-    cfg.mode = 'single';
-    await cfg.save();
-    invalidateSystemModeCache();
+    // Re-check under the lock: a normal registration may have created a user meanwhile.
+    if (await User.exists({})) {
+      await SetupLock.updateOne(
+        { _id: INITIAL_SETUP_LOCK_ID },
+        { $set: { status: 'complete', completedAt: new Date() } }
+      );
+      lockHeld = false;
+      return res.status(403).json(SETUP_CLOSED);
+    }
 
     const firstRole: UserRole = email.toLowerCase() === ADMIN_EMAIL_CONST ? 'super_admin' : 'admin';
     const user = new User({
@@ -457,9 +539,22 @@ export const setupSystem = async (req: Request, res: Response) => {
       userType: 'individual',
       purposeType: purposeType || undefined,
       purposeDescription: purposeDescription ? purposeDescription.trim().substring(0, 500) : undefined,
-      isEmailVerified: true, // Admin setup — skip email verification
+      isEmailVerified: true, // First-run setup on an empty system — skip email verification
     });
     await user.save();
+
+    // Mark setup permanently complete before anything else can fail.
+    await SetupLock.updateOne(
+      { _id: INITIAL_SETUP_LOCK_ID },
+      { $set: { status: 'complete', completedAt: new Date(), adminUser: user._id } }
+    );
+    lockHeld = false;
+
+    let cfg = await SystemConfig.findOne();
+    if (!cfg) cfg = new SystemConfig({ mode: 'single' });
+    cfg.mode = 'single';
+    await cfg.save();
+    invalidateSystemModeCache();
 
     const accessToken = generateAccessToken(user._id.toString());
     const rawRefresh = generateRefreshToken(user._id.toString());
@@ -475,6 +570,10 @@ export const setupSystem = async (req: Request, res: Response) => {
     });
   } catch (error: any) {
     console.error('Setup error:', error);
+    // Setup did not complete (no admin was created) — release the lock so it can be retried.
+    if (lockHeld) {
+      await SetupLock.deleteOne({ _id: INITIAL_SETUP_LOCK_ID, status: 'in_progress' }).catch(() => undefined);
+    }
     if (error.code === 11000) {
       return res.status(400).json({ error: 'Email already registered', message: 'An account with this email already exists' });
     }
@@ -710,6 +809,8 @@ export const resetPassword = async (req: Request, res: Response) => {
     user.password = newPassword;
     user.passwordResetToken = undefined;
     user.passwordResetExpires = undefined;
+    // Following the emailed reset link proves control of the inbox.
+    user.isEmailVerified = true;
     user.loginAttempts = 0;
     user.lockUntil = undefined;
     // Revoke all refresh tokens on password reset
@@ -737,20 +838,31 @@ export const refreshTokens = async (req: Request, res: Response) => {
       return res.status(401).json({ error: 'Missing token', message: 'Refresh token is required' });
     }
 
-    let payload: any;
-    try {
-      payload = jwt.verify(refreshToken, process.env.JWT_SECRET!);
-    } catch {
+    if (typeof refreshToken !== 'string') {
       return res.status(401).json({ error: 'Invalid token', message: 'Refresh token is invalid or expired' });
     }
 
-    if (payload.type !== 'refresh') {
-      return res.status(401).json({ error: 'Invalid token type', message: 'Not a refresh token' });
+    let verified: VerifiedToken;
+    try {
+      verified = verifyRefreshToken(refreshToken);
+    } catch (err) {
+      if (err instanceof TokenError && err.code === 'INVALID_TOKEN_TYPE') {
+        return res.status(401).json({ error: 'Invalid token type', message: 'Not a refresh token' });
+      }
+      return res.status(401).json({ error: 'Invalid token', message: 'Refresh token is invalid or expired' });
     }
 
-    const user = await User.findById(payload._id);
+    const user = await User.findById(verified.userId);
     if (!user || user.isActive === false) {
       return res.status(401).json({ error: 'User not found', message: 'Account not found or disabled' });
+    }
+    if (requiresEmailVerification(user)) {
+      return res.status(403).json({
+        error: 'Email not verified',
+        message: 'Please verify your email address before continuing.',
+        code: 'EMAIL_NOT_VERIFIED',
+        requireEmailVerification: true,
+      });
     }
 
     const incomingHash = hashToken(refreshToken);
@@ -932,18 +1044,21 @@ export const login2FA = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Missing fields', message: 'tempToken and code are required' });
     }
 
-    let payload: any;
-    try {
-      payload = jwt.verify(tempToken, process.env.JWT_SECRET!);
-    } catch {
-      return res.status(401).json({ error: 'Invalid or expired token', message: 'The authentication session has expired. Please log in again.' });
-    }
-
-    if (payload.type !== 'totp_challenge') {
+    if (typeof tempToken !== 'string') {
       return res.status(401).json({ error: 'Invalid token type', message: 'Invalid authentication token' });
     }
 
-    const user = await User.findById(payload._id);
+    let verified: VerifiedToken;
+    try {
+      verified = verifyTotpChallengeToken(tempToken);
+    } catch (err) {
+      if (err instanceof TokenError && err.code === 'INVALID_TOKEN_TYPE') {
+        return res.status(401).json({ error: 'Invalid token type', message: 'Invalid authentication token' });
+      }
+      return res.status(401).json({ error: 'Invalid or expired token', message: 'The authentication session has expired. Please log in again.' });
+    }
+
+    const user = await User.findById(verified.userId);
     if (!user || user.isActive === false) {
       return res.status(401).json({ error: 'User not found', message: 'Account not found or disabled' });
     }

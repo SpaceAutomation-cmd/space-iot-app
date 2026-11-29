@@ -1,4 +1,46 @@
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import type { Request } from 'express';
+import { logActivity } from '../utils/logActivity';
+
+/** Per-user key (falls back to IP if, unexpectedly, no user is attached). Run after `auth`. */
+const perUserKey = (req: Request): string =>
+  req.user?._id ? `user:${String(req.user._id)}` : `ip:${ipKeyGenerator(req.ip ?? '')}`;
+
+function controllerLimiter(windowMs: number, max: number, action: string, message: string) {
+  return rateLimit({
+    windowMs,
+    max,
+    keyGenerator: perUserKey,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (req, res) => {
+      if (req.user) {
+        void logActivity(req.user, 'CONTROLLER_RATE_LIMITED', 'controllers', undefined, req.params?.id, { action });
+      }
+      res.status(429).json({ error: 'Too many requests', message, code: 'RATE_LIMITED' });
+    },
+  });
+}
+
+/** 4G controller provisioning: 10 per hour per user. */
+export const controllerProvisionLimiter = controllerLimiter(
+  60 * 60 * 1000, 10, 'provision', 'Too many controller provisioning requests. Try again later.'
+);
+
+/** 4G controller registration edits: 60 per hour per user. */
+export const controllerUpdateLimiter = controllerLimiter(
+  60 * 60 * 1000, 60, 'update_registration', 'Too many controller updates. Try again later.'
+);
+
+/** 4G controller credential rotation: 5 per hour per user. */
+export const controllerCredentialLimiter = controllerLimiter(
+  60 * 60 * 1000, 5, 'rotate_credentials', 'Too many credential rotation requests. Try again later.'
+);
+
+/** 4G controller output commands: 20 per minute per user. */
+export const controllerCommandLimiter = controllerLimiter(
+  60 * 1000, 20, 'command', 'Too many controller commands. Wait before sending more.'
+);
 
 /**
  * Rate limiter for authentication endpoints

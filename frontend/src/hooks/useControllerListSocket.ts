@@ -1,0 +1,154 @@
+'use client';
+
+/**
+ * Real-time updates for the 4G controller LIST (read-only).
+ *
+ * - One connection per page via the existing createAuthenticatedSocket() (JWT auth).
+ * - Joins each controller's room with the backend's ownership-checked `joinController`;
+ *   the backend refuses rooms the user does not own.
+ * - The backend rate-limits joins to 30/min per socket, so at most MAX_ROOMS rooms are
+ *   joined; the page falls back to periodic REST refresh for the rest.
+ * - Listeners are registered once per socket and removed on unmount, together with
+ *   leaving all rooms and disconnecting. Rooms are re-joined on reconnect.
+ * - Never emits anything except joinController / leaveController.
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useDispatch } from 'react-redux';
+import type { Socket } from 'socket.io-client';
+import { createAuthenticatedSocket } from '@/lib/socket';
+import type { AppDispatch } from '@/store/store';
+import {
+  controllerCommandUpdated, controllerPresenceReceived, controllerSnapshotReceived, controllerStatusReceived, controllerTelemetryReceived,
+  ControllerLiveSnapshot, ControllerPresenceEvent, ControllerStatusEvent, ControllerTelemetryEvent,
+} from '@/store/slices/controllerSlice';
+
+export const MAX_CONTROLLER_ROOMS = 25;
+
+type JoinAck = { ok: true; snapshot: ControllerLiveSnapshot } | { ok: false; error: string };
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+const isTelemetry = (p: unknown): p is Omit<ControllerTelemetryEvent, 'anchorMono'> =>
+  isObj(p) && typeof p.deviceId === 'string' && typeof p.receivedAt === 'string' && isObj(p.state) &&
+  Array.isArray((p.state as Record<string, unknown>).di) && Array.isArray((p.state as Record<string, unknown>).do);
+const isStatus = (p: unknown): p is ControllerStatusEvent =>
+  isObj(p) && typeof p.deviceId === 'string' && typeof p.linkState === 'string';
+const isPresence = (p: unknown): p is ControllerPresenceEvent =>
+  isObj(p) && typeof p.deviceId === 'string' && isObj(p.presence);
+
+export interface ControllerListSocketState {
+  connected: boolean;
+  /** Rooms successfully joined (receiving live updates). */
+  joinedCount: number;
+  /** Controllers beyond MAX_CONTROLLER_ROOMS that rely on periodic refresh only. */
+  overflowCount: number;
+}
+
+export function useControllerListSocket(deviceIds: string[]): ControllerListSocketState {
+  const dispatch = useDispatch<AppDispatch>();
+  const socketRef = useRef<Socket | null>(null);
+  const joinedRef = useRef<Set<string>>(new Set());
+  const pendingRef = useRef<Set<string>>(new Set());
+  const wantedRef = useRef<string[]>([]);
+  const [connected, setConnected] = useState(false);
+  const [joinedCount, setJoinedCount] = useState(0);
+
+  const syncRooms = useCallback(() => {
+    const socket = socketRef.current;
+    if (!socket || !socket.connected) return;
+    const wanted = new Set(wantedRef.current);
+
+    for (const id of Array.from(joinedRef.current)) {
+      if (!wanted.has(id)) {
+        socket.emit('leaveController', id);
+        joinedRef.current.delete(id);
+      }
+    }
+    for (const id of Array.from(wanted)) {
+      if (joinedRef.current.has(id) || pendingRef.current.has(id)) continue;
+      pendingRef.current.add(id);
+      socket.emit('joinController', id, (ack: JoinAck) => {
+        pendingRef.current.delete(id);
+        if (socketRef.current !== socket) return; // stale socket (unmounted)
+        if (ack && ack.ok) {
+          joinedRef.current.add(id);
+          if (isObj(ack.snapshot) && typeof ack.snapshot.deviceId === 'string') {
+            dispatch(controllerSnapshotReceived({ snapshot: ack.snapshot, anchorMono: performance.now() }));
+          }
+        }
+        setJoinedCount(joinedRef.current.size);
+      });
+    }
+    setJoinedCount(joinedRef.current.size);
+  }, [dispatch]);
+
+  // One socket for the lifetime of the page.
+  useEffect(() => {
+    const socket = createAuthenticatedSocket();
+    socketRef.current = socket;
+    const joined = joinedRef.current;
+    const pending = pendingRef.current;
+
+    const onConnect = () => {
+      setConnected(true);
+      joined.clear();      // server-side rooms are per connection — re-join after reconnect
+      pending.clear();
+      syncRooms();
+    };
+    const onDisconnect = () => {
+      setConnected(false);
+      joined.clear();
+      pending.clear();
+      setJoinedCount(0);
+    };
+    const onTelemetry = (payload: unknown) => {
+      if (!isTelemetry(payload)) return;
+      dispatch(controllerTelemetryReceived({ ...payload, anchorMono: performance.now() }));
+    };
+    const onStatus = (payload: unknown) => {
+      if (!isStatus(payload)) return;
+      dispatch(controllerStatusReceived(payload));
+    };
+    const onPresence = (payload: unknown) => {
+      if (!isPresence(payload)) return;
+      dispatch(controllerPresenceReceived({ deviceId: payload.deviceId, presence: payload.presence }));
+    };
+    const onCommandUpdate = (payload: unknown) => {
+      if (!isObj(payload) || typeof payload.deviceId !== 'string' || !isObj(payload.command)) return;
+      dispatch(controllerCommandUpdated({ deviceId: payload.deviceId, command: payload.command }));
+    };
+
+    socket.on('connect', onConnect);
+    socket.on('disconnect', onDisconnect);
+    socket.on('controllerTelemetry', onTelemetry);
+    socket.on('controllerStatus', onStatus);
+    socket.on('controllerPresence', onPresence);
+    socket.on('controllerCommandUpdate', onCommandUpdate);
+
+    return () => {
+      socket.off('controllerCommandUpdate', onCommandUpdate);
+      socket.off('connect', onConnect);
+      socket.off('disconnect', onDisconnect);
+      socket.off('controllerTelemetry', onTelemetry);
+      socket.off('controllerStatus', onStatus);
+      socket.off('controllerPresence', onPresence);
+      if (socket.connected) for (const id of Array.from(joined)) socket.emit('leaveController', id);
+      joined.clear();
+      pending.clear();
+      socket.disconnect();
+      if (socketRef.current === socket) socketRef.current = null;
+    };
+  }, [dispatch, syncRooms]);
+
+  // Keep joined rooms in sync with the (capped) list of controllers.
+  const idsKey = deviceIds.slice(0, MAX_CONTROLLER_ROOMS).join(',');
+  useEffect(() => {
+    wantedRef.current = idsKey ? idsKey.split(',') : [];
+    syncRooms();
+  }, [idsKey, syncRooms]);
+
+  return {
+    connected,
+    joinedCount,
+    overflowCount: Math.max(0, deviceIds.length - MAX_CONTROLLER_ROOMS),
+  };
+}

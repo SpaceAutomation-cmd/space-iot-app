@@ -83,6 +83,20 @@ export const API_ENDPOINTS = {
   NETWORK_DEVICE_STATUS: (id: string) => `${API_BASE_URL}/api/network-devices/${id}/status`,
   NETWORK_DEVICE_STATS: `${API_BASE_URL}/api/network-devices/stats`,
 
+  // 4G I/O Controllers (backend: /api/controllers — read-only listing used in Stage D1)
+  CONTROLLERS: `${API_BASE_URL}/api/controllers`,
+  // Read-only detail + sampled history (Stage D2). GET only.
+  CONTROLLER_DETAIL: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}`,
+  CONTROLLER_TELEMETRY: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/telemetry`,
+  // Read-only command audit (GET only). The UI never issues commands.
+  CONTROLLER_COMMANDS: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/commands`,
+  // Registration (D3.1): POST CONTROLLERS registers, PATCH CONTROLLER_DETAIL edits metadata,
+  // unregister uses DELETE NETWORK_DEVICE_DETAIL. No credentials are ever returned.
+  CONTROLLER_CATALOG: `${API_BASE_URL}/api/controllers/catalog`,
+  CONTROLLER_PROJECTS: `${API_BASE_URL}/api/controllers/projects`,
+  // D3.2: issue (first call) or rotate MQTT credentials. One-time password, Cache-Control: no-store.
+  CONTROLLER_CREDENTIALS: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/credentials/rotate`,
+
   // TTN (The Things Network)
   TTN_APPLICATIONS: `${API_BASE_URL}/api/ttn/applications`,
   TTN_APPLICATION_DETAIL: (id: string) => `${API_BASE_URL}/api/ttn/applications/${id}`,

@@ -1,0 +1,3 @@
+# Per-device secrets (controller password). Never commit.
+config.h
+build/
