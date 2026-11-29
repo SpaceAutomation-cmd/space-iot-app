@@ -21,6 +21,8 @@ export type ControllerModel = (typeof CONTROLLER_MODELS)[number];
 
 export const stateTopic = (controllerId: string) => `${CONTROLLER_TOPIC_PREFIX}/${controllerId}/state`;
 export const commandTopic = (controllerId: string) => `${CONTROLLER_TOPIC_PREFIX}/${controllerId}/cmd`;
+/** Command acknowledgement from firmware protocol v2 (controller → backend). */
+export const ackTopic = (controllerId: string) => `${CONTROLLER_TOPIC_PREFIX}/${controllerId}/ack`;
 export const controllerRoom = (deviceId: string) => `controller:${deviceId}`;
 
 export const isControllerId = (value: unknown): value is string =>
@@ -32,16 +34,16 @@ export const isControllerNamespace = (topic: string): boolean =>
 
 export interface ParsedControllerTopic {
   controllerId: string;
-  kind: 'state' | 'cmd';
+  kind: 'state' | 'cmd' | 'ack';
 }
 
-/** Strictly parse controllers/{id}/state|cmd. Anything else returns null. */
+/** Strictly parse controllers/{id}/state|cmd|ack. Anything else returns null. */
 export function parseControllerTopic(topic: string): ParsedControllerTopic | null {
   const parts = topic.split('/');
   if (parts.length !== 3 || parts[0] !== CONTROLLER_TOPIC_PREFIX) return null;
   const [, controllerId, kind] = parts;
   if (!isControllerId(controllerId)) return null;
-  if (kind !== 'state' && kind !== 'cmd') return null;
+  if (kind !== 'state' && kind !== 'cmd' && kind !== 'ack') return null;
   return { controllerId, kind };
 }
 
@@ -55,6 +57,26 @@ export const HISTORY_MIN_CHANGE_GAP_MS = 5_000;  // upper bound for change-trigg
 export const HISTORY_RETENTION_DAYS = 30;
 export const SNAPSHOT_PERSIST_INTERVAL_MS = 30_000;
 export const MAX_TELEMETRY_BYTES = 1024;
+
+// ─── MQTT connection presence (D3.3, local Aedes broker only) ────────────────
+// Connection presence is independent of the telemetry link state above.
+
+export const PRESENCE_FLAP_THRESHOLD = 5;                  // ≥ 5 connections …
+export const PRESENCE_FLAP_WINDOW_MS = 10 * 60_000;        // … within 10 minutes = flapping
+export const PRESENCE_HISTORY_WINDOW_MS = 60 * 60_000;     // rolling "last hour" counters
+export const PRESENCE_PERSIST_MIN_GAP_MS = 10_000;         // ≤ 1 presence write / controller / 10 s
+export const PRESENCE_LOG_MIN_GAP_MS = 60_000;             // ≤ 1 activity-log entry / controller / minute
+export const PRESENCE_EMIT_MIN_GAP_MS = 5_000;             // auth-failure-only updates (state changes emit at once)
+export const PRESENCE_TAKEOVER_SETTLE_MS = 5_000;          // window linking a duplicate login to the old session's close
+export const PRESENCE_LOOKUPS_PER_MINUTE = 30;             // DB reads for auth failures not already in memory
+
+/**
+ * Per-controller inbound flood guard (token bucket over state + ack messages). The firmware sends
+ * telemetry every 2 s and on change; bursts up to TELEMETRY_BURST pass, the sustained rate is
+ * capped at TELEMETRY_RATE_PER_S, and excess messages are dropped and counted (never processed).
+ */
+export const TELEMETRY_BURST = 10;
+export const TELEMETRY_RATE_PER_S = 5;
 
 export const DI_COUNT = 4;
 export const DO_COUNT = 4;
@@ -146,6 +168,8 @@ export interface ControllerTelemetry extends ControllerState {
   firmwareVersion?: string;
   rssiDbm?: number;
   csq?: number;
+  /** Firmware wire-protocol version (`proto`). Absent = 1 (prototype: text commands, no ACK). */
+  protocolVersion?: number;
 }
 
 export type TelemetryParseResult =
@@ -218,7 +242,57 @@ export function parseTelemetry(raw: Buffer | string): TelemetryParseResult {
   if (typeof d.csq === 'number' && Number.isInteger(d.csq) && ((d.csq >= 0 && d.csq <= 31) || d.csq === 99)) {
     telemetry.csq = d.csq;
   }
+  if (typeof d.proto === 'number' && Number.isInteger(d.proto) && d.proto >= 1 && d.proto <= MAX_PROTOCOL_VERSION) {
+    telemetry.protocolVersion = d.proto;
+  }
   return { ok: true, telemetry };
+}
+
+// ─── Firmware protocol v2: command IDs and acknowledgements ──────────────────
+//
+// v1 (prototype, no `proto` in telemetry): commands are text "DO1=1" / "AO2=1.65"; no ACK.
+// v2 (`"proto":2` in telemetry): commands are JSON {"id","ch","v"} and the firmware publishes
+// {"id","st":"ok"|"rejected","code"?} on controllers/{id}/ack after validating and applying it.
+// An ACK means the firmware ACCEPTED and wrote the output; CONFIRMED still requires telemetry
+// that reports the requested state (an ACK is never treated as proof of the physical output).
+
+export const PROTOCOL_V2 = 2;
+export const MAX_PROTOCOL_VERSION = 9;
+export const MAX_ACK_BYTES = 256;
+export const COMMAND_ID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const ACK_CODE_REGEX = /^[a-z0-9_]{1,32}$/;
+
+/** Exact payload to publish for a validated command, by firmware protocol version. */
+export function buildCommandPayload(cmd: ValidatedCommand, commandId: string, protocolVersion: number | undefined): string {
+  if ((protocolVersion ?? 1) < PROTOCOL_V2) return cmd.payload; // prototype text format, unchanged
+  return JSON.stringify({ id: commandId, ch: cmd.channel, v: cmd.requestedValue });
+}
+
+export interface CommandAck {
+  commandId: string;
+  accepted: boolean;
+  /** Firmware reason code for a rejection (lowercase identifier only). */
+  code?: string;
+}
+
+export type AckParseResult = { ok: true; ack: CommandAck } | { ok: false; reason: string };
+
+/** Strictly validate an ACK payload. Never throws. */
+export function parseCommandAck(raw: Buffer | string): AckParseResult {
+  const size = typeof raw === 'string' ? Buffer.byteLength(raw) : raw.length;
+  if (size === 0 || size > MAX_ACK_BYTES) return { ok: false, reason: 'ack size invalid' };
+  let data: unknown;
+  try { data = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8')); } catch { return { ok: false, reason: 'ack invalid JSON' }; }
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return { ok: false, reason: 'ack must be a JSON object' };
+  const d = data as Record<string, unknown>;
+  if (typeof d.id !== 'string' || !COMMAND_ID_REGEX.test(d.id)) return { ok: false, reason: 'ack id invalid' };
+  if (d.st !== 'ok' && d.st !== 'rejected') return { ok: false, reason: 'ack st must be ok or rejected' };
+  const ack: CommandAck = { commandId: d.id, accepted: d.st === 'ok' };
+  if (d.code !== undefined) {
+    if (typeof d.code !== 'string' || !ACK_CODE_REGEX.test(d.code)) return { ok: false, reason: 'ack code invalid' };
+    ack.code = d.code;
+  }
+  return { ok: true, ack };
 }
 
 // ─── Commands ─────────────────────────────────────────────────────────────────

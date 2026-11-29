@@ -4,7 +4,10 @@ import { memo } from 'react';
 import { Info, Stethoscope } from 'lucide-react';
 import type { ControllerLinkState, ControllerThresholds } from '@/lib/controllerStatus';
 import { formatAge } from '@/lib/controllerStatus';
+import type { ControllerPresence } from '@/lib/controllerPresence';
+import { formatAuthFailureReason, formatDisconnectReason } from '@/lib/controllerPresence';
 import { ControllerLinkBadge, NotReported } from '../ControllerLinkBadge';
+import { ControllerPresenceBadge } from '../ControllerPresenceBadge';
 import { DetailCard, InfoRow } from './DetailCard';
 
 const abs = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : null);
@@ -19,6 +22,49 @@ interface DiagnosticsProps {
   rejectedTelemetryCount: number;
   lastRebootDetectedAt: string | null;
   thresholds: ControllerThresholds;
+  presence: ControllerPresence;
+}
+
+/** MQTT connection rows (D3.3). Separate from the telemetry link rows; never inferred from telemetry. */
+function PresenceRows({ p }: { p: ControllerPresence }) {
+  if (!p.supported) {
+    return (
+      <InfoRow label="MQTT connection">
+        <span className="inline-flex flex-wrap items-center gap-2">
+          <ControllerPresenceBadge presence={p} />
+          <span className="text-muted-foreground text-xs">Not available in this broker mode</span>
+        </span>
+      </InfoRow>
+    );
+  }
+  const disconnectReason = formatDisconnectReason(p.lastDisconnectReason);
+  const authReason = formatAuthFailureReason(p.lastAuthFailureReason);
+  return (
+    <>
+      <InfoRow label="MQTT connection"><ControllerPresenceBadge presence={p} /></InfoRow>
+      {p.state === 'connected'
+        ? <InfoRow label="Connected since">{abs(p.connectedSince) ?? <NotReported label="—" />}</InfoRow>
+        : <InfoRow label="Last connected">{abs(p.lastConnectedAt) ?? <NotReported label="Never" />}</InfoRow>}
+      <InfoRow label="Last disconnect">
+        {p.lastDisconnectedAt
+          ? <span>{abs(p.lastDisconnectedAt)}{disconnectReason && <span className="block text-xs text-muted-foreground">{disconnectReason}</span>}</span>
+          : <span className="text-muted-foreground">None recorded</span>}
+      </InfoRow>
+      <InfoRow label="Connections (last hour)">
+        <span className="tabular-nums">{p.connectsLastHour}</span>
+        {p.flapping && <span className="ml-2 text-xs text-amber-700 dark:text-amber-400">Reconnecting repeatedly</span>}
+      </InfoRow>
+      <InfoRow label="Duplicate-session takeovers">
+        <span className="tabular-nums">{p.takeoverCount}</span>
+        {p.takeoverCount > 0 && <span className="block text-xs text-muted-foreground">Another client logged in with this identity. Check for cloned credentials.</span>}
+      </InfoRow>
+      <InfoRow label="Last login failure">
+        {p.lastAuthFailureAt
+          ? <span>{abs(p.lastAuthFailureAt)}{authReason && <span className="block text-xs text-muted-foreground">{authReason} · {p.authFailuresLastHour} in the last hour</span>}</span>
+          : <span className="text-muted-foreground">None recorded</span>}
+      </InfoRow>
+    </>
+  );
 }
 
 /** Backend-supported diagnostics only — no RSSI, SIM, registration or invented values. */
@@ -45,6 +91,7 @@ function DiagnosticsPanelImpl(p: DiagnosticsProps) {
             Online ≤ {p.thresholds.liveMaxAgeMs / 1000} s · Offline &gt; {p.thresholds.offlineAfterMs / 1000} s
           </span>
         </InfoRow>
+        <PresenceRows p={p.presence} />
       </dl>
     </DetailCard>
   );

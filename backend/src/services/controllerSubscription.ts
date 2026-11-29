@@ -15,6 +15,8 @@
 import { CONTROLLER_TOPIC_PREFIX } from './controllerProtocol';
 
 export const CONTROLLER_STATE_TOPIC_FILTER = `${CONTROLLER_TOPIC_PREFIX}/+/state`;
+/** Firmware v2 command acknowledgements. Optional: without it commands still confirm via telemetry. */
+export const CONTROLLER_ACK_TOPIC_FILTER = `${CONTROLLER_TOPIC_PREFIX}/+/ack`;
 
 export const controllerSubscriptionEnabled = (): boolean => process.env.CONTROLLER_MQTT_SUBSCRIBE === 'true';
 
@@ -32,6 +34,17 @@ export async function subscribeControllerState(
   try {
     await subscribe(CONTROLLER_STATE_TOPIC_FILTER);
     console.log(`[Controllers] Subscribed to ${CONTROLLER_STATE_TOPIC_FILTER} (${context})`);
+    // ACKs are best-effort: a broker policy that lacks controllers/+/ack only loses ACKNOWLEDGED/
+    // REJECTED states; commands still confirm or time out from telemetry.
+    try {
+      await subscribe(CONTROLLER_ACK_TOPIC_FILTER);
+      console.log(`[Controllers] Subscribed to ${CONTROLLER_ACK_TOPIC_FILTER} (${context})`);
+    } catch (err) {
+      console.warn(
+        `[Controllers] Command-ACK subscription refused or failed (${context}); commands will confirm via telemetry only:`,
+        err instanceof Error ? err.message : String(err)
+      );
+    }
     return 'subscribed';
   } catch (err) {
     console.warn(

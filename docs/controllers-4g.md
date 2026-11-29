@@ -1,35 +1,45 @@
 # 4G I/O Controllers (ESP32 + Quectel EC200U)
 
-Backend integration for the 4DI / 4DO / 2AI / 2AO cellular I/O controller
-(prototype firmware `All_IOs_inputs_working.ino`). The groundwater monitor
-(`All_data_visible.ino`) is a different controller type and is **not** covered here.
+Backend integration for the 4DI / 4DO / 2AI / 2AO cellular I/O controller.
+- **Production firmware:** [`firmware/spaceiot_4g_io_controller`](../firmware/spaceiot_4g_io_controller), protocol v2.
+- **Prototype firmware:** `All_IOs_inputs_working.ino`, protocol v1, kept outside the repo.
+- **Not covered:** the groundwater monitor (`All_data_visible.ino`, `SpaceIoT_EC200U_GLT500T_*.ino`) is a different controller type that uses `gsm/...` topics.
 
 > **Safety status:** physical output commands are **disabled by default**
 > (`CONTROLLER_COMMANDS_ENABLED` must be exactly `true`). Do not enable them on any
 > production or shared environment until every item in [Rollout gates](#rollout-gates) is done.
-> The current prototype firmware uses a public, unauthenticated, plaintext broker and
-> **must not** be connected to production or real field equipment in its current form.
+> The **prototype** firmware uses a public, unauthenticated, plaintext broker
+> (`broker.emqx.io:1883`) and **must not** be connected to production or field equipment.
+> Use the repository firmware instead.
+> The SpaceIoT web UI is **monitoring-only**: it shows the command lifecycle but has no
+> controls that drive outputs.
 
 ---
 
 ## 1. Architecture
 
 ```
-ESP32 + EC200U (4G SIM)
-  │  MQTT (TLS 8883 in cloud modes), per-controller identity
-  │  publishes  controllers/{controllerId}/state   JSON {di, do, ai_v, ao_v, uptime_s}
-  │  subscribes controllers/{controllerId}/cmd     text "DO1=1" | "AO2=1.65"
+ESP32 + Quectel EC200U (UART2 115200) + SIM ── LTE (APN) ── internet
+  │  MQTT 3.1.1 over TLS 8883, client ID = username = controllerId, per-controller password
+  │  publishes  controllers/{controllerId}/state   JSON telemetry (2 s + on change)
+  │  publishes  controllers/{controllerId}/ack     JSON command ACK (protocol v2)
+  │  subscribes controllers/{controllerId}/cmd     JSON {id,ch,v} (v2) | text "DO1=1" (v1)
   ▼
-Private broker (local Aedes | HiveMQ/cloud | AWS IoT) with per-controller ACLs
+Broker with per-controller ACLs:
+  local  — in-process Aedes (services/mqttAcl.ts); optional controllers-only TLS listener
+  cloud  — HiveMQ Cloud (credentials + ACL created manually per controller)
+  aws    — AWS IoT Core (X.509 per controller)
   ▼
 backend/src/server.ts handleMqttMessage ──► services/controllerService.ts
-  ├─ validates telemetry (services/controllerProtocol.ts)
-  ├─ updates NetworkDevice.controller snapshot + status
-  ├─ confirms / fails / times out ControllerCommand records
+  ├─ validates telemetry / ACKs (services/controllerProtocol.ts), inbound flood guard
+  ├─ updates NetworkDevice.controller snapshot + status (+ presence, local mode)
+  ├─ ACKNOWLEDGED / REJECTED / CONFIRMED / TIMEOUT / FAILED on ControllerCommand records
   ├─ samples ControllerTelemetry history
   └─ emits ONLY to Socket.io room controller:{deviceId}
   ▲
 REST /api/controllers  (auth → owner → control role → rate limit → validation → audit)
+  ▲
+Next.js UI (Registry, D2 detail: telemetry, diagnostics, presence, command history — read-only)
 ```
 
 No browser ever connects to MQTT or receives broker credentials.
@@ -73,25 +83,65 @@ across instances and timeouts could fire twice. Horizontal scaling would require
 
 ## 2. Topics and wire format
 
-| Direction | Topic | Payload |
-|---|---|---|
-| controller → backend | `controllers/{controllerId}/state` | unchanged prototype JSON |
-| backend → controller | `controllers/{controllerId}/cmd` | unchanged prototype text command |
-
 `controllerId` = `c4g-` + 16 hex chars. It is also the MQTT **client ID** and **username**.
-Only the firmware's `MQTT_ROOT`, client ID, broker and credentials change — its parser and
-command handling do not.
+There is one topic standard, the `controllers/` namespace. Nothing else exists for this
+controller type, so there are no status, LWT or firmware-update topics.
 
-Telemetry validation (strict): `di`/`do` exactly 4 × 0/1, `ai_v` exactly 2 finite numbers
-(sanity range −1…1000 V because `AI_TERMINAL_SCALE` may scale), `ao_v` exactly 2 in 0…3.35,
-`uptime_s` non-negative integer, payload ≤ 1 KB. Optional future fields `fw`, `rssi_dbm`,
-`csq` are used only when present and well-formed — values are never invented.
-Invalid payloads are dropped, counted (`rejectedTelemetryCount`) and do not update
-last-seen or status.
+| Topic | Direction | Publisher → subscriber | QoS / retain | Authorization (local ACL; replicate on HiveMQ/AWS) |
+|---|---|---|---|---|
+| `controllers/{id}/state` | device → SCADA | controller → backend | 0 / no | publish: only controller `{id}`; receive: backend only |
+| `controllers/{id}/ack` | device → SCADA | controller → backend | 0 / no | publish: only controller `{id}`; receive: backend only (v2) |
+| `controllers/{id}/cmd` | SCADA → device | backend → controller | 0 / **never retained** | publish: backend only; subscribe/receive: only controller `{id}` |
+
+**Telemetry**, `state`. Example (v2):
+
+```json
+{"di":[1,0,0,0],"do":[0,1,0,0],"ai_v":[1.234,2.301],"ao_v":[0.00,1.65],"uptime_s":5321,
+ "fw":"spaceiot-4gio-2.0.0","proto":2,"csq":20,"rssi_dbm":-73}
+```
+
+| Field | Type | Unit / range | Required |
+|---|---|---|---|
+| `di`, `do` | 4 × 0/1 | DI levels (active HIGH) / reported DO state | yes |
+| `ai_v` | 2 × number | volts at the terminal (pin V × `AI_TERMINAL_SCALE`), sanity −1…1000 | yes |
+| `ao_v` | 2 × number | volts, 0…3.35 (8-bit DAC quantized) | yes |
+| `uptime_s` | integer ≥ 0 | seconds since boot (64-bit timer, no 49-day wrap); a decrease = reboot | yes |
+| `fw` | string `[\w.+-]{1,32}` | firmware version | optional |
+| `proto` | integer 1…9 | wire protocol; absent = 1 | optional |
+| `csq`, `rssi_dbm` | integer | `AT+CSQ` 0…31 (99 = unknown); dBm = −113 + 2·csq | optional |
+
+Validation is strict, the payload must be ≤ 1 KB, and optional fields are used only when well-formed. Values are never invented.
+- **Invalid payloads:** dropped and counted (`rejectedTelemetryCount`). They don't update last-seen or status.
+- **Flood guard:** each controller gets 10 messages as a burst, then 5 per second; the excess is dropped and counted. The firmware sends one every 2 s.
+- **Timestamps:** the backend's receive time is used. The device has no trusted clock, so device timestamps are not accepted.
+
+**Command**, `cmd`. The backend builds the payload server-side, by the firmware's last reported `proto`:
+- v1 (prototype): text `DO1=1`, `AO2=1.65`.
+- v2: JSON `{"id":"<commandId uuid>","ch":"DO1"|…|"AO2","v":<0|1 | volts 0…3.3>}`.
+
+A reflashed v1 device automatically gets text commands again.
+
+**ACK**, `ack`, v2 only:
+- Format: `{"id":"<commandId>","st":"ok"}` or `{"id":"…","st":"rejected","code":"bad_channel"|"bad_value"|"value_out_of_range"}`.
+- Limits: ≤ 256 bytes, strict schema.
+- Matching: by command ID **and** the controller's own device, so a controller cannot acknowledge another controller's command.
 
 ## 3. Commands, acknowledgement and its limitation
 
-Lifecycle: `PENDING → SENT → CONFIRMED | TIMEOUT | FAILED`, or `SUPERSEDED` / `CANCELLED`.
+Lifecycle: `PENDING → SENT → [ACKNOWLEDGED →] CONFIRMED | TIMEOUT | FAILED`, or
+`REJECTED` (v2 firmware refused it), `SUPERSEDED` / `CANCELLED`.
+
+| State | Meaning (never overstated) |
+|---|---|
+| PENDING | record created, not yet handed to the broker |
+| SENT | handed to the backend's MQTT client — **not** delivered, **not** executed |
+| ACKNOWLEDGED | v2 firmware validated the command ID and wrote the output pin — field equipment not yet observed |
+| CONFIRMED | later telemetry reports the requested state — the only success state |
+| REJECTED | v2 firmware refused it (`rejectCode`); terminal; later telemetry cannot confirm it |
+| TIMEOUT | no confirmation within 15 s (with or without an ACK) |
+| FAILED | broker down, publish error, or controller reboot |
+
+Duplicate, late (after TIMEOUT/CONFIRMED), unknown-ID and foreign ACKs never change a command.
 
 - **SENT means only that the backend handed the publish to its MQTT client.** It is never
   shown as success.
@@ -106,18 +156,20 @@ Lifecycle: `PENDING → SENT → CONFIRMED | TIMEOUT | FAILED`, or `SUPERSEDED` 
   `clientRequestId` returns the existing command and never publishes again.
 - Commands are refused unless the controller is **live** (telemetry ≤ 6 s old).
 
-**Known limitation — no command-ID acknowledgement in firmware.** Confirmation is state
-correlation, not a true ACK. If a command requests the state the output already has, the
-next telemetry confirms it (flagged `noChangeExpected`). A command-ID echo from the
-firmware is a **required future enhancement** for reliable correlation.
+**Acknowledgement by firmware protocol.**
+- **v2 firmware:** acknowledges every command ID, rejects invalid ones with a reason code, and never applies the same ID twice. It keeps the last 8 IDs.
+- **v1 prototype:** has no ACK, so confirmation is state correlation only. If a command requests the state the output already has, the next telemetry confirms it (flagged `noChangeExpected`).
+- **Both:** an ACK is never treated as proof of the physical output.
 
 **No replay, by design.** Commands are published **once at QoS 0** after checking that the
 backend's broker link is up. QoS 1 was rejected because MQTT client libraries keep
 unacknowledged QoS 1 messages and re-send them after a reconnect, which could cause a
 delayed physical action after the UI already reported TIMEOUT. A lost command therefore
 surfaces as TIMEOUT. The backend never re-publishes, and joining/reconnecting sockets never
-sends commands. (Note: in `aws` mode the existing `awsIotService` wrapper upgrades QoS 0 to
-QoS 1 — review this before enabling commands in AWS mode.)
+sends commands. In `aws` mode, controller commands are published directly at QoS 0. The
+generic `awsIotService` wrapper, which still upgrades QoS 0 to 1 for legacy devices, is
+bypassed for commands. The firmware uses a **clean session** and a QoS 0 subscription, so a
+broker never queues commands for a disconnected controller.
 
 ## 4. Registration and provisioning — per MQTT mode
 
@@ -149,7 +201,7 @@ The backend broker authenticates controllers and enforces the ACL itself
 
 | Client | Publish | Subscribe / receive |
 |---|---|---|
-| controller (`username = clientId = controllerId` + password) | only `controllers/{self}/state` | only `controllers/{self}/cmd` |
+| controller (`username = clientId = controllerId` + password) | only `controllers/{self}/state` and `controllers/{self}/ack` | only `controllers/{self}/cmd` |
 | backend publisher (in-memory secret generated per process) | `controllers/+/cmd` + legacy topics | — |
 | any other client (existing devices) | everything **except** `controllers/#` | everything, but never receives `controllers/*` |
 
@@ -167,10 +219,13 @@ credential on the broker. **Do not reuse the platform/shared broker credentials.
    username = `controllerId`, password = the one-time password from credential issuance (rotate).
 2. Attach a permission/role that allows **only**:
    - `controllers/{controllerId}/state` — **publish**
+   - `controllers/{controllerId}/ack` — **publish** (protocol v2 firmware)
    - `controllers/{controllerId}/cmd` — **subscribe**
-   and nothing else (no wildcards, no other topics).
-3. Ensure the backend's own broker user may subscribe `controllers/+/state` and publish
-   `controllers/+/cmd`, **then** set `CONTROLLER_MQTT_SUBSCRIBE=true` on the backend.
+   and nothing else (no wildcards, no other topics, no retained publish).
+3. Ensure the backend's own broker user may subscribe `controllers/+/state` and
+   `controllers/+/ack` and publish `controllers/+/cmd`, **then** set
+   `CONTROLLER_MQTT_SUBSCRIBE=true` on the backend. If `+/ack` is not permitted, the backend
+   logs a warning and commands still confirm or time out from telemetry.
 4. Ensure the shared device credential (used by existing ESP32 devices) has **no**
    permission on `controllers/#`.
 
@@ -184,11 +239,14 @@ No password is generated in this mode. Create:
 1. A Thing named `controllerId`.
 2. An X.509 certificate for the Thing (the EC200U supports TLS client certificates).
 3. A policy that allows only this controller (Connect as `client/{controllerId}`, Publish
-   `topic/controllers/{id}/state`, Subscribe `topicfilter/controllers/{id}/cmd`,
-   Receive `topic/controllers/{id}/cmd`), attached to the certificate.
-4. Allow the **backend's** IoT policy to subscribe `topicfilter/controllers/+/state`,
-   receive `topic/controllers/*/state` and publish `topic/controllers/*/cmd`, **then** set
-   `CONTROLLER_MQTT_SUBSCRIBE=true`. Do not enable the flag before the policy allows it.
+   `topic/controllers/{id}/state` and `topic/controllers/{id}/ack`, Subscribe
+   `topicfilter/controllers/{id}/cmd`, Receive `topic/controllers/{id}/cmd`), attached to the
+   certificate. (The repository firmware uses password auth; AWS needs a client-certificate
+   variant via `AT+QSSLCFG="clientcert"/"clientkey"` — not implemented.)
+4. Allow the **backend's** IoT policy to subscribe `topicfilter/controllers/+/state` and
+   `topicfilter/controllers/+/ack`, receive `topic/controllers/*/state|ack` and publish
+   `topic/controllers/*/cmd`, **then** set `CONTROLLER_MQTT_SUBSCRIBE=true`. Do not enable the
+   flag before the policy allows it.
 
 Credential rotation returns 400 in this mode — rotate the certificate in AWS IoT.
 
@@ -223,8 +281,9 @@ ews, ows`. `operator` is view-only.
 - `joinController(deviceId, ack)` — joins `controller:{deviceId}` only if the user is
   active, email-verified where required, and owns the controller. Ack carries a snapshot.
 - `leaveController(deviceId)`.
-- Server → room only: `controllerTelemetry`, `controllerStatus`, `controllerCommandUpdate`.
-  Never broadcast globally.
+- Server → room only: `controllerTelemetry` (incl. `protocolVersion`), `controllerStatus`,
+  `controllerCommandUpdate` (incl. ACKNOWLEDGED / REJECTED, `ackedAt`, `rejectCode`),
+  `controllerPresence` (D3.3, `{ deviceId, presence }`). Never broadcast globally.
 
 ## 7. Link state thresholds
 
@@ -236,6 +295,48 @@ ews, ows`. `operator` is view-only.
 | provisioning | never reported |
 
 The firmware has no MQTT last-will, so offline is detected only by silence.
+
+### 7a. MQTT connection presence (D3.3, local Aedes broker only)
+
+Connection presence says whether the controller's **MQTT session is open**. It is shown as a
+separate "MQTT connection" badge in the Registry and in D2 Communication Diagnostics, and it
+never changes the telemetry link state above (a controller can be connected but silent).
+
+| Presence | Meaning |
+|---|---|
+| `connected` | An authenticated session is open on this process's broker. Never restored from the database. |
+| `disconnected` | Last session closed. Reason: `client_disconnect`, `keepalive_timeout`, `connection_error`, `connection_lost`, `session_takeover`, `backend_restart`. |
+| `never_connected` | No session ever seen. UI: "Awaiting first connection". |
+| `unavailable` | `cloud` / `aws` mode, or the local-broker port-in-use fallback. The backend cannot see sessions on an external broker. UI: "Not available in this broker mode". |
+
+- **Source:** Aedes `clientReady`, `keepaliveTimeout`, `clientError` and `clientDisconnect`, for
+  sessions authenticated as a controller only. Anonymous, legacy and internal clients are ignored.
+- **Keepalive:** Aedes closes a session after 1.5 × the client's keepalive with no packets
+  (reason `keepalive_timeout`). No firmware change.
+- **Duplicate client ID:** newest session wins (Aedes default, MQTT 3.1.1). Sessions are tracked
+  per connection, so a late disconnect from the replaced session is ignored, the "disconnected"
+  flash is suppressed, and the takeover is counted (`takeoverCount`). Repeated takeovers can
+  mean cloned credentials.
+- **Flapping:** 5 or more connections within 10 minutes. It clears when the 10-minute window
+  holds fewer than 5.
+- **Login failures:** the ACL classifies refusals as `identity_mismatch`, `missing_credentials`,
+  `unknown_controller`, `credentials_not_issued`, `bad_credentials` or `internal_error`.
+  - The MQTT client always receives the same refusal (CONNACK 4).
+  - Categories for known controllers are shown to the owner.
+  - Unknown IDs are counted **in memory only**, never written to the database.
+  - IDs not already in memory are looked up at most 30 times per minute.
+- **Bounded writes:**
+  - `controller.presence` is written at most once per controller per 10 s; changes coalesce.
+  - Activity-log entries are written at most once per controller per minute. Events inside the
+    window are written as one summary, labelled with the most significant category and carrying
+    per-category counts.
+- **Restart:** the local broker restarts with the backend. A stored `connected` therefore
+  becomes `disconnected / backend_restart` at startup.
+- **Never stored or emitted:** IP addresses, passwords, hashes or tokens.
+- **Not in this phase (needs separate approval):**
+  - presence for cloud brokers (firmware MQTT last-will plus a retained
+    `controllers/{id}/status` topic);
+  - presence for AWS IoT (`$aws/events/presence/...` lifecycle events plus a policy change).
 
 ## 8. History storage
 
@@ -256,29 +357,131 @@ most every 5 s, otherwise every 30 s).
 `CONTROLLER_COMMAND_BLOCKED`, `CONTROLLER_ACCESS_DENIED`, `CONTROLLER_RATE_LIMITED`,
 `CONTROLLER_DELETED`. Details contain IDs, channel, value and reason codes only — never
 passwords, hashes, tokens or raw payloads. Broker authentication failures are logged to the
-console (rate-limited, without usernames or passwords).
+console (rate-limited, reason category only, without usernames or passwords).
 
-## 10. Firmware changes still required
+Connection presence (D3.3, local broker) adds `CONTROLLER_MQTT_CONNECTED`,
+`CONTROLLER_MQTT_DISCONNECTED`, `CONTROLLER_MQTT_SESSION_TAKEOVER`, `CONTROLLER_MQTT_FLAPPING`,
+`CONTROLLER_MQTT_FLAPPING_CLEARED` and `CONTROLLER_MQTT_AUTH_FAILED`.
+- These entries are attributed to the controller's owner, with `userRole: 'system'`.
+- At most one entry is written per controller per minute; later events in the window become a
+  summary entry with `counts` per category.
+- Details contain the controller ID, counts and reason categories only.
 
-Required before any real use:
+## 10. Hardware and firmware
 
-1. Private broker host and port 8883 with TLS: `AT+QSSLCFG` (CA certificate, SNI,
-   verification) and `AT+QMTCFG="ssl",1,1,<ctx>`.
-2. Authenticated connect: `AT+QMTCONN=1,"<controllerId>","<controllerId>","<password>"`
-   (AWS mode: client certificate instead of a password).
-3. `MQTT_CLIENT_ID = controllerId`, `MQTT_ROOT = controllers/<controllerId>`.
-4. Do not echo the `QMTCONN` command (password) to the serial log.
-5. Never commit credentials to source control.
+### Hardware (from the prototype sketch; confirm against your PCB)
 
-Strongly recommended:
+| Item | Value |
+|---|---|
+| MCU | ESP32 DevKit (classic ESP32: DAC on GPIO25/26) |
+| Modem | Quectel EC200U-CN (LTE Cat 1), modem-native MQTT/TLS AT commands (`AT+QMT*`, `AT+QSSLCFG`) |
+| UART | ESP32 UART2: RX = GPIO16 ← modem TX, TX = GPIO17 → modem RX, 115200 8N1, common ground |
+| DI1–DI4 | GPIO32, 33, 36, 39. Active HIGH, conditioned to 3.3 V. GPIO36/39 need **external** pull-downs |
+| DO1–DO4 | GPIO18, 19, 21, 22. 3.3 V logic → driver/relay stage |
+| AI1–AI2 | GPIO34, 35 (ADC1, 11 dB). 0–3.3 V at the pin; `AI_TERMINAL_SCALE` for dividers |
+| AO1–AO2 | GPIO25, 26. 8-bit DAC, ~0–3.3 V |
+| SIM / APN | Prototype APN `www` (Vi India). **Confirm for your operator** |
 
-- MQTT last-will (`AT+QMTCFG="will"`) for broker-observed offline status.
-- Subscribe to `/cmd` at QoS 1.
-- Report `fw`, `rssi_dbm` or `csq` (`AT+CSQ`) and IMEI/ICCID.
-- **Fail-safe output policy** on communication loss (outputs currently hold their last
-  state until a reboot forces LOW / 0 V).
-- **Command-ID echo** for real acknowledgements.
-- Do not loop MQTT reconnects when SIM / network registration failed.
+- **Signal levels:** the ESP32 pins are **not 24 V tolerant**. Industrial signals need optocouplers, driver stages and scaling.
+- **Power:** modem power and peak current (LTE bursts up to ~2 A) are **not documented in the repository**. Size the supply per the EC200U hardware design guide.
+
+### Firmware `firmware/spaceiot_4g_io_controller` (protocol v2)
+
+- **Build:** Arduino ESP32 core 3.x, board `esp32:esp32:esp32`, verified to compile with core 3.3.12.
+- **Configuration:** copy `config.example.h` to `config.h`, which is git-ignored, and set `CTRL_ID`, `CTRL_MQTT_PASSWORD`, `MQTT_HOST`, `MQTT_PORT`, `MQTT_USE_TLS` and `CELL_APN`.
+  - The build fails while any `REPLACE` placeholder remains.
+  - The build also fails if `CTRL_ID` is not exactly the `c4g-` + 16 hex identity.
+- **TLS:** upload the broker's CA certificate to the modem file system as `UFS:cacert.pem`, using QCOM / QFLASH or `AT+QFUPL`.
+
+**Startup:**
+1. All DOs LOW and AOs 0 V, **before** anything else.
+2. Task watchdog (150 s).
+3. `AT`, then `ATE0` (no echo, so the password never appears on the serial port).
+4. `AT+CPIN?` (SIM).
+5. `AT+CEREG?` until registered, up to 3 min.
+6. `AT+CSQ`.
+7. `AT+QIACT?`, then `AT+QICSGP` (APN) and `AT+QIACT=1` (data, 75 s).
+8. `AT+QSSLCFG` (TLS 1.2, server verification, SNI) and `AT+QMTCFG` (MQTT 3.1.1, clean session, keepalive 60 s).
+9. `AT+QMTOPEN` (75 s), then `AT+QMTCONN` (logged as `<redacted>`), then `AT+QMTSUB` for its own `cmd` topic at QoS 0.
+10. Publish the current state immediately, then every 2 s and on any change.
+
+**Recovery:**
+- **Backoff:** any failure schedules a retry with exponential backoff (5 s doubling to 5 min) plus jitter.
+- **Modem reset:** after 6 consecutive failures, `AT+CFUN=1,1` resets the modem.
+- **Rebuilding the connection:** each attempt re-checks SIM and registration first, so it never loops MQTT reconnects without a network.
+- **Link loss:** `+QMTSTAT` or a failed publish triggers a reconnect.
+- **Bounded waits:** every AT wait is bounded and keeps handling URCs and feeding the watchdog.
+
+**Diagnostic codes on the serial log:**
+
+| Code | Failed step |
+|---|---|
+| 10 | modem |
+| 20 | SIM |
+| 30 | registration |
+| 40 | APN/PDP |
+| 50 | MQTT open (DNS/TLS/port) |
+| 60 | CONNECT refused (credentials/ACL) |
+| 70 | SUBSCRIBE refused (ACL) |
+
+**Fail-safe:** `FAILSAFE_AFTER_S` sets the seconds without a session before all outputs go to the safe state. The default `0` means hold the last state, as the prototype does. Choose it per installation.
+
+## 10a. Network and deployment (4G reachability)
+
+A controller on a mobile SIM reaches the broker **over the public internet**. It can never reach `localhost`, `127.0.0.1`, a LAN IP or a development PC.
+- **Current dev setup:** Aedes on the developer PC at `:1883`, plaintext, anonymous legacy clients allowed. It is **not reachable** from 4G and **must not be exposed**.
+- **Production template:** uses `MQTT_MODE=cloud` with HiveMQ Cloud. Railway, which hosts the backend, does not expose raw MQTT ports by default.
+
+| Path | How | Presence | Effort |
+|---|---|---|---|
+| **A. HiveMQ Cloud** (recommended first) | Backend `MQTT_MODE=cloud`, `CONTROLLER_MQTT_SUBSCRIBE=true`. Per-controller credential and ACL created in the HiveMQ console (§4). Firmware `MQTT_HOST` = cluster host, port 8883, TLS with the HiveMQ CA | **Not available** (backend can't see broker sessions; telemetry age still shows Online/Stale/Offline) | Console work only. Same broker the existing EC200U groundwater monitors use |
+| **B. Self-hosted local broker** | Backend `MQTT_MODE=local` on a host with a public IP/DNS name. Set `MQTT_TLS_PORT=8883`, `MQTT_TLS_CERT_PATH`, `MQTT_TLS_KEY_PATH` (CA-signed certificate for the DNS name). Open **only** 8883 in the firewall and keep `MQTT_PORT` private | **Full** (D3.3) | Needs a VM or host with a TCP port; Railway's TCP proxy is possible but untested |
+| C. AWS IoT Core | Per-controller X.509 | Not available | Firmware client-certificate variant not implemented |
+
+**TLS listener (path B):**
+- **Access:** authenticated controllers and the backend's internal client only. Anonymous and legacy clients are refused.
+- **ACLs:** identical per-topic rules to the plain listener.
+- **TLS:** 1.2 or newer.
+- **Bad config:** the listener stays off, with a logged error, if the settings are incomplete or the certificate can't be read.
+
+## 10b. Testing
+
+| Layer | What | How |
+|---|---|---|
+| Unit / integration | protocol, ACL (incl. `ack`), presence, command + ACK lifecycle, flood guard, TLS config, subscription | `cd backend && npm test`; `cd frontend && npm test` |
+| Simulator | protocol v2 (or `--proto 1`) controller, synthetic I/O, ACKs | `SIM_CONTROLLER_PASSWORD=<pw> node backend/scripts/controller-simulator.mjs --id c4g-… [--tls --port 8883 --ca ca.pem]` (refuses non-local hosts without `--allow-remote`) |
+| Firmware build | compile check | `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/spaceiot_4g_io_controller` (needs `config.h`) |
+
+**Safe first hardware test (bench only):**
+1. Use a bench controller with **LEDs on the DO/AO pins**. No relays and no field wiring.
+2. Register it, issue credentials, and put them in `config.h`.
+3. Upload the CA certificate, then flash.
+4. Watch the serial log, which should end with `MQTT connected and subscribed`.
+5. In SpaceIoT, confirm telemetry is live, the firmware version and signal are shown, and Command History shows "Supported".
+6. Only then enable `CONTROLLER_COMMANDS_ENABLED=true` **on a non-production backend**. Send `DO1=1` to an LED, and confirm ACKNOWLEDGED, then CONFIRMED, and that the LED lights.
+7. Test power-cycle (outputs come back LOW), SIM removal, antenna removal and wrong password (diag 60, Registry shows the login failure).
+
+**Troubleshooting:**
+
+| Diag / symptom | Likely cause |
+|---|---|
+| 20 | SIM not inserted, or PIN locked |
+| 30 | no coverage, antenna, or band |
+| 40 | wrong APN |
+| 50 | DNS or host, port blocked, wrong CA, or TLS time issue |
+| 60 | wrong password, identity mismatch, or broker ACL (the Registry shows the category in local mode) |
+| 70 | broker ACL is missing the `cmd` subscribe permission |
+| Command TIMEOUT with ACK | the output was written but telemetry didn't report it. Check wiring and the DAC range |
+
+## 10c. Deployment checklist
+
+- [ ] Broker chosen (path A or B), TLS on 8883, plaintext 1883 not exposed publicly
+- [ ] Per-controller credentials issued in SpaceIoT; on HiveMQ, a matching credential plus an ACL with only state/ack publish and cmd subscribe
+- [ ] Backend broker user allowed `controllers/+/state`, `controllers/+/ack` and `controllers/+/cmd`; `CONTROLLER_MQTT_SUBSCRIBE=true` (cloud/aws)
+- [ ] Firmware `config.h` filled, CA uploaded, APN confirmed for the SIM operator
+- [ ] `FAILSAFE_AFTER_S` decided per installation
+- [ ] Bench test passed with LEDs; `CONTROLLER_COMMANDS_ENABLED` stays off in production until the rollout gates (§11) pass
+- [ ] Monitoring: Registry login-failure hints, the D2 diagnostics panel, and `CONTROLLER_MQTT_*` activity-log events
 
 ## 11. Rollout gates
 

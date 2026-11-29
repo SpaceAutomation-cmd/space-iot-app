@@ -18,8 +18,8 @@ import type { Socket } from 'socket.io-client';
 import { createAuthenticatedSocket } from '@/lib/socket';
 import type { AppDispatch } from '@/store/store';
 import {
-  controllerSnapshotReceived, controllerStatusReceived, controllerTelemetryReceived,
-  ControllerLiveSnapshot, ControllerStatusEvent, ControllerTelemetryEvent,
+  controllerCommandUpdated, controllerPresenceReceived, controllerSnapshotReceived, controllerStatusReceived, controllerTelemetryReceived,
+  ControllerLiveSnapshot, ControllerPresenceEvent, ControllerStatusEvent, ControllerTelemetryEvent,
 } from '@/store/slices/controllerSlice';
 
 export const MAX_CONTROLLER_ROOMS = 25;
@@ -32,6 +32,8 @@ const isTelemetry = (p: unknown): p is Omit<ControllerTelemetryEvent, 'anchorMon
   Array.isArray((p.state as Record<string, unknown>).di) && Array.isArray((p.state as Record<string, unknown>).do);
 const isStatus = (p: unknown): p is ControllerStatusEvent =>
   isObj(p) && typeof p.deviceId === 'string' && typeof p.linkState === 'string';
+const isPresence = (p: unknown): p is ControllerPresenceEvent =>
+  isObj(p) && typeof p.deviceId === 'string' && isObj(p.presence);
 
 export interface ControllerListSocketState {
   connected: boolean;
@@ -106,17 +108,29 @@ export function useControllerListSocket(deviceIds: string[]): ControllerListSock
       if (!isStatus(payload)) return;
       dispatch(controllerStatusReceived(payload));
     };
+    const onPresence = (payload: unknown) => {
+      if (!isPresence(payload)) return;
+      dispatch(controllerPresenceReceived({ deviceId: payload.deviceId, presence: payload.presence }));
+    };
+    const onCommandUpdate = (payload: unknown) => {
+      if (!isObj(payload) || typeof payload.deviceId !== 'string' || !isObj(payload.command)) return;
+      dispatch(controllerCommandUpdated({ deviceId: payload.deviceId, command: payload.command }));
+    };
 
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
     socket.on('controllerTelemetry', onTelemetry);
     socket.on('controllerStatus', onStatus);
+    socket.on('controllerPresence', onPresence);
+    socket.on('controllerCommandUpdate', onCommandUpdate);
 
     return () => {
+      socket.off('controllerCommandUpdate', onCommandUpdate);
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
       socket.off('controllerTelemetry', onTelemetry);
       socket.off('controllerStatus', onStatus);
+      socket.off('controllerPresence', onPresence);
       if (socket.connected) for (const id of Array.from(joined)) socket.emit('leaveController', id);
       joined.clear();
       pending.clear();

@@ -8,6 +8,8 @@
 import { createSlice, createAsyncThunk, PayloadAction } from '@reduxjs/toolkit';
 import { API_ENDPOINTS } from '@/lib/config';
 import type { ControllerIoConfig } from '@/lib/controllerRegistry';
+import { ControllerPresence, pickPresence } from '@/lib/controllerPresence';
+import { ControllerCommandView, pickCommand, upsertCommand } from '@/lib/controllerCommands';
 import {
   AgeAnchor, ControllerLinkState, ControllerThresholds, DEFAULT_THRESHOLDS, describeApiError,
   HISTORY_RANGES, HistoryRangeKey, HistorySample, restartAgeFromSnapshot, pickThresholds,
@@ -35,6 +37,10 @@ export interface ControllerLiveSnapshot {
   lastRebootDetectedAt: string | null;
   rejectedTelemetryCount: number;
   brokerConnected: boolean;
+  /** MQTT connection presence (D3.3), independent of linkState. "unavailable" when absent. */
+  presence: ControllerPresence;
+  /** Firmware wire protocol reported in telemetry: 1 = text commands, no ACK; 2 = command IDs + ACK. */
+  protocolVersion: number;
   /** Present in the API response but deliberately NOT copied into the store or rendered. */
   commandsEnabled?: never;
 }
@@ -117,6 +123,14 @@ interface ControllerState {
   lastLoadedAt: string | null;
   detail: ControllerDetailStatus;
   history: Record<string, ControllerHistoryState>;
+  /** Read-only command audit per device (only for devices whose history was fetched). */
+  commands: Record<string, ControllerCommandsState>;
+}
+
+export interface ControllerCommandsState {
+  items: ControllerCommandView[];
+  loading: boolean;
+  error: ControllerApiError | null;
 }
 
 const initialState: ControllerState = {
@@ -129,6 +143,7 @@ const initialState: ControllerState = {
   lastLoadedAt: null,
   detail: { id: null, loading: false, loaded: false, error: null, lastLoadedAt: null },
   history: {},
+  commands: {},
 };
 
 // ─── Safe field selection ────────────────────────────────────────────────────
@@ -210,6 +225,8 @@ function pickLive(l: ControllerLiveSnapshot): ControllerLiveSnapshot {
     lastRebootDetectedAt: l.lastRebootDetectedAt ?? null,
     rejectedTelemetryCount: Number(l.rejectedTelemetryCount ?? 0),
     brokerConnected: l.brokerConnected === true,
+    presence: pickPresence(l.presence),
+    protocolVersion: l.protocolVersion === 2 ? 2 : 1,
   };
 }
 
@@ -328,6 +345,30 @@ export const fetchControllerHistory = createAsyncThunk<
   }
 });
 
+/** GET /api/controllers/:id/commands?limit=20 — read-only audit of the latest commands. */
+export const fetchControllerCommands = createAsyncThunk<
+  { id: string; items: ControllerCommandView[] },
+  string,
+  { rejectValue: ControllerApiError }
+>('controllers/fetchCommands', async (id, { rejectWithValue }) => {
+  let res: Response;
+  try {
+    res = await fetch(`${API_ENDPOINTS.CONTROLLER_COMMANDS(id)}?limit=20`, { headers: authHeaders(), cache: 'no-store' });
+  } catch {
+    return rejectWithValue({ status: null, message: describeApiError(null) });
+  }
+  if (!res.ok) return rejectWithValue({ status: res.status, message: res.status === 404 ? 'Controller not found.' : describeApiError(res.status) });
+  try {
+    const body = (await res.json()) as { commands?: unknown[] };
+    if (!Array.isArray(body?.commands)) throw new Error('bad shape');
+    const items = body.commands.map(pickCommand).filter((c): c is ControllerCommandView => c !== null)
+      .reduce<ControllerCommandView[]>((acc, c) => upsertCommand(acc, c, 20), []);
+    return { id, items };
+  } catch {
+    return rejectWithValue({ status: res.status, message: 'The server returned an unexpected response.' });
+  }
+});
+
 // ─── Real-time payloads (backend socket events) ──────────────────────────────
 
 export interface ControllerTelemetryEvent {
@@ -338,6 +379,8 @@ export interface ControllerTelemetryEvent {
   firmwareVersion?: string;
   rssiDbm?: number;
   csq?: number;
+  /** Firmware wire protocol of this telemetry (1 or 2). */
+  protocolVersion?: number;
   /** Local monotonic time of receipt (added by the socket hook). */
   anchorMono: number;
 }
@@ -347,6 +390,12 @@ export interface ControllerStatusEvent {
   linkState: ControllerLinkState;
   lastTelemetryAt: string | null;
   brokerConnected: boolean;
+}
+
+/** Backend `controllerPresence` socket event (room controller:{deviceId} only). */
+export interface ControllerPresenceEvent {
+  deviceId: string;
+  presence: unknown;
 }
 
 // ─── Slice ───────────────────────────────────────────────────────────────────
@@ -363,6 +412,7 @@ const controllerSlice = createSlice({
       e.live.lastTelemetryAt = p.receivedAt;
       e.live.linkState = 'live';
       if (typeof p.firmwareVersion === 'string') e.live.firmwareVersion = p.firmwareVersion;
+      if (p.protocolVersion === 1 || p.protocolVersion === 2) e.live.protocolVersion = p.protocolVersion;
       if (p.rebooted) {
         e.live.lastRebootDetectedAt = p.receivedAt;
         e.restartAnchor = { ageMs: 0, anchorMono: p.anchorMono };
@@ -383,6 +433,19 @@ const controllerSlice = createSlice({
       if (!e) return;
       e.live.linkState = action.payload.linkState;
       e.live.brokerConnected = action.payload.brokerConnected;
+    },
+    /** MQTT connection presence changed. Never touches the telemetry link state. */
+    controllerPresenceReceived(state, action: PayloadAction<ControllerPresenceEvent>) {
+      const e = state.entries.find((x) => x.device._id === action.payload.deviceId);
+      if (!e) return; // never create entries from socket data
+      e.live.presence = pickPresence(action.payload.presence);
+    },
+    /** controllerCommandUpdate socket event. Only updates devices whose command list is loaded. */
+    controllerCommandUpdated(state, action: PayloadAction<{ deviceId: string; command: unknown }>) {
+      const list = state.commands[action.payload.deviceId];
+      const cmd = pickCommand(action.payload.command);
+      if (!list || !cmd) return;
+      list.items = upsertCommand(list.items, cmd, 20);
     },
   },
   extraReducers: (builder) => {
@@ -433,6 +496,18 @@ const controllerSlice = createSlice({
           state.detail.loaded = false;
         }
       })
+      // ── Command audit (read-only) ──
+      .addCase(fetchControllerCommands.pending, (state, action) => {
+        const prev = state.commands[action.meta.arg];
+        state.commands[action.meta.arg] = { items: prev?.items ?? [], loading: true, error: null };
+      })
+      .addCase(fetchControllerCommands.fulfilled, (state, action) => {
+        state.commands[action.payload.id] = { items: action.payload.items, loading: false, error: null };
+      })
+      .addCase(fetchControllerCommands.rejected, (state, action) => {
+        const prev = state.commands[action.meta.arg];
+        state.commands[action.meta.arg] = { items: prev?.items ?? [], loading: false, error: action.payload ?? { status: null, message: describeApiError(null) } };
+      })
       // ── History (D2) ──
       .addCase(fetchControllerHistory.pending, (state, action) => {
         const { id, rangeKey } = action.meta.arg;
@@ -461,5 +536,7 @@ const controllerSlice = createSlice({
   },
 });
 
-export const { controllerTelemetryReceived, controllerStatusReceived, controllerSnapshotReceived } = controllerSlice.actions;
+export const {
+  controllerTelemetryReceived, controllerStatusReceived, controllerSnapshotReceived, controllerPresenceReceived, controllerCommandUpdated,
+} = controllerSlice.actions;
 export default controllerSlice.reducer;

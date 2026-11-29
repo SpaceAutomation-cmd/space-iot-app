@@ -96,6 +96,56 @@ describe('identity resolution', () => {
   });
 });
 
+describe('refusal reason categories (D3.3)', () => {
+  const verdicts: Record<string, any> = {
+    [A]: { ok: true, deviceId: 'dev-a' },
+    [B]: { ok: false, reason: 'credentials_not_issued', deviceId: 'dev-b' },
+  };
+  const acl = createControllerAcl({
+    ...INTERNAL,
+    verifyController: async (id, pw) => (id === A ? (pw === PW_A ? verdicts[A] : { ok: false, reason: 'bad_credentials', deviceId: 'dev-a' }) : verdicts[id] ?? { ok: false, reason: 'unknown_controller' }),
+  });
+  const reasonOf = async (cid: string, user?: string, pw?: string) => ((await acl.resolveIdentity(cid, user, pw)) as any).reason;
+
+  test('each refusal carries a safe category and the same CONNACK return code', async () => {
+    assert.equal(await reasonOf(A, A, 'wrong'), 'bad_credentials');
+    assert.equal(await reasonOf(B, B, 'x'), 'credentials_not_issued');
+    assert.equal(await reasonOf('c4g-0000000000000000', 'c4g-0000000000000000', 'x'), 'unknown_controller');
+    assert.equal(await reasonOf(A, B, PW_B), 'identity_mismatch');
+    assert.equal(await reasonOf(A, undefined, undefined), 'missing_credentials');
+    assert.equal(await reasonOf(INTERNAL.internalClientId, undefined, undefined), 'reserved_identity');
+    for (const args of [[A, A, 'wrong'], [B, B, 'x'], [A, B, PW_B], [A, undefined, undefined]] as const) {
+      const r: any = await acl.resolveIdentity(args[0], args[1], args[2]);
+      assert.equal(r.returnCode, 4);
+      assert.ok(!JSON.stringify({ ...r, message: r.message }).includes('wrong'), 'password never in the error');
+    }
+  });
+
+  test('legacy boolean verifiers still work (false = bad_credentials, throw = internal_error)', async () => {
+    const boolAcl = createControllerAcl({ ...INTERNAL, verifyController: async (_id, pw) => pw === PW_A });
+    assert.deepEqual(await boolAcl.resolveIdentity(A, A, PW_A), ctrlA);
+    assert.equal(((await boolAcl.resolveIdentity(A, A, 'no')) as any).reason, 'bad_credentials');
+    const throwing = createControllerAcl({ ...INTERNAL, verifyController: async () => { throw new Error('db down'); } });
+    assert.equal(((await throwing.resolveIdentity(A, A, PW_A)) as any).reason, 'internal_error');
+  });
+
+  test('hooks receive categories (never passwords) and a throwing hook never changes the outcome', async () => {
+    const seen: any[] = [];
+    const hooked = createControllerAcl({
+      ...INTERNAL,
+      verifyController: async (_id, pw) => (pw === PW_A ? { ok: true, deviceId: 'dev-a' } : { ok: false, reason: 'bad_credentials', deviceId: 'dev-a' }),
+      onControllerAuthenticated: (_c, id, dev) => { seen.push({ ok: id, dev }); throw new Error('hook bug'); },
+      onControllerAuthFailure: (f) => { seen.push(f); throw new Error('hook bug'); },
+    });
+    const run = (user: string, pw: string) => new Promise<boolean | null>((r) =>
+      hooked.authenticate({ id: A }, user, Buffer.from(pw), (_e, ok) => r(ok)));
+    assert.equal(await run(A, PW_A), true);
+    assert.equal(await run(A, 'wrong-password-zz'), false);
+    assert.deepEqual(seen, [{ ok: A, dev: 'dev-a' }, { controllerId: A, reason: 'bad_credentials', deviceId: 'dev-a' }]);
+    assert.ok(!JSON.stringify(seen).includes('wrong-password-zz'));
+  });
+});
+
 // ─── End-to-end against an in-process broker ─────────────────────────────────
 
 describe('end-to-end with in-process Aedes (127.0.0.1, ephemeral port)', () => {

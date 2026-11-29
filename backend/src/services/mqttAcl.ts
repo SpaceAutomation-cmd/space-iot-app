@@ -5,8 +5,11 @@
  *   - Clients without credentials ("anonymous") may still connect and use every topic
  *     EXCEPT the controllers/ namespace (cannot publish, subscribe or receive there).
  *   - A controller authenticates with username = clientId = its controllerId plus its own
- *     password; it may publish only controllers/{self}/state and subscribe/receive only
+ *     password; it may publish only controllers/{self}/state and controllers/{self}/ack
+ *     (firmware v2 command acknowledgements) and subscribe/receive only
  *     controllers/{self}/cmd. It may not touch any other topic.
+ *   - Optional: connections for which `requireAuthenticated(client)` is true (e.g. the public
+ *     TLS listener) refuse anonymous clients entirely — controllers and the backend only.
  *   - The backend's own publisher authenticates with an in-memory secret generated at
  *     process start; it may publish controllers/{id}/cmd (and all non-controller topics).
  *   - Controller-format client IDs and the internal client ID are reserved, so an
@@ -15,20 +18,42 @@
  * HiveMQ / AWS IoT modes do NOT use this module: their ACLs are provisioned broker-side
  * (see docs/controllers-4g.md).
  */
-import { CONTROLLER_ID_REGEX, commandTopic, isControllerNamespace, parseControllerTopic, stateTopic } from './controllerProtocol';
+import { CONTROLLER_ID_REGEX, ackTopic, commandTopic, isControllerNamespace, parseControllerTopic, stateTopic } from './controllerProtocol';
 import { safeEqual } from './controllerCredentials';
+import type { AuthFailureReason } from './controllerPresence';
 
 export type MqttIdentity =
   | { kind: 'anonymous' }
   | { kind: 'internal' }
   | { kind: 'controller'; controllerId: string };
 
+/**
+ * Result of checking a controller's password. A plain boolean is still accepted (false =
+ * bad_credentials). deviceId is the controller's NetworkDevice id when the controller exists.
+ */
+export type ControllerVerification =
+  | { ok: true; deviceId?: string }
+  | { ok: false; reason: 'unknown_controller' | 'credentials_not_issued' | 'bad_credentials'; deviceId?: string };
+
+/** Safe description of a refused controller login: a category only, never the password. */
+export interface ControllerAuthFailure {
+  controllerId: string;          // the claimed controller-format ID (may not exist)
+  reason: AuthFailureReason;
+  deviceId?: string;             // set only when the verifier found the controller
+}
+
 export interface ControllerAclOptions {
   internalClientId: string;
   internalUsername: string;
   internalPassword: string;
   /** Verify a controller's password against its stored hash. Must never throw. */
-  verifyController: (controllerId: string, password: string) => Promise<boolean>;
+  verifyController: (controllerId: string, password: string) => Promise<boolean | ControllerVerification>;
+  /** Called after a controller's credentials are accepted, before the session is registered. */
+  onControllerAuthenticated?: (client: object, controllerId: string, deviceId?: string) => void;
+  /** Called after a controller-format login is refused. Never receives the password. */
+  onControllerAuthFailure?: (failure: ControllerAuthFailure) => void;
+  /** When true for a client's connection, anonymous (legacy) clients are refused. */
+  requireAuthenticated?: (client: any) => boolean;
 }
 
 // ─── Pure decisions ───────────────────────────────────────────────────────────
@@ -36,7 +61,7 @@ export interface ControllerAclOptions {
 export function decidePublish(identity: MqttIdentity, topic: string): boolean {
   switch (identity.kind) {
     case 'controller':
-      return topic === stateTopic(identity.controllerId);
+      return topic === stateTopic(identity.controllerId) || topic === ackTopic(identity.controllerId);
     case 'internal':
       if (!isControllerNamespace(topic)) return true;
       return parseControllerTopic(topic)?.kind === 'cmd';
@@ -67,14 +92,15 @@ export function decideForward(identity: MqttIdentity, topic: string): boolean {
 
 // ─── Aedes adapter ────────────────────────────────────────────────────────────
 
-type AuthError = Error & { returnCode: number };
-const authError = (returnCode: 4 | 5, message: string): AuthError =>
-  Object.assign(new Error(message), { returnCode });
+type AuthError = Error & { returnCode: number; reason: AuthFailureReason | 'reserved_identity' | 'anonymous_not_allowed'; controllerId?: string; deviceId?: string };
+const authError = (
+  returnCode: 4 | 5, message: string, reason: AuthError['reason'], controllerId?: string, deviceId?: string,
+): AuthError => Object.assign(new Error(message), { returnCode, reason, controllerId, deviceId });
 
 let failureCount = 0;
 let failureWindowStart = Date.now();
 function logAuthFailure(reason: string): void {
-  // Rate-limited; never logs usernames, passwords or client IDs.
+  // Rate-limited; logs a fixed reason category only. Never usernames, passwords or client IDs.
   const now = Date.now();
   if (now - failureWindowStart > 60_000) { failureWindowStart = now; failureCount = 0; }
   failureCount += 1;
@@ -87,29 +113,51 @@ export function createControllerAcl(opts: ControllerAclOptions) {
   const identityOf = (client: any): MqttIdentity =>
     (client && identities.get(client)) || { kind: 'anonymous' };
 
-  async function resolveIdentity(clientId: string, username: string | undefined, password: string | undefined): Promise<MqttIdentity | AuthError> {
+  async function resolveDetailed(
+    clientId: string, username: string | undefined, password: string | undefined,
+  ): Promise<{ identity: MqttIdentity; deviceId?: string } | AuthError> {
     const wantsInternal = username === opts.internalUsername || clientId === opts.internalClientId;
     if (wantsInternal) {
       if (username !== opts.internalUsername || clientId !== opts.internalClientId ||
           typeof password !== 'string' || !safeEqual(password, opts.internalPassword)) {
-        return authError(4, 'reserved client identity');
+        return authError(4, 'reserved client identity', 'reserved_identity');
       }
-      return { kind: 'internal' };
+      return { identity: { kind: 'internal' } };
     }
 
     const wantsController = CONTROLLER_ID_REGEX.test(clientId) || (username !== undefined && CONTROLLER_ID_REGEX.test(username));
     if (wantsController) {
-      if (username === undefined || username !== clientId || typeof password !== 'string') {
-        return authError(4, 'controller identity requires matching username and client ID');
+      const claimed = CONTROLLER_ID_REGEX.test(clientId) ? clientId : (username as string);
+      if (username === undefined || typeof password !== 'string') {
+        return authError(4, 'controller identity requires matching username and client ID', 'missing_credentials', claimed);
       }
-      const ok = await opts.verifyController(username, password).catch(() => false);
-      if (!ok) return authError(4, 'controller credentials rejected');
-      return { kind: 'controller', controllerId: username };
+      if (username !== clientId) {
+        return authError(4, 'controller identity requires matching username and client ID', 'identity_mismatch', claimed);
+      }
+      let verdict: ControllerVerification;
+      try {
+        const raw = await opts.verifyController(username, password);
+        verdict = typeof raw === 'boolean' ? (raw ? { ok: true } : { ok: false, reason: 'bad_credentials' }) : raw;
+      } catch {
+        return authError(4, 'controller credentials rejected', 'internal_error', username); // fail closed
+      }
+      if (!verdict || verdict.ok !== true) {
+        const reason = verdict && verdict.ok === false ? verdict.reason : 'internal_error';
+        return authError(4, 'controller credentials rejected', reason, username, verdict?.deviceId);
+      }
+      return { identity: { kind: 'controller', controllerId: username }, deviceId: verdict.deviceId };
     }
 
     // Unchanged legacy behaviour: any other client is accepted as anonymous.
-    return { kind: 'anonymous' };
+    return { identity: { kind: 'anonymous' } };
   }
+
+  async function resolveIdentity(clientId: string, username: string | undefined, password: string | undefined): Promise<MqttIdentity | AuthError> {
+    const r = await resolveDetailed(clientId, username, password);
+    return r instanceof Error ? r : r.identity;
+  }
+
+  const notify = (fn: () => void) => { try { fn(); } catch { /* presence hooks never affect authentication */ } };
 
   const authenticate = (
     client: any,
@@ -118,17 +166,33 @@ export function createControllerAcl(opts: ControllerAclOptions) {
     done: (error: AuthError | null, success: boolean | null) => void
   ) => {
     const pw = password ? Buffer.from(password).toString('utf8') : undefined;
-    resolveIdentity(String(client?.id ?? ''), username, pw)
-      .then((result) => {
+    resolveDetailed(String(client?.id ?? ''), username, pw)
+      .then((resolved) => {
+        let result = resolved;
+        if (!(result instanceof Error) && result.identity.kind === 'anonymous') {
+          let restricted = false;
+          try { restricted = !!opts.requireAuthenticated?.(client); } catch { restricted = true; } // fail closed
+          if (restricted) result = authError(5, 'anonymous clients are not allowed on this listener', 'anonymous_not_allowed');
+        }
         if (result instanceof Error) {
-          logAuthFailure(result.message);
+          logAuthFailure(result.reason);
+          const { controllerId, reason, deviceId } = result;
+          if (controllerId && reason !== 'reserved_identity' && reason !== 'anonymous_not_allowed' && opts.onControllerAuthFailure) {
+            const hook = opts.onControllerAuthFailure;
+            notify(() => hook({ controllerId, reason, ...(deviceId ? { deviceId } : {}) }));
+          }
           done(result, false);
           return;
         }
-        identities.set(client, result);
+        identities.set(client, result.identity);
+        const identity = result.identity;
+        if (identity.kind === 'controller' && opts.onControllerAuthenticated) {
+          const hook = opts.onControllerAuthenticated;
+          notify(() => hook(client, identity.controllerId, result.deviceId));
+        }
         done(null, true);
       })
-      .catch(() => done(authError(5, 'authentication error'), false));
+      .catch(() => done(authError(5, 'authentication error', 'internal_error'), false));
   };
 
   const authorizePublish = (client: any, packet: { topic: string }, callback: (error?: Error | null) => void) => {

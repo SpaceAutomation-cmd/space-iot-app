@@ -1,5 +1,8 @@
 import mongoose from 'mongoose';
 import { CONTROLLER_MODELS, ControllerModel, ControllerIoConfig } from '../services/controllerProtocol';
+import {
+  AUTH_FAILURE_REASONS, DISCONNECT_REASONS, STORED_PRESENCE_STATES, StoredPresence,
+} from '../services/controllerPresence';
 
 /** Registration metadata entered by an authorized user (D3.1). Declared, not reported. */
 export interface IControllerRegistration {
@@ -30,6 +33,7 @@ export interface INetworkDeviceController {
   credentialsIssuedAt?: Date;           // absent until credentials are issued (registration issues none)
   credentialsRotatedAt?: Date;
   firmwareVersion?: string;             // only when the firmware reports it
+  protocolVersion?: number;             // firmware wire protocol (`proto`); absent = 1 (text commands, no ACK)
   lastTelemetryAt?: Date;
   lastUptimeS?: number;
   lastRebootDetectedAt?: Date;
@@ -37,6 +41,8 @@ export interface INetworkDeviceController {
   rejectedTelemetryCount: number;
   lastRejectReason?: string;
   lastRejectedAt?: Date;
+  /** MQTT connection presence (D3.3, local broker). Written at most once per 10 s. No IPs, no secrets. */
+  presence?: StoredPresence;
 }
 
 export interface INetworkDevice extends mongoose.Document {
@@ -125,6 +131,24 @@ const controllerRegistrationSchema = new mongoose.Schema<IControllerRegistration
   { _id: false }
 );
 
+const controllerPresenceSchema = new mongoose.Schema(
+  {
+    state: { type: String, enum: STORED_PRESENCE_STATES },
+    lastConnectedAt: { type: Date },
+    lastDisconnectedAt: { type: Date },
+    lastDisconnectReason: { type: String, enum: DISCONNECT_REASONS },
+    lastAuthFailureAt: { type: Date },
+    lastAuthFailureReason: { type: String, enum: AUTH_FAILURE_REASONS },
+    authFailureCount: { type: Number, min: 0 },
+    connectCount: { type: Number, min: 0 },
+    takeoverCount: { type: Number, min: 0 },
+    lastTakeoverAt: { type: Date },
+    flapping: { type: Boolean },
+    flappingSince: { type: Date },
+  },
+  { _id: false }
+);
+
 const controllerSchema = new mongoose.Schema<INetworkDeviceController>(
   {
     controllerId: { type: String, required: true, immutable: true },
@@ -136,6 +160,7 @@ const controllerSchema = new mongoose.Schema<INetworkDeviceController>(
     credentialsIssuedAt: { type: Date },
     credentialsRotatedAt: { type: Date },
     firmwareVersion: { type: String, trim: true, maxlength: 32 },
+    protocolVersion: { type: Number, min: 1, max: 9 },
     lastTelemetryAt: { type: Date },
     lastUptimeS: { type: Number },
     lastRebootDetectedAt: { type: Date },
@@ -143,6 +168,7 @@ const controllerSchema = new mongoose.Schema<INetworkDeviceController>(
     rejectedTelemetryCount: { type: Number, default: 0 },
     lastRejectReason: { type: String, maxlength: 120 },
     lastRejectedAt: { type: Date },
+    presence: { type: controllerPresenceSchema },
   },
   { _id: false }
 );

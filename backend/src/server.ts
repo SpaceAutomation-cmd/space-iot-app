@@ -45,9 +45,10 @@ import { forceHttps, secureCookieFlags, securityHeaders } from './middleware/sec
 import { socketAuth } from './middleware/socketAuth';
 import crypto from 'crypto';
 import controllerRoutes from './routes/controllerRoutes';
-import { controllerService, commandsEnabled } from './services/controllerService';
+import { controllerService, commandsEnabled, verifyControllerLogin } from './services/controllerService';
 import { createControllerAcl, applyControllerAcl } from './services/mqttAcl';
-import { verifySecret } from './services/controllerCredentials';
+import { attachControllerPresence } from './services/controllerPresence';
+import { readMqttTlsConfig, startMqttTlsListener } from './services/mqttTlsListener';
 import { registerControllerSocketHandlers } from './sockets/controllerSocket';
 import { subscribeControllerState, mqttJsSubscriber, controllerSubscriptionEnabled } from './services/controllerSubscription';
 
@@ -463,6 +464,7 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
 
 let aedes: Aedes | null = null;
 let mqttServer: net.Server | null = null;
+let mqttTlsServer: import('tls').Server | null = null;
 let mqttClient: mqtt.MqttClient | null = null;
 let cloudMqttClient: mqtt.MqttClient | null = null;
 
@@ -571,22 +573,31 @@ async function setupMqtt() {
     aedes = new Aedes();
     // Authentication + ACL for the controllers/ namespace only. Other clients and topics
     // behave exactly as before (see services/mqttAcl.ts).
-    applyControllerAcl(aedes, createControllerAcl({
+    // Optional public TLS listener (controllers only). Off unless MQTT_TLS_* are all set.
+    const tlsConfig = readMqttTlsConfig(process.env);
+    const tlsSockets = new WeakSet<object>();
+    const controllerAcl = createControllerAcl({
+      requireAuthenticated: (client) => !!client?.conn && tlsSockets.has(client.conn),
       internalClientId: INTERNAL_MQTT_CLIENT_ID,
       internalUsername: INTERNAL_MQTT_USERNAME,
       internalPassword: INTERNAL_MQTT_PASSWORD,
-      verifyController: async (controllerId, password) => {
-        const device = await NetworkDevice.findOne({ 'controller.controllerId': controllerId })
-          .select('+controller.mqttPasswordHash');
-        return verifySecret(password, device?.controller?.mqttPasswordHash);
-      },
-    }));
+      // Reason category only (owner diagnostics); the MQTT client always gets the same refusal.
+      verifyController: verifyControllerLogin,
+      onControllerAuthenticated: (client, controllerId, deviceId) => controllerService.presenceAuthenticated(client, controllerId, deviceId),
+      onControllerAuthFailure: (failure) => controllerService.presenceAuthFailure(failure),
+    });
+    applyControllerAcl(aedes, controllerAcl);
+    // D3.3: MQTT connection presence for authenticated controllers (this in-process broker only).
+    attachControllerPresence(aedes, controllerAcl.identityOf, controllerService);
+    controllerService.setPresenceSupported(true);
     mqttServer = net.createServer(aedes.handle);
 
     // Handle EADDRINUSE: if port is already in use, connect as client to existing broker
     mqttServer.on('error', (err: any) => {
       if (err.code === 'EADDRINUSE') {
         console.warn(`[MQTT] Port ${config.mqttPort} already in use — connecting as client to existing broker`);
+        // A foreign broker's sessions are invisible to this process: presence is unavailable.
+        controllerService.setPresenceSupported(false);
         const topics = [
           'devices/+/data', 'devices/+/online',
           'manifolds/+/status', 'manifolds/+/online', 'manifolds/+/ack',
@@ -622,6 +633,12 @@ async function setupMqtt() {
       console.log(`  - Local:   mqtt://localhost:${config.mqttPort}`);
       console.log(`  - Network: mqtt://0.0.0.0:${config.mqttPort}`);
     });
+
+    if (tlsConfig.enabled) {
+      mqttTlsServer = startMqttTlsListener(aedes.handle as any, tlsConfig, tlsSockets);
+    } else if ('error' in tlsConfig) {
+      console.error(`[MQTT TLS] ${tlsConfig.error}. TLS listener NOT started.`);
+    }
 
     aedes.on('client', (client) => {
       console.log(`MQTT Client Connected: ${client?.id || 'unknown'}`);
@@ -896,9 +913,16 @@ async function startServer() {
     isBrokerConnected,
     emit: (room, event, data) => { io.to(room).emit(event, data); },
     publish: (topic, payload) => new Promise<void>((resolve, reject) => {
+      if (!isBrokerConnected()) return reject(new Error('MQTT client not connected'));
+      // Controller commands are ALWAYS QoS 0 (no replay after reconnect). The generic AWS wrapper
+      // stored in app 'mqttClient' upgrades qos 0 to 1, so AWS mode publishes directly at QoS 0.
+      if (config.mqttMode === 'aws') {
+        awsIotService.publish(topic, payload, 0).then(resolve, reject);
+        return;
+      }
       const client = app.get('mqttClient');
-      if (!client || !isBrokerConnected()) return reject(new Error('MQTT client not connected'));
-      client.publish(topic, payload, { qos: 0 }, (err?: Error) => (err ? reject(err) : resolve()));
+      if (!client) return reject(new Error('MQTT client not connected'));
+      client.publish(topic, payload, { qos: 0, retain: false }, (err?: Error) => (err ? reject(err) : resolve()));
     }),
   });
   try {
@@ -1025,6 +1049,9 @@ process.on('SIGTERM', async () => {
     }
     if (mqttServer) {
       mqttServer.close();
+    }
+    if (mqttTlsServer) {
+      mqttTlsServer.close();
     }
     if (aedes) {
       aedes.close();

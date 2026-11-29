@@ -26,7 +26,49 @@ import {
   commandTopic, computeLinkState, controllerRoom, detectReboot, genericStatusFor,
   historySampleReason, observedValue, parseControllerTopic, parseTelemetry, stateChanged,
   telemetryConfirmsCommand, validateCommand,
+  PRESENCE_EMIT_MIN_GAP_MS, PRESENCE_LOG_MIN_GAP_MS, PRESENCE_LOOKUPS_PER_MINUTE, PRESENCE_PERSIST_MIN_GAP_MS,
+  TELEMETRY_BURST, TELEMETRY_RATE_PER_S, buildCommandPayload, parseCommandAck,
 } from './controllerProtocol';
+import { ActivityLog } from '../models/ActivityLog';
+import {
+  AuthFailureReason, PresenceChange, PresenceEntry, PresenceEvent, PresenceSink, PresenceTracker,
+  entryFromStored, publicPresence, toStored,
+} from './controllerPresence';
+import type { ControllerAuthFailure, ControllerVerification } from './mqttAcl';
+import { verifySecret } from './controllerCredentials';
+
+/**
+ * Local-broker credential check for a controller login. Returns a reason category only (for
+ * the owner's diagnostics); the MQTT client always receives the same refusal. The password and
+ * the stored hash never leave this function.
+ */
+export async function verifyControllerLogin(controllerId: string, password: string): Promise<ControllerVerification> {
+  const device: any = await NetworkDevice.findOne({ 'controller.controllerId': controllerId })
+    .select('+controller.mqttPasswordHash');
+  if (!device) return { ok: false, reason: 'unknown_controller' };
+  const deviceId = String(device._id);
+  const hash = device.controller?.mqttPasswordHash;
+  if (!hash) return { ok: false, reason: 'credentials_not_issued', deviceId };
+  return (await verifySecret(password, hash)) ? { ok: true, deviceId } : { ok: false, reason: 'bad_credentials', deviceId };
+}
+
+/** Activity-log action per presence event, most significant first (used to label summaries). */
+const PRESENCE_LOG_ACTIONS: Array<[PresenceEvent, string]> = [
+  ['flapping_started', 'CONTROLLER_MQTT_FLAPPING'],
+  ['takeover', 'CONTROLLER_MQTT_SESSION_TAKEOVER'],
+  ['auth_failure', 'CONTROLLER_MQTT_AUTH_FAILED'],
+  ['disconnected', 'CONTROLLER_MQTT_DISCONNECTED'],
+  ['connected', 'CONTROLLER_MQTT_CONNECTED'],
+  ['flapping_cleared', 'CONTROLLER_MQTT_FLAPPING_CLEARED'],
+];
+
+/** In-memory counters for refused logins that cannot be attributed to a known controller. */
+export interface UnattributedAuthFailureStats {
+  total: number;
+  byReason: Partial<Record<AuthFailureReason, number>>;
+  /** Failures not looked up because the per-minute lookup budget was spent. */
+  lookupsSkipped: number;
+}
 
 export const commandsEnabled = (): boolean => process.env.CONTROLLER_COMMANDS_ENABLED === 'true';
 
@@ -62,6 +104,13 @@ interface LiveEntry {
   lastPersistedState?: ControllerState;
   pendingRejects: number;
   lastRejectWriteAt?: number;
+  /** Firmware wire protocol from the latest valid telemetry (1 = text commands, 2 = JSON + ACK). */
+  protocolVersion?: number;
+  /** Inbound flood guard (token bucket). */
+  floodTokens?: number;
+  floodRefillAt?: number;
+  floodDropped: number;
+  lastFloodLogAt?: number;
 }
 
 const UNKNOWN_CACHE_MS = 60_000;
@@ -80,6 +129,9 @@ export function publicCommand(c: IControllerCommand | any) {
     noChangeExpected: !!c.noChangeExpected,
     failureReason: c.failureReason,
     observedValue: c.observedValue,
+    protocolVersion: c.protocolVersion ?? 1,
+    ackedAt: c.ackedAt,
+    rejectCode: c.rejectCode,
     createdAt: c.createdAt,
     sentAt: c.sentAt,
     resolvedAt: c.resolvedAt,
@@ -87,7 +139,7 @@ export function publicCommand(c: IControllerCommand | any) {
   };
 }
 
-export class ControllerService {
+export class ControllerService implements PresenceSink {
   private deps: ControllerServiceDeps | null = null;
   private live = new Map<string, LiveEntry>();
   private unknownUntil = new Map<string, number>();
@@ -95,6 +147,13 @@ export class ControllerService {
   private lastBrokerConnected: boolean | undefined;
   private timer: NodeJS.Timeout | null = null;
   private lastUnknownLogAt = 0;
+  // MQTT connection presence (D3.3). Separate from the telemetry live map on purpose.
+  private presence = new PresenceTracker();
+  private presenceSupported = false;
+  private sessionDevice = new WeakMap<object, string>();
+  private unattributed: UnattributedAuthFailureStats = { total: 0, byReason: {}, lookupsSkipped: 0 };
+  private lookupWindowStart = 0;
+  private lookupsInWindow = 0;
 
   init(deps: ControllerServiceDeps): void {
     this.deps = deps;
@@ -111,6 +170,7 @@ export class ControllerService {
       if (!c?.controllerId) continue;
       this.live.set(c.controllerId, this.entryFromDoc(d));
     }
+    await this.loadPresence().catch((e) => console.error('[Controllers] presence load error:', e));
     if (!this.timer) {
       this.timer = setInterval(() => { this.tick().catch((e) => console.error('[Controllers] tick error:', e)); }, TICK_MS);
       this.timer.unref?.();
@@ -129,6 +189,12 @@ export class ControllerService {
     this.unknownUntil.clear();
     this.queues.clear();
     this.lastBrokerConnected = undefined;
+    this.presence.clear();
+    this.presenceSupported = false;
+    this.sessionDevice = new WeakMap();
+    this.unattributed = { total: 0, byReason: {}, lookupsSkipped: 0 };
+    this.lookupWindowStart = 0;
+    this.lookupsInWindow = 0;
   }
 
   private get d(): ControllerServiceDeps {
@@ -169,7 +235,27 @@ export class ControllerService {
       lastPersistAt: lastTelemetryAt,
       lastPersistedState: c.state?.di ? c.state : undefined,
       pendingRejects: 0,
+      protocolVersion: typeof c.protocolVersion === 'number' ? c.protocolVersion : undefined,
+      floodDropped: 0,
     };
+  }
+
+  /** Token bucket: true when this inbound message may be processed. Excess is dropped and counted. */
+  private admit(entry: LiveEntry, now: number): boolean {
+    const last = entry.floodRefillAt ?? now;
+    const tokens = Math.min(TELEMETRY_BURST, (entry.floodTokens ?? TELEMETRY_BURST) + ((now - last) / 1000) * TELEMETRY_RATE_PER_S);
+    entry.floodRefillAt = now;
+    if (tokens < 1) {
+      entry.floodTokens = tokens;
+      entry.floodDropped += 1;
+      if (entry.lastFloodLogAt === undefined || now - entry.lastFloodLogAt > 60_000) {
+        entry.lastFloodLogAt = now;
+        console.warn(`[Controllers] Inbound rate limit exceeded for ${entry.controllerId}; excess messages dropped (total ${entry.floodDropped})`);
+      }
+      return false;
+    }
+    entry.floodTokens = tokens - 1;
+    return true;
   }
 
   private async getEntry(controllerId: string): Promise<LiveEntry | null> {
@@ -194,22 +280,26 @@ export class ControllerService {
   /** Forget a controller (on delete). Its telemetry will be dropped from now on. */
   forget(controllerId: string): void {
     this.live.delete(controllerId);
+    this.presence.delete(controllerId);
     this.unknownUntil.set(controllerId, this.now() + UNKNOWN_CACHE_MS);
   }
 
   // ─── MQTT ingestion ──────────────────────────────────────────────────────────
 
-  /** Entry point from the shared MQTT router. Only controllers/{id}/state is processed. */
+  /** Entry point from the shared MQTT router. Only controllers/{id}/state and /ack are processed. */
   handleMessage(topic: string, payload: Buffer | string): Promise<void> {
     const parsed = parseControllerTopic(topic);
-    if (!parsed || parsed.kind !== 'state') return Promise.resolve();
-    return this.enqueue(parsed.controllerId, () => this.ingest(parsed.controllerId, payload));
+    if (!parsed) return Promise.resolve();
+    if (parsed.kind === 'state') return this.enqueue(parsed.controllerId, () => this.ingest(parsed.controllerId, payload));
+    if (parsed.kind === 'ack') return this.enqueue(parsed.controllerId, () => this.ingestAck(parsed.controllerId, payload));
+    return Promise.resolve();
   }
 
   private async ingest(controllerId: string, payload: Buffer | string): Promise<void> {
     const entry = await this.getEntry(controllerId);
     if (!entry) return;
     const now = this.now();
+    if (!this.admit(entry, now)) return;
 
     const parsed = parseTelemetry(payload);
     if (!parsed.ok) {
@@ -226,6 +316,9 @@ export class ControllerService {
     entry.state = state;
     entry.link = 'live';
     if (t.firmwareVersion) entry.firmwareVersion = t.firmwareVersion;
+    // Latest telemetry is authoritative: a reflashed prototype (no `proto`) goes back to text commands.
+    const protocolChanged = (entry.protocolVersion ?? 1) !== (t.protocolVersion ?? 1);
+    entry.protocolVersion = t.protocolVersion ?? 1;
     if (rebooted) entry.rebootedAt = now;
 
     this.emitTo(entry.deviceId, 'controllerTelemetry', {
@@ -236,6 +329,7 @@ export class ControllerService {
       ...(t.firmwareVersion ? { firmwareVersion: t.firmwareVersion } : {}),
       ...(t.rssiDbm !== undefined ? { rssiDbm: t.rssiDbm } : {}),
       ...(t.csq !== undefined ? { csq: t.csq } : {}),
+      protocolVersion: entry.protocolVersion,
     });
     if (prevLink !== 'live') this.emitStatus(entry);
 
@@ -247,7 +341,40 @@ export class ControllerService {
     }
 
     await this.sampleHistory(entry, state, rebooted, now);
-    await this.persistSnapshot(entry, state, rebooted, prevLink !== 'live', now);
+    await this.persistSnapshot(entry, state, rebooted, prevLink !== 'live' || protocolChanged, now);
+  }
+
+  /**
+   * Firmware v2 command acknowledgement. Matched strictly by command ID AND this controller's
+   * device, so a controller can never acknowledge another controller's command (the broker ACL
+   * already limits it to publishing controllers/{self}/ack). An ACK moves SENT → ACKNOWLEDGED
+   * (still waiting for telemetry confirmation) or → REJECTED. It never produces CONFIRMED.
+   */
+  private async ingestAck(controllerId: string, payload: Buffer | string): Promise<void> {
+    const entry = await this.getEntry(controllerId);
+    if (!entry) return;
+    const now = this.now();
+    if (!this.admit(entry, now)) return;
+    const parsed = parseCommandAck(payload);
+    if (!parsed.ok) {
+      await this.recordRejection(entry, parsed.reason, now);
+      return;
+    }
+    const { commandId, accepted, code } = parsed.ack;
+    const cmd: any = await ControllerCommand.findOne({ commandId, device: entry.deviceId });
+    if (!cmd) {
+      await this.recordRejection(entry, 'ack for unknown command', now);
+      return;
+    }
+    // Only PENDING/SENT can be acknowledged. Duplicates and late ACKs (after TIMEOUT, CONFIRMED,
+    // SUPERSEDED…) never change a resolved command.
+    const update = accepted
+      ? { $set: { status: 'ACKNOWLEDGED', ackedAt: new Date(now) } }
+      : { $set: { status: 'REJECTED', ackedAt: new Date(now), resolvedAt: new Date(now), ...(code ? { rejectCode: code } : {}) } };
+    const updated = await ControllerCommand.findOneAndUpdate(
+      { _id: cmd._id, status: { $in: ['PENDING', 'SENT'] } }, update, { new: true },
+    );
+    if (updated) this.emitTo(entry.deviceId, 'controllerCommandUpdate', { deviceId: entry.deviceId, command: publicCommand(updated) });
   }
 
   private async recordRejection(entry: LiveEntry, reason: string, now: number): Promise<void> {
@@ -332,6 +459,7 @@ export class ControllerService {
       'controller.state': state,
     };
     if (entry.firmwareVersion) set['controller.firmwareVersion'] = entry.firmwareVersion;
+    set['controller.protocolVersion'] = entry.protocolVersion ?? 1;
     if (rebooted) set['controller.lastRebootDetectedAt'] = new Date(now);
     await NetworkDevice.updateOne({ _id: entry.deviceId }, { $set: set })
       .catch((e: unknown) => console.error('[Controllers] snapshot write error:', e));
@@ -354,6 +482,8 @@ export class ControllerService {
 
   async tick(): Promise<void> {
     const now = this.now();
+    // Presence bookkeeping is isolated: a failure here never blocks link-state or command timeouts.
+    await this.presenceTick(now).catch((e: unknown) => console.error('[Controllers] presence tick error:', e));
     const broker = this.safeBrokerConnected();
     const brokerChanged = broker !== this.lastBrokerConnected;
     this.lastBrokerConnected = broker;
@@ -405,7 +535,229 @@ export class ControllerService {
       rejectedTelemetryCount: (c.rejectedTelemetryCount ?? 0) + (entry?.pendingRejects ?? 0),
       brokerConnected: this.safeBrokerConnected(),
       commandsEnabled: commandsEnabled(),
+      /** Firmware wire protocol (1 = text commands without ACK, 2 = command IDs + ACK). */
+      protocolVersion: entry?.protocolVersion ?? (typeof c.protocolVersion === 'number' ? c.protocolVersion : 1),
+      presence: this.presenceSnapshot(device),
     };
+  }
+
+  // ─── MQTT connection presence (D3.3, local Aedes broker only) ────────────────
+
+  /** True only while this process runs the Aedes broker the controllers connect to. */
+  setPresenceSupported(supported: boolean): void {
+    this.presenceSupported = supported;
+  }
+
+  isPresenceSupported(): boolean {
+    return this.presenceSupported;
+  }
+
+  /** Public presence for a device document (REST and socket-join snapshots). */
+  presenceSnapshot(device: any) {
+    const c = device?.controller ?? {};
+    const deviceId = String(device?._id ?? '');
+    const entry = c.controllerId ? this.presence.get(c.controllerId) : undefined;
+    return publicPresence(entry ?? (c.controllerId ? entryFromStored(c.controllerId, deviceId, c.presence) : undefined), this.presenceSupported, this.now());
+  }
+
+  /** Copy of the in-memory counters for refused logins of unknown / unattributed IDs. */
+  unattributedAuthFailures(): UnattributedAuthFailureStats {
+    return { ...this.unattributed, byReason: { ...this.unattributed.byReason } };
+  }
+
+  private async loadPresence(): Promise<void> {
+    const docs = await NetworkDevice.find({ 'controller.controllerId': { $exists: true } }, { _id: 1, controller: 1 });
+    const now = this.now();
+    for (const d of docs as any[]) {
+      const c = d.controller;
+      if (!c?.controllerId) continue;
+      // Local mode: the broker restarted with this process, so no stored session is still open.
+      this.presence.load(c.controllerId, String(d._id), c.presence, this.presenceSupported, now);
+    }
+  }
+
+  presenceAuthenticated(client: object, controllerId: string, deviceId?: string): void {
+    if (!this.presenceSupported) return;
+    if (deviceId) this.sessionDevice.set(client, deviceId);
+    this.presence.authenticated(controllerId, client, this.now());
+  }
+
+  presenceClientReady(client: object, controllerId: string): void {
+    if (!this.presenceSupported) return;
+    const deviceId = this.sessionDevice.get(client) ?? this.presence.get(controllerId)?.deviceId ?? '';
+    const change = this.presence.ready(controllerId, deviceId, client, this.now());
+    const entry = this.presence.get(controllerId);
+    if (entry && !entry.deviceId) {
+      // Authenticated controllers always exist; resolve the device id if the verifier did not supply it.
+      void NetworkDevice.findOne({ 'controller.controllerId': controllerId }, { _id: 1 })
+        .then((doc: any) => { if (doc && !entry.deviceId) { entry.deviceId = String(doc._id); this.applyPresenceChange(entry, change); } })
+        .catch(() => undefined);
+      return;
+    }
+    if (entry) this.applyPresenceChange(entry, change);
+  }
+
+  presenceKeepaliveTimeout(client: object): void {
+    if (this.presenceSupported) this.presence.keepaliveTimeout(client);
+  }
+
+  presenceClientError(client: object): void {
+    if (this.presenceSupported) this.presence.clientError(client);
+  }
+
+  presenceClientClosed(client: object, cleanDisconnect: boolean): void {
+    if (!this.presenceSupported) return;
+    const change = this.presence.closed(client, cleanDisconnect, this.now());
+    if (!change) return;
+    const entry = this.presence.get(change.controllerId);
+    if (entry) this.applyPresenceChange(entry, change);
+  }
+
+  /**
+   * A controller-format login was refused. Known controllers get a presence update; unknown
+   * IDs are only counted in memory (never written to the database). IDs not already in memory
+   * are looked up at most PRESENCE_LOOKUPS_PER_MINUTE times per minute.
+   */
+  presenceAuthFailure(failure: ControllerAuthFailure): void {
+    if (!this.presenceSupported) return;
+    const { controllerId, reason } = failure;
+    const known = this.presence.get(controllerId);
+    const deviceId = failure.deviceId ?? known?.deviceId;
+    if (deviceId) return this.recordKnownAuthFailure(controllerId, deviceId, reason);
+    if (reason === 'unknown_controller') return this.countUnattributed(reason);
+
+    const now = this.now();
+    const blockedUntil = this.unknownUntil.get(controllerId);
+    if (blockedUntil && blockedUntil > now) return this.countUnattributed(reason);
+    if (now - this.lookupWindowStart > 60_000) { this.lookupWindowStart = now; this.lookupsInWindow = 0; }
+    if (this.lookupsInWindow >= PRESENCE_LOOKUPS_PER_MINUTE) {
+      this.unattributed.lookupsSkipped += 1;
+      return this.countUnattributed(reason);
+    }
+    this.lookupsInWindow += 1;
+    void NetworkDevice.findOne({ 'controller.controllerId': controllerId }, { _id: 1 })
+      .then((doc: any) => {
+        if (doc) return this.recordKnownAuthFailure(controllerId, String(doc._id), reason);
+        this.unknownUntil.set(controllerId, this.now() + UNKNOWN_CACHE_MS);
+        this.countUnattributed(reason);
+      })
+      .catch(() => this.countUnattributed(reason));
+  }
+
+  private countUnattributed(reason: AuthFailureReason): void {
+    this.unattributed.total += 1;
+    this.unattributed.byReason[reason] = (this.unattributed.byReason[reason] ?? 0) + 1;
+  }
+
+  private recordKnownAuthFailure(controllerId: string, deviceId: string, reason: AuthFailureReason): void {
+    const change = this.presence.authFailure(controllerId, deviceId, reason, this.now());
+    const entry = this.presence.get(controllerId);
+    if (entry) this.applyPresenceChange(entry, change);
+  }
+
+  private applyPresenceChange(entry: PresenceEntry, change: PresenceChange): void {
+    if (!entry.deviceId) return;
+    const now = this.now();
+    entry.io.dirty = true;
+    void this.persistPresence(entry, now);
+    if (change.emit === 'now') this.emitPresence(entry, now);
+    else if (change.emit === 'throttled') {
+      if (entry.io.lastEmitAt === undefined || now - entry.io.lastEmitAt >= PRESENCE_EMIT_MIN_GAP_MS) this.emitPresence(entry, now);
+      else entry.io.emitPending = true;
+    }
+    if (change.events.length > 0) this.queuePresenceLog(entry, change.events, now);
+  }
+
+  private emitPresence(entry: PresenceEntry, now: number): void {
+    entry.io.lastEmitAt = now;
+    entry.io.emitPending = false;
+    this.emitTo(entry.deviceId, 'controllerPresence', {
+      deviceId: entry.deviceId,
+      presence: publicPresence(entry, this.presenceSupported, now),
+    });
+  }
+
+  /** At most one write per controller per PRESENCE_PERSIST_MIN_GAP_MS; later changes coalesce. */
+  private async persistPresence(entry: PresenceEntry, now: number): Promise<void> {
+    if (!entry.io.dirty || !entry.deviceId) return;
+    if (entry.io.lastWriteAt !== undefined && now - entry.io.lastWriteAt < PRESENCE_PERSIST_MIN_GAP_MS) return;
+    entry.io.dirty = false;
+    entry.io.lastWriteAt = now;
+    await NetworkDevice.updateOne(
+      { _id: entry.deviceId, 'controller.controllerId': entry.controllerId },
+      { $set: { 'controller.presence': toStored(entry) } }
+    ).catch((e: unknown) => console.error('[Controllers] presence write error:', e));
+  }
+
+  /** At most one activity-log entry per controller per PRESENCE_LOG_MIN_GAP_MS; the rest are summarized. */
+  private queuePresenceLog(entry: PresenceEntry, events: PresenceEvent[], now: number): void {
+    const io = entry.io;
+    const pendingEmpty = Object.keys(io.pendingLog).length === 0;
+    if (pendingEmpty && (io.lastLogAt === undefined || now - io.lastLogAt >= PRESENCE_LOG_MIN_GAP_MS)) {
+      io.lastLogAt = now;
+      const counts: Partial<Record<PresenceEvent, number>> = {};
+      for (const ev of events) counts[ev] = (counts[ev] ?? 0) + 1;
+      void this.writePresenceLog(entry, counts, false);
+      return;
+    }
+    for (const ev of events) io.pendingLog[ev] = (io.pendingLog[ev] ?? 0) + 1;
+  }
+
+  private flushPresenceLog(entry: PresenceEntry, now: number): void {
+    const io = entry.io;
+    if (Object.keys(io.pendingLog).length === 0) return;
+    if (io.lastLogAt !== undefined && now - io.lastLogAt < PRESENCE_LOG_MIN_GAP_MS) return;
+    const counts = io.pendingLog;
+    io.pendingLog = {};
+    io.lastLogAt = now;
+    void this.writePresenceLog(entry, counts, true);
+  }
+
+  private async writePresenceLog(entry: PresenceEntry, counts: Partial<Record<PresenceEvent, number>>, summary: boolean): Promise<void> {
+    const action = PRESENCE_LOG_ACTIONS.find(([ev]) => (counts[ev] ?? 0) > 0)?.[1];
+    if (!action) return;
+    try {
+      const device: any = await NetworkDevice.findOne({ _id: entry.deviceId }, { _id: 1, name: 1, owner: 1 });
+      if (!device?.owner) return;
+      await ActivityLog.create({
+        user: device.owner,
+        userName: 'System (MQTT broker)',
+        userEmail: 'system',
+        userRole: 'system',
+        action,
+        module: 'controllers',
+        target: device.name,
+        targetId: entry.deviceId,
+        // Categories and counts only: no passwords, hashes, tokens or IP addresses.
+        details: {
+          controllerId: entry.controllerId,
+          counts,
+          ...(summary ? { summary: true, windowMs: PRESENCE_LOG_MIN_GAP_MS } : {}),
+          ...(entry.lastDisconnectReason && (counts.disconnected || counts.takeover) ? { disconnectReason: entry.lastDisconnectReason } : {}),
+          ...(entry.lastAuthFailureReason && counts.auth_failure ? { authFailureReason: entry.lastAuthFailureReason } : {}),
+          ...(entry.flapping ? { flapping: true } : {}),
+        },
+        timestamp: new Date(this.now()),
+      });
+    } catch (e) {
+      console.error('[Controllers] presence activity log error:', e);
+    }
+  }
+
+  private async presenceTick(now: number): Promise<void> {
+    if (!this.presenceSupported) return;
+    for (const change of this.presence.sweep(now)) {
+      const entry = this.presence.get(change.controllerId);
+      if (entry) this.applyPresenceChange(entry, change);
+    }
+    for (const entry of this.presence.values()) {
+      if (!entry.deviceId) continue;
+      if (entry.io.emitPending && (entry.io.lastEmitAt === undefined || now - entry.io.lastEmitAt >= PRESENCE_EMIT_MIN_GAP_MS)) {
+        this.emitPresence(entry, now);
+      }
+      this.flushPresenceLog(entry, now);
+      await this.persistPresence(entry, now);
+    }
   }
 
   // ─── Commands ────────────────────────────────────────────────────────────────
@@ -445,8 +797,14 @@ export class ControllerService {
         throw new ControllerServiceError(409, 'CONTROLLER_NOT_LIVE', 'Controller is not live; commands require telemetry within the last 6 seconds');
       }
 
+      // Payload format follows the firmware's reported protocol: v1 prototype text, v2 JSON with ID.
+      const commandId = crypto.randomUUID();
+      const protocolVersion = entry?.protocolVersion
+        ?? (typeof device.controller.protocolVersion === 'number' ? device.controller.protocolVersion : 1);
+      const payload = buildCommandPayload(cmd, commandId, protocolVersion);
       const base = {
-        commandId: crypto.randomUUID(),
+        commandId,
+        protocolVersion,
         device: deviceId,
         controllerId,
         owner: device.owner,
@@ -456,7 +814,7 @@ export class ControllerService {
         kind: cmd.kind,
         requestedValue: cmd.requestedValue,
         expectedValue: cmd.expectedValue,
-        payload: cmd.payload,
+        payload,
         noChangeExpected: entry?.state ? telemetryConfirmsCommand(cmd, entry.state) : false,
         expiresAt: new Date(now + COMMAND_TIMEOUT_MS),
       };
@@ -477,7 +835,7 @@ export class ControllerService {
 
       let result: any = created;
       try {
-        await this.d.publish(commandTopic(controllerId), cmd.payload);
+        await this.d.publish(commandTopic(controllerId), payload);
         result = (await ControllerCommand.findOneAndUpdate(
           { _id: created._id, status: 'PENDING' },
           { $set: { status: 'SENT', sentAt: new Date(this.now()) } },

@@ -3,6 +3,7 @@
 /**
  * Registered 4G controllers (D3.1): registration data plus REAL link status from backend
  * telemetry ("Awaiting first telemetry" when the controller has never reported — never faked).
+ * D3.3 adds a separate MQTT connection badge ("Awaiting first connection" until a real session).
  */
 import { useEffect, useId, useState } from 'react';
 import Link from 'next/link';
@@ -10,7 +11,10 @@ import { AlertTriangle, Eye, KeyRound, Loader2, Pencil, Trash2 } from 'lucide-re
 import type { CredentialStatus } from '@/lib/controllerRegistry';
 import type { ControllerLinkState } from '@/lib/controllerStatus';
 import { formatAge } from '@/lib/controllerStatus';
+import type { ControllerPresence } from '@/lib/controllerPresence';
+import { formatAuthFailureReason } from '@/lib/controllerPresence';
 import { ControllerLinkBadge, NotReported } from './ControllerLinkBadge';
+import { ControllerPresenceBadge } from './ControllerPresenceBadge';
 import { controllerDetailHref } from './ControllerList';
 
 export interface RegistryRow {
@@ -26,6 +30,7 @@ export interface RegistryRow {
   ageMs: number | null;
   registeredAt: string;
   credentials: CredentialStatus;   // from public timestamps only
+  presence: ControllerPresence;    // MQTT connection (D3.3), separate from `link`
 }
 
 const date = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
@@ -35,7 +40,18 @@ function LastSeen({ ageMs }: { ageMs: number | null }) {
   return ageMs === null ? <NotReported label="Never" /> : <span className="tabular-nums">{formatAge(ageMs)}</span>;
 }
 
-type ActionHandlers = { onEdit: (id: string) => void; onUnregister: (id: string) => void; onCredentials: (id: string) => void };
+/** Recent refused MQTT logins (category only), e.g. a controller flashed with an old password. */
+function AuthFailureHint({ presence }: { presence: ControllerPresence }) {
+  if (!presence.supported || presence.authFailuresLastHour === 0) return null;
+  const reason = formatAuthFailureReason(presence.lastAuthFailureReason);
+  return (
+    <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-1" title={reason ?? undefined}>
+      {presence.authFailuresLastHour} login failure{presence.authFailuresLastHour === 1 ? '' : 's'} (1 h){reason ? ` · ${reason}` : ''}
+    </p>
+  );
+}
+
+type ActionHandlers ={ onEdit: (id: string) => void; onUnregister: (id: string) => void; onCredentials: (id: string) => void };
 
 function CredentialLine({ status, bare = false }: { status: CredentialStatus; bare?: boolean }) {
   const cls = status.issued ? 'text-muted-foreground' : 'text-amber-700 dark:text-amber-400';
@@ -106,6 +122,8 @@ export function ControllerRegistry({ rows, canManage, onEdit, onUnregister, onCr
                 <td className="px-3 py-3 whitespace-nowrap">
                   <p className="tabular-nums">{date(row.registeredAt)}</p>
                   <CredentialLine status={row.credentials} />
+                  <div className="mt-1.5"><ControllerPresenceBadge presence={row.presence} /></div>
+                  <AuthFailureHint presence={row.presence} />
                 </td>
                 <td className="px-4 py-3"><Actions row={row} canManage={canManage} onEdit={onEdit} onUnregister={onUnregister} onCredentials={onCredentials} /></td>
               </tr>
@@ -134,6 +152,7 @@ export function ControllerRegistry({ rows, canManage, onEdit, onUnregister, onCr
               <dt className="text-muted-foreground">Last seen</dt><dd className="text-right"><LastSeen ageMs={row.ageMs} /></dd>
               <dt className="text-muted-foreground">Registered</dt><dd className="text-right tabular-nums">{date(row.registeredAt)}</dd>
               <dt className="text-muted-foreground">MQTT credentials</dt><dd className="text-right"><CredentialLine status={row.credentials} bare /></dd>
+              <dt className="text-muted-foreground">MQTT connection</dt><dd className="text-right"><ControllerPresenceBadge presence={row.presence} /><AuthFailureHint presence={row.presence} /></dd>
             </dl>
             <Actions row={row} canManage={canManage} onEdit={onEdit} onUnregister={onUnregister} onCredentials={onCredentials} />
           </li>

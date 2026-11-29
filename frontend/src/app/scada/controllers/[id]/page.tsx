@@ -15,7 +15,7 @@ import { AlertTriangle, ArrowLeft, Clock, RefreshCw, RotateCcw, SearchX } from '
 import { MainLayout } from '@/components/MainLayout';
 import { RoleGuard } from '@/components/RoleGuard';
 import { AppDispatch, RootState } from '@/store/store';
-import { fetchControllerDetail, fetchControllerHistory } from '@/store/slices/controllerSlice';
+import { fetchControllerCommands, fetchControllerDetail, fetchControllerHistory } from '@/store/slices/controllerSlice';
 import { useControllerListSocket } from '@/hooks/useControllerListSocket';
 import { useMonotonicNow } from '@/hooks/useMonotonicNow';
 import {
@@ -28,6 +28,7 @@ import { AnalogPanel } from '@/components/controllers/detail/AnalogPanel';
 import { AiHistoryChart, AiLiveTrend } from '@/components/controllers/detail/AiTrendCharts';
 import { DioHistoryStrip } from '@/components/controllers/detail/DioHistoryStrip';
 import { ControllerDetailSkeleton, DeviceInfoPanel, DiagnosticsPanel } from '@/components/controllers/detail/InfoPanels';
+import { CommandHistoryPanel } from '@/components/controllers/detail/CommandHistoryPanel';
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 const FALLBACK_REFRESH_MS = 30_000;
@@ -62,6 +63,7 @@ function ControllerDetail({ id }: { id: string }) {
   const thresholds = useSelector((s: RootState) => s.controllers.thresholds);
   const entry = useSelector((s: RootState) => s.controllers.entries.find((e) => e.device._id === id));
   const history = useSelector((s: RootState) => s.controllers.history[id]);
+  const commands = useSelector((s: RootState) => s.controllers.commands[id]);
   const [rangeKey, setRangeKey] = useState<HistoryRangeKey>('1h');
   const nowMono = useMonotonicNow(1000);
 
@@ -75,6 +77,8 @@ function ControllerDetail({ id }: { id: string }) {
 
   const confirmed = isCurrent && detail.loaded && !!entry; // backend confirmed access (owner)
   useEffect(() => { if (confirmed) loadHistory(); }, [confirmed, loadHistory]);
+  // Read-only command audit, loaded once; afterwards kept current by controllerCommandUpdate events.
+  useEffect(() => { if (confirmed) dispatch(fetchControllerCommands(id)); }, [confirmed, dispatch, id]);
 
   // Live room updates via the existing D1 hook — joined only after the backend returned the
   // controller (ownership is still re-checked server-side on join).
@@ -254,6 +258,7 @@ function ControllerDetail({ id }: { id: string }) {
           rejectedTelemetryCount={live.rejectedTelemetryCount}
           lastRebootDetectedAt={live.lastRebootDetectedAt}
           thresholds={thresholds}
+          presence={live.presence}
         />
         <DeviceInfoPanel
           controllerId={entry.device.controller.controllerId || live.controllerId}
@@ -263,6 +268,13 @@ function ControllerDetail({ id }: { id: string }) {
           registeredAt={entry.device.controller.registration?.registeredAt ?? entry.device.createdAt}
         />
       </div>
+
+      <CommandHistoryPanel
+        items={commands?.items ?? []}
+        loading={!!commands?.loading}
+        error={commands?.error?.message ?? null}
+        protocolVersion={live.protocolVersion}
+      />
     </div>
   );
 }

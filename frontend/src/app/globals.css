@@ -121,9 +121,21 @@ html {
   height: 100%;
 }
 
-/* Smoother animation for all elements */
-a, button, input, textarea, select, .transition-all {
+/* Smooth colour feedback on interactive elements. Only visual properties are animated —
+   never layout (width/height/padding/margin/position/transform) — so layout, theme and
+   navigation changes apply instantly instead of sliding/flickering. Components that set their
+   own transition utilities (more specific) are unaffected. */
+a, button, input, textarea, select {
+  transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, opacity, box-shadow;
+  transition-duration: 0.3s;
+  transition-timing-function: ease-out;
+}
+/* Explicit opt-in class keeps its previous behaviour. */
+.transition-all {
   transition: all 0.3s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  a, button, input, textarea, select { transition: none; }
 }
 
 /* Base animation for all entering elements */

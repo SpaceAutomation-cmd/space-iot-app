@@ -10,6 +10,7 @@ import Aedes from 'aedes';
 import mqtt from 'mqtt';
 import {
   subscribeControllerState, mqttJsSubscriber, controllerSubscriptionEnabled, CONTROLLER_STATE_TOPIC_FILTER,
+  CONTROLLER_ACK_TOPIC_FILTER,
 } from '../services/controllerSubscription';
 import { ControllerService, ControllerServiceError, commandsEnabled } from '../services/controllerService';
 import { validateEnv } from '../utils/validateEnv';
@@ -61,12 +62,21 @@ describe('flag gating', () => {
     });
   }
 
-  test('4. exact "true" → subscription attempted for controllers/+/state only', async () => {
+  test('4. exact "true" → subscription attempted for controllers/+/state, then controllers/+/ack (no other filters)', async () => {
     setFlag('true');
     const r = recorder();
     assert.equal(await subscribeControllerState(r.subscribe, 'cloud'), 'subscribed');
-    assert.deepEqual(r.calls, [CONTROLLER_STATE_TOPIC_FILTER]);
+    assert.deepEqual(r.calls, [CONTROLLER_STATE_TOPIC_FILTER, CONTROLLER_ACK_TOPIC_FILTER]);
     assert.equal(CONTROLLER_STATE_TOPIC_FILTER, 'controllers/+/state');
+    assert.equal(CONTROLLER_ACK_TOPIC_FILTER, 'controllers/+/ack');
+  });
+
+  test('4b. a refused ACK subscription keeps state monitoring ("subscribed")', async () => {
+    setFlag('true');
+    const calls: string[] = [];
+    const sub = async (f: string) => { calls.push(f); if (f === CONTROLLER_ACK_TOPIC_FILTER) throw new Error('not authorized'); };
+    assert.equal(await subscribeControllerState(sub, 'cloud'), 'subscribed');
+    assert.deepEqual(calls, [CONTROLLER_STATE_TOPIC_FILTER, CONTROLLER_ACK_TOPIC_FILTER]);
   });
 });
 

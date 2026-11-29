@@ -88,6 +88,8 @@ export const API_ENDPOINTS = {
   // Read-only detail + sampled history (Stage D2). GET only.
   CONTROLLER_DETAIL: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}`,
   CONTROLLER_TELEMETRY: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/telemetry`,
+  // Read-only command audit (GET only). The UI never issues commands.
+  CONTROLLER_COMMANDS: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/commands`,
   // Registration (D3.1): POST CONTROLLERS registers, PATCH CONTROLLER_DETAIL edits metadata,
   // unregister uses DELETE NETWORK_DEVICE_DETAIL. No credentials are ever returned.
   CONTROLLER_CATALOG: `${API_BASE_URL}/api/controllers/catalog`,

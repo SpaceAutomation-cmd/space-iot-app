@@ -117,6 +117,7 @@ function ControllersListing() {
       ageMs: live?.ageMs ?? null,
       registeredAt: reg?.registeredAt ?? d.createdAt,
       credentials: describeCredentials(d.controller?.credentialsIssuedAt, d.controller?.credentialsRotatedAt),
+      presence: e.live.presence,
     };
   }), [entries, linkById]);
   const visibleRegistry = useMemo(

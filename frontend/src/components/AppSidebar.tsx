@@ -138,8 +138,29 @@ function SectionLabel({ label, collapsed }: { label: string; collapsed: boolean 
 
 // ─── Sidebar ──────────────────────────────────────────────────────────────────
 
+/**
+ * Desktop collapse preference. Persisted because the sidebar is mounted per page and would
+ * otherwise reset (and jump width) on every navigation. Read synchronously in the state
+ * initializer: the app shell only renders on the client (MainLayout requires a signed-in user,
+ * AuthGuard renders nothing for protected routes until initialized), so this cannot cause a
+ * hydration mismatch, and the aside's first frame already has the restored width.
+ */
+const SIDEBAR_COLLAPSED_KEY = 'spaceiot.sidebarCollapsed';
+
+function readCollapsedPreference(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'; // anything else → expanded
+  } catch {
+    return false; // storage unavailable (privacy mode, blocked) → default
+  }
+}
+
 export function AppSidebar() {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(readCollapsedPreference);
+  useEffect(() => {
+    try { window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0'); } catch { /* not persisted */ }
+  }, [collapsed]);
   const [mobileOpen, setMobileOpen] = useState(false);
   const pathname = usePathname();
   const router = useRouter();
