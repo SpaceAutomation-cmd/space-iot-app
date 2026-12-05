@@ -10,7 +10,16 @@ import {
 /** Registration metadata entered by an authorized user (D3.1). Declared, not reported. */
 export interface IControllerRegistration {
   communicationType: '4G' | 'GSM';
+  /**
+   * Phase 2B hierarchy links (optional). When set, the text labels below are synced display
+   * names of the linked Project / Plant / Site (updated on rename). Controllers registered before
+   * Phase 2B keep only the text labels and continue to work unchanged.
+   */
+  projectId?: mongoose.Types.ObjectId;
+  plantId?: mongoose.Types.ObjectId;
+  siteId?: mongoose.Types.ObjectId;
   project?: string;                    // optional; absent = no project assigned
+  plantName?: string;
   siteName: string;
   simNumber?: string;
   simProvider?: string;
@@ -171,7 +180,11 @@ const controllerChannelsSchema = new mongoose.Schema(
 const controllerRegistrationSchema = new mongoose.Schema<IControllerRegistration>(
   {
     communicationType: { type: String, enum: ['4G', 'GSM'], required: true },
+    projectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Project' },
+    plantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Plant' },
+    siteId: { type: mongoose.Schema.Types.ObjectId, ref: 'Site' },
     project: { type: String, trim: true, maxlength: 80 },   // optional: a controller may have no project
+    plantName: { type: String, trim: true, maxlength: 80 },
     siteName: { type: String, trim: true, required: true, maxlength: 120 },
     simNumber: { type: String, trim: true, maxlength: 20 },
     simProvider: { type: String, trim: true, maxlength: 60 },
@@ -336,6 +349,10 @@ networkDeviceSchema.index(
   { 'controller.assetId': 1 },
   { unique: true, partialFilterExpression: { 'controller.assetId': { $type: 'string' } } }
 );
+// Hierarchy filters and delete protection (Phase 2B). Sparse: unlinked controllers are not indexed.
+networkDeviceSchema.index({ 'controller.registration.projectId': 1 }, { sparse: true });
+networkDeviceSchema.index({ 'controller.registration.plantId': 1 }, { sparse: true });
+networkDeviceSchema.index({ 'controller.registration.siteId': 1 }, { sparse: true });
 networkDeviceSchema.index(
   { 'gsm.imei': 1, protocol: 1 },
   { unique: true, partialFilterExpression: { 'controller.assetId': { $type: 'string' }, 'gsm.imei': { $type: 'string' } } }

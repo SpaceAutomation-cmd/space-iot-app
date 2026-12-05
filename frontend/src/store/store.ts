@@ -8,6 +8,7 @@ import networkDeviceReducer from './slices/networkDeviceSlice';
 import configReducer from './slices/configSlice';
 import consoleReducer from './slices/consoleSlice';
 import controllerReducer from './slices/controllerSlice';
+import hierarchyReducer from './slices/hierarchySlice';
 
 export const store = configureStore({
   reducer: {
@@ -20,6 +21,7 @@ export const store = configureStore({
     config: configReducer,
     console: consoleReducer,
     controllers: controllerReducer,
+    hierarchy: hierarchyReducer,
   },
 });
 

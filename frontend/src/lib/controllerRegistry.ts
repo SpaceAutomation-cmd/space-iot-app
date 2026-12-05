@@ -83,7 +83,12 @@ export interface RegistrationFormValues {
   model: string;
   communicationType: string;
   imei: string;
+  /** Legacy free-text project label (kept for controllers registered before Phase 2B). */
   project: string;
+  /** Phase 2B hierarchy links ('' = none). A site implies its plant and project. */
+  projectId: string;
+  plantId: string;
+  siteId: string;
   siteName: string;
   simNumber: string;
   simProvider: string;
@@ -99,7 +104,7 @@ export type RegistrationField = keyof RegistrationFormValues;
 export type RegistrationErrors = Partial<Record<RegistrationField, string>>;
 
 export const EMPTY_REGISTRATION_FORM: RegistrationFormValues = {
-  name: '', assetId: '', model: '', communicationType: '4G', imei: '', project: '', siteName: '',
+  name: '', assetId: '', model: '', communicationType: '4G', imei: '', project: '', projectId: '', plantId: '', siteId: '', siteName: '',
   simNumber: '', simProvider: '', description: '', latitude: '', longitude: '',
   installationNotes: '', hardwareVersion: '', firmwareVersion: '',
 };
@@ -110,9 +115,10 @@ const REQUIRED: Array<[RegistrationField, string]> = [
   ['model', 'Select a controller model.'],
   ['communicationType', 'Select a communication type.'],
   ['imei', 'IMEI is required.'],
-  // Project is optional (blank = no project).
+  // Project is optional (blank = no project). Site name: required unless a site is chosen.
   ['siteName', 'Site / location name is required.'],
 ];
+const ID_FIELDS = ['projectId', 'plantId', 'siteId'] as const;
 
 const MAX_LENGTH: Partial<Record<RegistrationField, number>> = {
   name: 80, project: 80, siteName: 120, simProvider: 60, description: 300,
@@ -128,7 +134,10 @@ const parseCoordinate = (raw: string): number | null => {
 
 export function validateRegistrationForm(v: RegistrationFormValues): RegistrationErrors {
   const errors: RegistrationErrors = {};
-  for (const [field, message] of REQUIRED) if (!v[field].trim()) errors[field] = message;
+  for (const [field, message] of REQUIRED) {
+    if (field === 'siteName' && v.siteId) continue;   // the chosen site supplies the name
+    if (!v[field].trim()) errors[field] = message;
+  }
   for (const [field, max] of Object.entries(MAX_LENGTH) as Array<[RegistrationField, number]>) {
     if (!errors[field] && v[field].trim().length > max) errors[field] = `Maximum ${max} characters.`;
   }
@@ -173,6 +182,16 @@ export function buildRegistrationPayload(
     if (now !== before) out[f] = now;
   }
   if (!initial) out.model = v.model;
+
+  // Phase 2B links. Create: set ids only. Edit: changed ids ('' → null = unlink). A chosen site
+  // supplies the site name, so a typed name is sent only without one.
+  for (const f of ID_FIELDS) {
+    const now = v[f].trim();
+    if (!initial) { if (now) out[f] = now; continue; }
+    if (now !== initial[f].trim()) out[f] = now || null;
+  }
+  if (v.siteId.trim()) delete out.siteName;
+  if (!initial && (out.projectId || out.plantId || out.siteId)) delete out.project;   // never both
 
   const lat = parseCoordinate(v.latitude);
   const lng = parseCoordinate(v.longitude);

@@ -299,6 +299,35 @@ Not owned / not a controller → **404** (existence is not revealed). Admins hav
 to other users' controllers, except `DELETE /api/controllers/:id`. Control roles: `super_admin, admin, engineer, supervisor,
 ews, ows`. `operator` is view-only.
 
+## 5a. Project → Plant → Site hierarchy (Phase 2B, `/api/hierarchy`)
+
+Real entities replace the free-text project / site labels: `Project` (code, name, organization,
+description, status, owner) → `Plant` (projectId) → `Site` (projectId, plantId, address,
+`coordinates { latitude, longitude }`). Codes are unique (projects globally, plants and sites per
+project); project names are unique case-insensitively. A plant's project and a site's plant are
+immutable. Status `inactive` keeps a node visible but refuses new controllers.
+
+| Method | Path | Who |
+|---|---|---|
+| GET | `/tree` — nested projects/plants/sites with counts of the caller's controllers (online / stale / offline / awaiting) and open alarms | any authenticated user, scoped |
+| GET | `/projects`, `/projects/:id`, `/plants?projectId`, `/plants/:id`, `/sites?projectId&plantId`, `/sites/:id` | any authenticated user, scoped |
+| POST / PATCH / DELETE | `/projects`, `/plants`, `/sites` (`/:id`) | super_admin, admin, engineer — within scope |
+
+- **Scope:** admins see every project; other roles see projects they created and the project
+  assigned to their account (`User.project`, matched by name or code). Anything outside scope is 404.
+- **Delete protection:** a project with plants, sites or controllers, a plant with sites or
+  controllers, or a site with controllers returns `409 HAS_DEPENDENTS` with the counts.
+- **Audit:** `HIERARCHY_{PROJECT|PLANT|SITE}_{CREATED|UPDATED|DELETED}` with sanitized before/after;
+  refused writes log `HIERARCHY_ACCESS_DENIED`. Writes are limited to 200 per user per hour.
+- **Controllers:** `registration.projectId / plantId / siteId` link a controller; `project`,
+  `plantName` and `siteName` stay as display labels and are synced on rename. Registration and
+  `PATCH /api/controllers/:id` accept the ids (a site implies its plant and project; null unlinks
+  that level and the ones below). A typed `siteName` is still accepted when no site exists yet.
+  Controllers registered earlier keep their text labels and work unchanged; the legacy free-text
+  `project` field is still accepted (not together with ids).
+- **Filters:** `GET /api/controllers` and `GET /api/controllers/alarms` accept `projectId` (or
+  `none` for unlinked controllers), `plantId` and `siteId`.
+
 ## 6. Socket.io
 
 - `joinController(deviceId, ack)` — joins `controller:{deviceId}` only if the user is

@@ -6,7 +6,7 @@ import { useSelector, useDispatch } from 'react-redux';
 import {
   Bell, Search, ChevronRight,
   LayoutDashboard, Radio, Activity, Map, BarChart3,
-  Ticket, FileText, ShieldAlert, LogOut, X, ArrowRight, Cpu,
+  Ticket, FileText, ShieldAlert, LogOut, X, ArrowRight, Cpu, FolderKanban,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import Link from 'next/link';
@@ -23,6 +23,7 @@ const ROUTE_META: { prefix: string; label: string; icon: React.ElementType; pare
   // More specific prefixes must come before '/scada' (first match wins).
   { prefix: '/scada/controllers/', label: 'Controller Detail', icon: Cpu, parent: { label: '4G Controllers', href: '/scada/controllers' } },
   { prefix: '/scada/controllers', label: '4G Controllers', icon: Cpu, parent: { label: 'SCADA', href: '/scada' } },
+  { prefix: '/scada/hierarchy', label: 'Projects & Sites', icon: FolderKanban, parent: { label: 'SCADA', href: '/scada' } },
   { prefix: '/scada',      label: 'SCADA Control',         icon: Activity },
   { prefix: '/oms',        label: 'Operations Management', icon: Map },
   { prefix: '/reports',    label: 'Reports & Analytics',   icon: BarChart3 },

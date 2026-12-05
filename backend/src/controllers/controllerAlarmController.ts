@@ -10,6 +10,8 @@ import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { Alarm } from '../models/Alarm';
+import { NetworkDevice } from '../models/NetworkDevice';
+import { controllerHierarchyFilter } from '../services/hierarchyScope';
 import { ALARM_SEVERITIES } from '../services/alarmDomain';
 import { AlarmEngineError, controllerAlarmEngine, publicAlarm } from '../services/controllerAlarmEngine';
 import { logActivity } from '../utils/logActivity';
@@ -32,6 +34,9 @@ const listQuery = z.object({
   from: z.string().max(40).optional(),
   to: z.string().max(40).optional(),
   limit: z.string().regex(/^\d{1,4}$/).optional(),
+  projectId: z.string().max(40).optional(),
+  plantId: z.string().max(40).optional(),
+  siteId: z.string().max(40).optional(),
 }).strip();
 
 const noteBody = z.object({ note: z.string().trim().max(500).optional() }).strict();
@@ -39,8 +44,9 @@ const noteBody = z.object({ note: z.string().trim().max(500).optional() }).stric
 const bad = (res: Response, message: string) => res.status(400).json({ error: 'Invalid request', message, code: 'VALIDATION_ERROR' });
 
 /**
- * GET /api/controllers/alarms?deviceId&severity=CRITICAL,HIGH&status=open|active|unacknowledged|history|all|ACTIVE_UNACK,…&from&to&limit
- * Newest first. `summary` counts the caller's OPEN alarms by severity (for badges).
+ * GET /api/controllers/alarms?deviceId&projectId|none&plantId&siteId&severity=CRITICAL,HIGH&status=open|active|unacknowledged|history|all|ACTIVE_UNACK,…&from&to&limit
+ * Newest first. `summary` counts the caller's OPEN alarms by severity (for badges), within the
+ * same device / hierarchy scope. Hierarchy filters use the controllers' CURRENT assignment.
  */
 export const listControllerAlarms = async (req: Request, res: Response) => {
   try {
@@ -49,6 +55,19 @@ export const listControllerAlarms = async (req: Request, res: Response) => {
     const q = parsed.data;
     const filter: Record<string, any> = { owner: req.user._id, sourceType: 'controller' };
     if (q.deviceId) filter.sourceId = q.deviceId;
+
+    // Phase 2B: project / plant / site scope → the caller's controllers currently assigned there.
+    const hierarchy = controllerHierarchyFilter(q);
+    if (!hierarchy.ok) return bad(res, hierarchy.error);
+    if (Object.keys(hierarchy.filter).length) {
+      const devices = await NetworkDevice.find({ owner: req.user._id, 'controller.controllerId': { $exists: true }, ...hierarchy.filter }).select('_id');
+      const ids = (devices as any[]).map((d) => String(d._id));
+      if (q.deviceId) {
+        if (!ids.includes(q.deviceId)) return res.json({ alarms: [], summary: { open: 0, unacknowledged: 0, bySeverity: {} } });
+      } else {
+        filter.sourceId = { $in: ids };
+      }
+    }
 
     if (q.severity) {
       const list = q.severity.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
@@ -76,7 +95,7 @@ export const listControllerAlarms = async (req: Request, res: Response) => {
     const limit = Math.min(LIST_MAX, Math.max(1, Number(q.limit ?? 100) || 100));
     const [rows, open] = await Promise.all([
       Alarm.find(filter).sort({ raisedAt: -1 }).limit(limit),
-      Alarm.find({ owner: req.user._id, sourceType: 'controller', open: true, ...(q.deviceId ? { sourceId: q.deviceId } : {}) }).select('severity active acknowledged'),
+      Alarm.find({ owner: req.user._id, sourceType: 'controller', open: true, ...(filter.sourceId !== undefined ? { sourceId: filter.sourceId } : {}) }).select('severity active acknowledged'),
     ]);
     const bySeverity: Record<string, number> = {};
     let unacknowledged = 0;

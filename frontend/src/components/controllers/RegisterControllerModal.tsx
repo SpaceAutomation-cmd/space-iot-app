@@ -3,17 +3,27 @@
 /**
  * Register / edit a 4G controller (D3.1). Creates or edits the registration record only:
  * no MQTT credentials are issued, shown or stored here.
+ * Phase 2B: assignment uses the real Project → Plant → Site hierarchy (cascading selects from
+ * GET /api/hierarchy/tree, already scoped to what the caller may assign). When no site exists yet
+ * a site name can be typed instead. Legacy free-text project labels are kept until changed.
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useDispatch, useSelector } from 'react-redux';
 import { AlertTriangle, Cpu, KeyRound, Loader2, X } from 'lucide-react';
 import type { ControllerDevice } from '@/store/slices/controllerSlice';
+import type { AppDispatch, RootState } from '@/store/store';
+import { fetchHierarchyTree } from '@/store/slices/hierarchySlice';
+import { canManageHierarchy, findPlant, findProject, findSite, plantsFor, sitesFor } from '@/lib/hierarchy';
+import { useRole } from '@/hooks/useRole';
 import {
   COMMUNICATION_TYPES, EMPTY_REGISTRATION_FORM, ControllerModelOption, RegistrationErrors, RegistrationField,
   RegistrationFormValues, buildRegistrationPayload, formatIoSummary, validateRegistrationForm,
 } from '@/lib/controllerRegistry';
-import {
-  fetchAssignableProjects, fetchControllerCatalog, registerControllerApi, updateControllerApi,
-} from '@/lib/controllerRegistryApi';
+import { fetchControllerCatalog, registerControllerApi, updateControllerApi } from '@/lib/controllerRegistryApi';
+
+/** Select value for "keep the legacy free-text project label". */
+const LEGACY = '__legacy__';
 
 export function formValuesFromDevice(d: ControllerDevice): RegistrationFormValues {
   const r = d.controller.registration;
@@ -26,6 +36,9 @@ export function formValuesFromDevice(d: ControllerDevice): RegistrationFormValue
     communicationType: r?.communicationType || '4G',
     imei: d.gsm?.imei ?? '',
     project: r?.project ?? '',
+    projectId: r?.projectId ?? '',
+    plantId: r?.plantId ?? '',
+    siteId: r?.siteId ?? '',
     siteName: r?.siteName ?? '',
     simNumber: r?.simNumber ?? '',
     simProvider: r?.simProvider ?? '',
@@ -55,31 +68,33 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
   const [values, setValues] = useState<RegistrationFormValues>(initial ?? EMPTY_REGISTRATION_FORM);
   const [errors, setErrors] = useState<RegistrationErrors>({});
   const [models, setModels] = useState<ControllerModelOption[] | null>(null);
-  const [projects, setProjects] = useState<string[] | null>(null);
-  const [projectScope, setProjectScope] = useState<'all' | 'own'>('own');
   const [loadError, setLoadError] = useState<string | null>(null);
+  const dispatch = useDispatch<AppDispatch>();
+  const { tree, loaded: treeLoaded, error: treeError } = useSelector((s: RootState) => s.hierarchy);
+  const { role } = useRole();
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const firstFieldRef = useRef<HTMLInputElement>(null);
 
-  // Load the model catalogue and assignable projects (GET only).
+  // Load the model catalogue and a fresh hierarchy tree (GET only).
   useEffect(() => {
     let cancelled = false;
+    dispatch(fetchHierarchyTree());
     (async () => {
-      const [cat, proj] = await Promise.all([fetchControllerCatalog(), fetchAssignableProjects()]);
+      const cat = await fetchControllerCatalog();
       if (cancelled) return;
-      if (!cat.ok || !proj.ok) { setLoadError((!cat.ok ? cat : proj as { message: string }).message); return; }
+      if (!cat.ok) { setLoadError(cat.message); return; }
       setModels(cat.data.models);
-      setProjects(proj.data.projects);
-      setProjectScope(proj.data.scope);
-      setValues((v) => ({
-        ...v,
-        model: v.model || cat.data.models[0]?.id || '',
-        project: v.project || (proj.data.projects.length === 1 ? proj.data.projects[0] : ''),
-      }));
+      setValues((v) => ({ ...v, model: v.model || cat.data.models[0]?.id || '' }));
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [dispatch]);
+  // A single project in scope is preselected for new registrations.
+  useEffect(() => {
+    if (isEdit || !tree || tree.projects.length !== 1) return;
+    const only = tree.projects[0];
+    if (only.status === 'active') setValues((v) => (v.projectId || v.project ? v : { ...v, projectId: only.id }));
+  }, [tree, isEdit]);
 
   useEffect(() => { firstFieldRef.current?.focus(); }, []);
   useEffect(() => {
@@ -89,11 +104,31 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
   }, [onClose, saving]);
 
   const selectedModel = models?.find((m) => m.id === values.model) ?? null;
-  // Keep a project that is no longer assignable visible in edit mode (it was valid when saved).
-  const projectOptions = useMemo(() => {
-    const list = projects ?? [];
-    return initial?.project && !list.some((p) => p.toLowerCase() === initial.project.toLowerCase()) ? [initial.project, ...list] : list;
-  }, [projects, initial]);
+  // Hierarchy selects. A linked node that is not in the caller's tree (scope changed) stays visible.
+  const projectSelect = values.projectId || (values.project ? LEGACY : '');
+  const plants = plantsFor(tree, values.projectId);
+  const sites = sitesFor(tree, values.projectId, values.plantId);
+  const keepProject = values.projectId && !findProject(tree, values.projectId) ? (initial?.project || 'Current project') : null;
+  const keepPlant = values.plantId && !findPlant(tree, values.plantId) ? (device?.controller.registration?.plantName || 'Current plant') : null;
+  const keepSite = values.siteId && !findSite(tree, values.siteId) ? (initial?.siteName || 'Current site') : null;
+  const noSitesHere = !!values.projectId && sites.length === 0 && !keepSite;
+
+  const changeLevel = (level: 'projectId' | 'plantId' | 'siteId') => (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const value = e.target.value;
+    setValues((v) => {
+      if (level === 'projectId') {
+        if (value === LEGACY) return { ...v, projectId: '', plantId: '', siteId: '', project: initial?.project ?? '' };
+        return { ...v, projectId: value, plantId: '', siteId: '', siteName: v.siteId ? '' : v.siteName, ...(value ? {} : { project: '' }) };
+      }
+      // A dropped linked site must not leave its name behind as typed text.
+      if (level === 'plantId') return { ...v, plantId: value, siteId: '', siteName: v.siteId ? '' : v.siteName };
+      const site = findSite(tree, value);
+      return site
+        ? { ...v, siteId: site.id, plantId: site.plantId, projectId: site.projectId, siteName: site.name }
+        : { ...v, siteId: '', siteName: v.siteId ? '' : v.siteName };
+    });
+    if (errors.siteName) setErrors((er) => ({ ...er, siteName: undefined }));
+  };
 
   const set = (field: RegistrationField) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     const value = e.target.value;
@@ -134,7 +169,7 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
     </div>
   );
 
-  const ready = !!models && !!projects;
+  const ready = !!models && (treeLoaded || !!treeError);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onMouseDown={(e) => { if (e.target === e.currentTarget && !saving) onClose(); }}>
@@ -196,22 +231,61 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
 
             <fieldset className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <legend className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-2">Assignment</legend>
-              {field('project', 'Project', {
-                hint: projectScope === 'own' ? 'Optional. You can assign controllers to your own project only.' : 'Optional.',
+              {field('projectId', 'Project', {
+                hint: tree?.scope === 'own' ? 'Optional. Projects available to your account.' : 'Optional.',
                 children: (
-                  <select id={`${titleId}-project`} value={values.project} onChange={set('project')} disabled={!projects} className={selectCls} aria-invalid={!!errors.project}>
-                    <option value="">{projects ? 'No project' : 'Loading…'}</option>
-                    {projectOptions.map((p) => <option key={p} value={p}>{p}</option>)}
+                  <select id={`${titleId}-projectId`} value={projectSelect} onChange={changeLevel('projectId')} disabled={!treeLoaded && !treeError} className={selectCls}>
+                    <option value="">{treeLoaded || treeError ? 'No project' : 'Loading…'}</option>
+                    {values.project && initial?.project && !initial.projectId && <option value={LEGACY}>{initial.project} (label only, not linked)</option>}
+                    {keepProject && <option value={values.projectId}>{keepProject}</option>}
+                    {tree?.projects.map((p) => (
+                      <option key={p.id} value={p.id} disabled={p.status === 'inactive' && p.id !== initial?.projectId}>
+                        {p.name} ({p.code}){p.status === 'inactive' ? ' — inactive' : ''}
+                      </option>
+                    ))}
                   </select>
                 ),
               })}
-              {field('siteName', 'Site / location name', { required: true })}
-              {field('latitude', 'Latitude', { hint: 'Optional, decimal degrees.' })}
+              {field('plantId', 'Plant', {
+                hint: values.projectId ? 'Optional.' : 'Choose a project first.',
+                children: (
+                  <select id={`${titleId}-plantId`} value={values.plantId} onChange={changeLevel('plantId')} disabled={!values.projectId || (!plants.length && !keepPlant)} className={selectCls}>
+                    <option value="">{values.projectId && !plants.length ? 'No plants in this project' : 'No plant'}</option>
+                    {keepPlant && <option value={values.plantId}>{keepPlant}</option>}
+                    {plants.map((p) => <option key={p.id} value={p.id} disabled={p.status === 'inactive' && p.id !== initial?.plantId}>{p.name} ({p.code}){p.status === 'inactive' ? ' — inactive' : ''}</option>)}
+                  </select>
+                ),
+              })}
+              {field('siteId', 'Site', {
+                hint: noSitesHere ? 'No sites here yet: type a site / location name below.' : 'Choose a site, or leave empty and type a location name.',
+                children: (
+                  <select id={`${titleId}-siteId`} value={values.siteId} onChange={changeLevel('siteId')} disabled={!values.projectId || (!sites.length && !keepSite)} className={selectCls}>
+                    <option value="">{values.projectId ? 'Not listed — type a name' : 'Choose a project first'}</option>
+                    {keepSite && <option value={values.siteId}>{keepSite}</option>}
+                    {sites.map((s2) => <option key={s2.id} value={s2.id} disabled={s2.status === 'inactive' && s2.id !== initial?.siteId}>{s2.name} ({s2.code}){s2.status === 'inactive' ? ' — inactive' : ''}</option>)}
+                  </select>
+                ),
+              })}
+              {values.siteId
+                ? (
+                  <div>
+                    <p className="block text-xs font-medium text-muted-foreground mb-1">Site location</p>
+                    <p className="px-3 py-2 text-sm rounded-xl border border-dashed border-border/60 bg-muted/20 break-words">
+                      {(() => { const st = findSite(tree, values.siteId); return st ? [st.address, st.coordinates ? `${st.coordinates.latitude.toFixed(5)}, ${st.coordinates.longitude.toFixed(5)}` : null].filter(Boolean).join(' · ') || 'No address or GPS position recorded' : values.siteName; })()}
+                    </p>
+                  </div>
+                )
+                : field('siteName', 'Site / location name', { required: true })}
+              {field('latitude', 'Latitude', { hint: 'Optional, decimal degrees (controller position).' })}
               {field('longitude', 'Longitude', { hint: 'Optional, decimal degrees.' })}
             </fieldset>
-            {projects && projects.length === 0 && (
+            {treeError && (
+              <p className="text-xs text-amber-700 dark:text-amber-400">Projects could not be loaded ({treeError.message}). You can still register without a project.</p>
+            )}
+            {treeLoaded && tree && tree.projects.length === 0 && (
               <p className="text-xs text-amber-700 dark:text-amber-400">
-                {projectScope === 'own' ? 'Your account has no project assigned, so controllers are registered without a project. Ask an administrator if you need one.' : 'No projects exist yet, so controllers are registered without a project.'}
+                No projects {tree.scope === 'own' ? 'are available to your account' : 'exist yet'}, so the controller is registered without one.{' '}
+                {canManageHierarchy(role) ? <Link href="/scada/hierarchy" className="underline underline-offset-2">Create projects, plants and sites</Link> : 'Ask an engineer or administrator to create your project.'}
               </p>
             )}
 

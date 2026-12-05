@@ -29,6 +29,9 @@ import {
 } from '@/lib/controllerStatus';
 import { ControllerSummaryCards, LinkFilter } from '@/components/controllers/ControllerSummaryCards';
 import { ControllerList, ControllerListSkeleton, ControllerRow } from '@/components/controllers/ControllerList';
+import { HierarchyScopeFilter } from '@/components/hierarchy/HierarchyScopeFilter';
+import { fetchHierarchyTree, hierarchyScopeReset } from '@/store/slices/hierarchySlice';
+import { isScoped, matchesScope, scopeLabel } from '@/lib/hierarchy';
 
 /** REST refresh while live updates are unavailable (socket down or rooms over the cap). */
 const FALLBACK_REFRESH_MS = 30_000;
@@ -43,7 +46,11 @@ const FILTER_OPTIONS: Array<{ value: LinkFilter; label: string }> = [
 
 function ControllersListing() {
   const dispatch = useDispatch<AppDispatch>();
-  const { entries, thresholds, loading, loaded, error, lastLoadedAt } = useSelector((s: RootState) => s.controllers);
+  const { entries: allEntries, thresholds, loading, loaded, error, lastLoadedAt } = useSelector((s: RootState) => s.controllers);
+  // Phase 2B: global Project → Plant → Site filter (shared with the Dashboard).
+  const { scope, tree } = useSelector((s: RootState) => s.hierarchy);
+  const entries = useMemo(() => allEntries.filter((e) => matchesScope(e.device.controller?.registration, scope)), [allEntries, scope]);
+  const scopeText = scopeLabel(scope, tree);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<LinkFilter>('all');
   const nowMono = useMonotonicNow(1000);
@@ -62,7 +69,8 @@ function ControllersListing() {
   // Initial load (read-only GET — never sends anything to a controller).
   useEffect(() => { dispatch(fetchControllers()); }, [dispatch]);
 
-  const deviceIds = useMemo(() => entries.map((e) => e.device._id), [entries]);
+  // Live rooms for every controller (not only the filtered ones), so changing the filter is instant.
+  const deviceIds = useMemo(() => allEntries.map((e) => e.device._id), [allEntries]);
   const socket = useControllerListSocket(deviceIds);
 
   // Safe refresh fallback: only while live updates are not covering every controller.
@@ -112,7 +120,7 @@ function ControllersListing() {
       model: d.controller?.model || '—',
       io: formatIoSummary(d.controller?.io),
       imei: d.gsm?.imei ?? null,
-      project: reg?.project || null,
+      project: [reg?.project, reg?.plantName].filter(Boolean).join(' › ') || null,
       site: reg?.siteName || null,
       link: live?.link ?? 'provisioning',
       ageMs: live?.ageMs ?? null,
@@ -127,7 +135,7 @@ function ControllersListing() {
     [registryRows, filter, search]
   );
 
-  const editingDevice = editor?.deviceId ? entries.find((e) => e.device._id === editor.deviceId)?.device : undefined;
+  const editingDevice = editor?.deviceId ? allEntries.find((e) => e.device._id === editor.deviceId)?.device : undefined;
   const deleting = deleteId ? registryRows.find((r) => r.id === deleteId) : undefined;
   const closeEditor = useCallback(() => setEditor(null), []);
   const onSaved = useCallback((message: string) => {
@@ -135,6 +143,7 @@ function ControllersListing() {
     setNotice(message);
     setView('registry');
     dispatch(fetchControllers());
+    dispatch(fetchHierarchyTree());   // node counts changed
   }, [dispatch]);
   const openCredentials = (id: string) => {
     const row = registryRows.find((r) => r.id === id);
@@ -280,6 +289,14 @@ function ControllersListing() {
             </>
           ) : (
             <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <HierarchyScopeFilter />
+                {isScoped(scope) && (
+                  <p className="text-xs text-muted-foreground" role="status">
+                    Showing {entries.length} of {allEntries.length} controllers{scopeText ? ` in ${scopeText}` : ''}.
+                  </p>
+                )}
+              </div>
               <ControllerSummaryCards counts={counts} active={filter} onSelect={setFilter} />
 
               {/* ── Controls ──────────────────────────────────────────── */}
@@ -328,7 +345,7 @@ function ControllersListing() {
               )}
 
               {/* ── List / empty states ───────────────────────────────── */}
-              {rows.length === 0 ? (
+              {allEntries.length === 0 ? (
                 <div className="flex flex-col items-center justify-center text-center py-20 rounded-2xl border border-dashed border-border/50">
                   <Cpu className="w-10 h-10 text-muted-foreground/40 mb-3" aria-hidden="true" />
                   <h2 className="text-base font-semibold mb-1">No 4G controllers yet</h2>
@@ -347,10 +364,10 @@ function ControllersListing() {
                 <div className="flex flex-col items-center justify-center text-center py-16 rounded-2xl border border-dashed border-border/50">
                   <Search className="w-8 h-8 text-muted-foreground/40 mb-3" aria-hidden="true" />
                   <h2 className="text-base font-semibold mb-1">No matching controllers</h2>
-                  <p className="text-sm text-muted-foreground mb-4">Try a different search or status filter.</p>
+                  <p className="text-sm text-muted-foreground mb-4">Try a different search, status, project, plant or site filter.</p>
                   <button
                     type="button"
-                    onClick={() => { setSearch(''); setFilter('all'); }}
+                    onClick={() => { setSearch(''); setFilter('all'); dispatch(hierarchyScopeReset()); }}
                     className="text-xs font-semibold underline underline-offset-2"
                   >
                     Clear filters

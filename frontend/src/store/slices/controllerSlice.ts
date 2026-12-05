@@ -65,6 +65,11 @@ export interface ControllerRegistrationInfo {
   communicationType: string;
   project: string;
   siteName: string;
+  /** Phase 2B links (absent on legacy controllers that only have the text labels). */
+  projectId?: string;
+  plantId?: string;
+  siteId?: string;
+  plantName?: string;
   simNumber?: string;
   simProvider?: string;
   hardwareVersion?: string;
@@ -206,9 +211,13 @@ function pickRegistration(r: unknown): ControllerRegistrationInfo | undefined {
     project: String(x.project ?? ''),
     siteName: String(x.siteName ?? ''),
   };
-  for (const k of ['simNumber', 'simProvider', 'hardwareVersion', 'firmwareVersion', 'installationNotes', 'registeredAt'] as const) {
+  for (const k of ['simNumber', 'simProvider', 'hardwareVersion', 'firmwareVersion', 'installationNotes', 'registeredAt', 'plantName'] as const) {
     const v = str(x[k]);
     if (v !== undefined) picked[k] = v;
+  }
+  for (const k of ['projectId', 'plantId', 'siteId'] as const) {
+    const v = x[k];
+    if (typeof v === 'string' && /^[0-9a-fA-F]{24}$/.test(v)) picked[k] = v;
   }
   return picked;
 }

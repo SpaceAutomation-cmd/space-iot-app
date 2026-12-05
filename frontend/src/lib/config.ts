@@ -102,6 +102,11 @@ export const API_ENDPOINTS = {
   CONTROLLER_ALARMS: `${API_BASE_URL}/api/controllers/alarms`,
   CONTROLLER_ALARM_ACK: (alarmId: string) => `${API_BASE_URL}/api/controllers/alarms/${encodeURIComponent(alarmId)}/acknowledge`,
   CONTROLLER_ALARM_RESOLVE: (alarmId: string) => `${API_BASE_URL}/api/controllers/alarms/${encodeURIComponent(alarmId)}/resolve`,
+  // Phase 2B Project → Plant → Site hierarchy. GET: any authenticated user (scoped).
+  // POST / PATCH / DELETE: super_admin, admin, engineer (backend-enforced; 409 when not empty).
+  HIERARCHY_TREE: `${API_BASE_URL}/api/hierarchy/tree`,
+  HIERARCHY_COLLECTION: (kind: 'project' | 'plant' | 'site') => `${API_BASE_URL}/api/hierarchy/${kind}s`,
+  HIERARCHY_ITEM: (kind: 'project' | 'plant' | 'site', id: string) => `${API_BASE_URL}/api/hierarchy/${kind}s/${encodeURIComponent(id)}`,
   // Registration (D3.1): POST CONTROLLERS registers, PATCH CONTROLLER_DETAIL edits metadata,
   // unregister uses DELETE NETWORK_DEVICE_DETAIL. No credentials are ever returned.
   CONTROLLER_CATALOG: `${API_BASE_URL}/api/controllers/catalog`,

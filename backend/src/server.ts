@@ -45,6 +45,7 @@ import { forceHttps, secureCookieFlags, securityHeaders } from './middleware/sec
 import { socketAuth } from './middleware/socketAuth';
 import crypto from 'crypto';
 import controllerRoutes from './routes/controllerRoutes';
+import hierarchyRoutes from './routes/hierarchyRoutes';
 import { controllerService, commandsEnabled, verifyControllerLogin } from './services/controllerService';
 import { controllerAlarmEngine } from './services/controllerAlarmEngine';
 import { isSmtpConfigured, sendAlarmEmail } from './services/emailService';
@@ -792,6 +793,7 @@ app.use('/api/teams', teamRoutes);
 app.use('/api/activity-logs', activityLogRoutes);
 app.use('/api/console/dashboards', consoleDashboardRoutes);
 app.use('/api/controllers', controllerRoutes);
+app.use('/api/hierarchy', hierarchyRoutes);
 
 // ============================================================
 // ===== SERVER STARTUP =====

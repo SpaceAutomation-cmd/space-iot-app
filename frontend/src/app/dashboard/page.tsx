@@ -17,6 +17,7 @@ import { useRole } from '@/hooks/useRole';
 import { fetchManifolds } from '@/store/slices/manifoldSlice';
 import { fetchNetworkDevices } from '@/store/slices/networkDeviceSlice';
 import { fetchControllerActivity, fetchControllerAlarms, fetchControllers } from '@/store/slices/controllerSlice';
+import { fetchHierarchyTree } from '@/store/slices/hierarchySlice';
 import dynamic from 'next/dynamic';
 import { API_ENDPOINTS } from '@/lib/config';
 import { DashboardLiveSection, type DashboardInputs } from '@/components/dashboard/DashboardLiveSection';
@@ -78,7 +79,7 @@ export default function DashboardPage() {
     await Promise.all([
       dispatch(fetchManifolds({ limit: MANIFOLD_LIMIT })),
       dispatch(fetchNetworkDevices()),
-      ...(canScada ? [dispatch(fetchControllers()), dispatch(fetchControllerActivity()), dispatch(fetchControllerAlarms())] : []),
+      ...(canScada ? [dispatch(fetchControllers()), dispatch(fetchControllerActivity()), dispatch(fetchControllerAlarms()), dispatch(fetchHierarchyTree())] : []),
       loadTickets(),
     ]);
     setLastRefreshed(new Date());

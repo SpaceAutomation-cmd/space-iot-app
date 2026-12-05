@@ -10,6 +10,7 @@
  * The platform's shared broker credentials are never returned by any endpoint.
  */
 import { Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { z } from 'zod';
 import { NetworkDevice } from '../models/NetworkDevice';
 import { ControllerCommand, OPEN_COMMAND_STATUSES } from '../models/ControllerCommand';
@@ -22,6 +23,11 @@ import {
   controllerRoom,
 } from '../services/controllerProtocol';
 import { controllerAlarmEngine } from '../services/controllerAlarmEngine';
+import {
+  AssignmentRejection, AssignmentRequest, ResolvedAssignment, controllerHierarchyFilter, resolveAssignment,
+} from '../services/hierarchyScope';
+import { Plant } from '../models/Plant';
+import { Site } from '../models/Site';
 import { User } from '../models/User';
 import { ActivityLog } from '../models/ActivityLog';
 import { generateControllerId, generateMqttPassword, hashSecret } from '../services/controllerCredentials';
@@ -74,6 +80,8 @@ const fieldSchemas = {
 };
 
 const OPTIONAL_FIELDS = ['simNumber', 'simProvider', 'description', 'installationNotes', 'hardwareVersion', 'firmwareVersion'] as const;
+/** Phase 2B hierarchy links (ids of Project / Plant / Site). */
+const hierarchyId = (label: string) => z.string().trim().refine((v) => mongoose.isValidObjectId(v), `${label} must be an id from the project list`);
 const optionalOnCreate = <T extends z.ZodType>(s: T) => z.preprocess(blankToUndefined, s.optional());
 /** Update: omitted = unchanged; null or blank = cleared. */
 const clearable = <T extends z.ZodType>(s: T) => z.preprocess(blankToNull, z.union([z.null(), s]).optional());
@@ -86,7 +94,11 @@ const registerSchema = z.object({
   imei: fieldSchemas.imei,
   // Optional: omitted, null or blank = no project. When given, the project rules below still apply.
   project: z.preprocess((v) => (v === null ? undefined : v), optionalOnCreate(fieldSchemas.project)),
-  siteName: fieldSchemas.siteName,
+  // Phase 2B: real hierarchy. A site implies its plant and project; siteName then comes from the site.
+  projectId: z.preprocess((v) => (v === null ? undefined : v), optionalOnCreate(hierarchyId('projectId'))),
+  plantId: z.preprocess((v) => (v === null ? undefined : v), optionalOnCreate(hierarchyId('plantId'))),
+  siteId: z.preprocess((v) => (v === null ? undefined : v), optionalOnCreate(hierarchyId('siteId'))),
+  siteName: optionalOnCreate(fieldSchemas.siteName),
   simNumber: optionalOnCreate(fieldSchemas.simNumber),
   simProvider: optionalOnCreate(fieldSchemas.simProvider),
   description: optionalOnCreate(fieldSchemas.description),
@@ -97,6 +109,10 @@ const registerSchema = z.object({
   longitude: optionalOnCreate(fieldSchemas.longitude),
 }).strict().refine((b) => (b.latitude === undefined) === (b.longitude === undefined), {
   message: 'Latitude and longitude must be provided together', path: ['latitude'],
+}).refine((b) => b.siteId !== undefined || b.siteName !== undefined, {
+  message: 'Site / location name is required (or choose a site)', path: ['siteName'],
+}).refine((b) => !(b.project && (b.projectId || b.plantId || b.siteId)), {
+  message: 'Choose a project from the list or give a project label, not both', path: ['project'],
 });
 
 // The model (and therefore IO configuration) is immutable after registration.
@@ -105,7 +121,11 @@ const updateSchema = z.object({
   assetId: fieldSchemas.assetId.optional(),
   communicationType: fieldSchemas.communicationType.optional(),
   imei: fieldSchemas.imei.optional(),
-  project: clearable(fieldSchemas.project),   // omitted = unchanged; null or blank = removed
+  project: clearable(fieldSchemas.project),   // omitted = unchanged; null or blank = removed (and unlinks)
+  // Phase 2B links: omitted = unchanged; null or blank = removed (with the levels below it).
+  projectId: clearable(hierarchyId('projectId')),
+  plantId: clearable(hierarchyId('plantId')),
+  siteId: clearable(hierarchyId('siteId')),
   siteName: fieldSchemas.siteName.optional(),
   simNumber: clearable(fieldSchemas.simNumber),
   simProvider: clearable(fieldSchemas.simProvider),
@@ -119,6 +139,9 @@ const updateSchema = z.object({
   .refine((b) => Object.values(b).some((v) => v !== undefined), { message: 'No changes supplied' })
   .refine((b) => (b.latitude === undefined) === (b.longitude === undefined) && (b.latitude === null) === (b.longitude === null), {
     message: 'Latitude and longitude must be changed together', path: ['latitude'],
+  })
+  .refine((b) => !(b.project && (b.projectId || b.plantId || b.siteId)), {
+    message: 'Choose a project from the list or give a project label, not both', path: ['project'],
   });
 
 // Channel configuration (display only). Blank text = not set. Array lengths are checked
@@ -247,10 +270,13 @@ function noStore(res: Response) {
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────
 
-/** GET /api/controllers — the authenticated user's controllers only. */
+/** GET /api/controllers — the authenticated user's controllers only (optionally within a project / plant / site). */
 export const listControllers = async (req: Request, res: Response) => {
   try {
-    const devices = await NetworkDevice.find({ owner: req.user._id, 'controller.controllerId': { $exists: true } })
+    // Phase 2B: optional ?projectId (or "none") &plantId &siteId filters.
+    const hierarchy = controllerHierarchyFilter(req.query as Record<string, unknown>);
+    if (!hierarchy.ok) return res.status(400).json({ error: 'Invalid request', message: hierarchy.error, code: 'VALIDATION_ERROR' });
+    const devices = await NetworkDevice.find({ owner: req.user._id, 'controller.controllerId': { $exists: true }, ...hierarchy.filter })
       .sort({ createdAt: -1 });
     res.json({
       controllers: devices.map((d: any) => ({ device: publicDevice(d), live: controllerService.snapshot(d) })),
@@ -376,6 +402,17 @@ async function findIdentityConflict(assetId: string | undefined, imei: string | 
   return null;
 }
 
+const isAssignmentRejection = (r: ResolvedAssignment | AssignmentRejection): r is AssignmentRejection => 'status' in r;
+
+/** Registration fields for a resolved Project / Plant / Site (ids + synced display names). */
+function assignmentFields(a: ResolvedAssignment): Record<string, unknown> {
+  return {
+    ...(a.project ? { projectId: a.project._id, project: a.project.name } : {}),
+    ...(a.plant ? { plantId: a.plant._id, plantName: a.plant.name } : {}),
+    ...(a.site ? { siteId: a.site._id, siteName: a.site.name } : {}),
+  };
+}
+
 const DUPLICATE_KEY: Rejection = { status: 409, code: 'DUPLICATE', message: 'This Controller ID or IMEI is already registered.' };
 const reject = (res: Response, r: Rejection) => res.status(r.status).json({ error: r.message, message: r.message, code: r.code });
 const validationError = (res: Response, err: z.ZodError) =>
@@ -409,9 +446,16 @@ export const registerController = async (req: Request, res: Response) => {
     if (!parsed.success) return validationError(res, parsed.error);
     const body = parsed.data;
 
-    // Project is optional; when supplied it must be one the caller may assign.
+    // Project is optional. Phase 2B: a project / plant / site from the hierarchy (ids); legacy
+    // clients may still send a free-text project label, which follows the original rules.
     let projectName: string | undefined;
-    if (body.project !== undefined) {
+    let linked: Record<string, unknown> = {};
+    if (body.projectId || body.plantId || body.siteId) {
+      const resolved = await resolveAssignment(req.user, { projectId: body.projectId, plantId: body.plantId, siteId: body.siteId });
+      if (isAssignmentRejection(resolved)) return reject(res, resolved);
+      linked = assignmentFields(resolved);
+      projectName = resolved.project?.name;
+    } else if (body.project !== undefined) {
       const project = await resolveProject(req.user, body.project);
       if ('status' in project) return reject(res, project);
       projectName = project.project;
@@ -423,6 +467,7 @@ export const registerController = async (req: Request, res: Response) => {
       communicationType: body.communicationType,
       ...(projectName !== undefined ? { project: projectName } : {}),
       siteName: body.siteName,
+      ...linked,   // a linked site's name replaces the typed site name
       registeredBy: req.user._id,
       registeredAt: new Date(),
     };
@@ -464,6 +509,8 @@ export const registerController = async (req: Request, res: Response) => {
 
     void logActivity(req.user, 'CONTROLLER_REGISTERED', 'controllers', device.name, String(device._id), {
       assetId: body.assetId, model: body.model, ...(projectName !== undefined ? { project: projectName } : {}),
+      ...(linked.projectId ? { projectId: String(linked.projectId) } : {}),
+      ...(linked.siteId ? { siteId: String(linked.siteId) } : {}),
     });
     res.status(201).json({ controller: publicDevice(device) });
   } catch (error) {
@@ -486,7 +533,8 @@ export const updateControllerRegistration = async (req: Request, res: Response) 
     const hasRegistration = !!device.controller?.registration;
 
     if (!hasRegistration) {
-      const missing = (['assetId', 'imei', 'communicationType', 'siteName'] as const).filter((k) => body[k] === undefined);
+      const missing = (['assetId', 'imei', 'communicationType', 'siteName'] as const)
+        .filter((k) => body[k] === undefined && !(k === 'siteName' && body.siteId));
       if (missing.length) {
         return reject(res, { status: 400, code: 'REGISTRATION_INCOMPLETE', message: `This controller is not registered yet. Also provide: ${missing.join(', ')}.` });
       }
@@ -495,12 +543,58 @@ export const updateControllerRegistration = async (req: Request, res: Response) 
     const $set: Record<string, unknown> = {};
     const $unset: Record<string, ''> = {};
 
-    if (body.project === null) {
+    const HIER = ['projectId', 'plantId', 'siteId', 'plantName'] as const;
+    const unlinkAll = () => { for (const k of HIER) $unset[`controller.registration.${k}`] = ''; };
+    const hierarchyTouched = body.projectId !== undefined || body.plantId !== undefined || body.siteId !== undefined;
+    let linkedSite = !!device.controller?.registration?.siteId;   // site link after this update
+    if (hierarchyTouched) {
+      // Phase 2B. The lowest level given (site < plant < project) defines the levels above it.
+      // A cleared (null) level clears the levels below it. When only an upper level changes, the
+      // current lower levels are kept only if they still belong to it.
+      const reg = device.controller?.registration ?? {};
+      const cur = { projectId: reg.projectId ? String(reg.projectId) : null, plantId: reg.plantId ? String(reg.plantId) : null, siteId: reg.siteId ? String(reg.siteId) : null };
+      const siteBelongsTo = async (plantId: string) =>
+        !!cur.siteId && String(((await Site.findById(cur.siteId)) as any)?.plantId ?? '') === plantId;
+      let request: AssignmentRequest;
+      let keepingOnly = false;
+      if (body.siteId) {
+        request = { siteId: body.siteId, plantId: body.plantId || undefined, projectId: body.projectId || undefined };
+      } else if (body.plantId) {
+        request = { plantId: body.plantId, projectId: body.projectId || undefined };
+        if (body.siteId === undefined && (await siteBelongsTo(body.plantId))) request.siteId = cur.siteId;
+      } else if (body.projectId) {
+        request = { projectId: body.projectId };
+        const plant: any = body.plantId === undefined && cur.plantId ? await Plant.findById(cur.plantId) : null;
+        if (plant && String(plant.projectId) === body.projectId) {
+          request.plantId = cur.plantId;
+          if (body.siteId === undefined && (await siteBelongsTo(String(plant._id)))) request.siteId = cur.siteId;
+        }
+      } else {
+        // Only clearing: drop the cleared level and everything below it, keep the rest as is.
+        keepingOnly = true;
+        request = body.projectId === null ? {}
+          : body.plantId === null ? { projectId: cur.projectId }
+          : { projectId: cur.projectId, plantId: cur.plantId };
+      }
+      const resolved = await resolveAssignment(req.user, request, { allowInactive: keepingOnly });
+      if (isAssignmentRejection(resolved)) return reject(res, resolved);
+      unlinkAll();
+      if (!resolved.project) $unset['controller.registration.project'] = '';
+      for (const [k, v] of Object.entries(assignmentFields(resolved))) {
+        delete $unset[`controller.registration.${k}`];
+        $set[`controller.registration.${k}`] = v;
+      }
+      linkedSite = !!resolved.site;
+    } else if (body.project === null) {
       $unset['controller.registration.project'] = '';   // cleared: the controller has no project
+      unlinkAll();
+      linkedSite = false;
     } else if (body.project !== undefined) {
       const project = await resolveProject(req.user, body.project);
       if ('status' in project) return reject(res, project);
       $set['controller.registration.project'] = project.project;
+      unlinkAll();   // a free-text label replaces any linked project
+      linkedSite = false;
     }
     const conflict = await findIdentityConflict(body.assetId, body.imei, String(device._id));
     if (conflict) return reject(res, conflict);
@@ -509,7 +603,10 @@ export const updateControllerRegistration = async (req: Request, res: Response) 
     if (body.assetId !== undefined) $set['controller.assetId'] = body.assetId;
     if (body.imei !== undefined) $set['gsm.imei'] = body.imei;
     if (body.communicationType !== undefined) $set['controller.registration.communicationType'] = body.communicationType;
-    if (body.siteName !== undefined) $set['controller.registration.siteName'] = body.siteName;
+    // A linked site supplies the site name; a typed name applies only without one.
+    if (body.siteName !== undefined && !linkedSite) {
+      $set['controller.registration.siteName'] = body.siteName;
+    }
     for (const key of OPTIONAL_FIELDS) {
       const value = body[key];
       if (value === undefined) continue;

@@ -13,6 +13,10 @@ export interface DashboardControllerRow {
   assetId: string | null;
   project: string | null;
   site: string | null;
+  /** Phase 2B hierarchy links (null on legacy controllers with text labels only). */
+  projectId?: string | null;
+  plantId?: string | null;
+  siteId?: string | null;
   link: LinkState;
   ageMs: number | null;
   presenceState: 'connected' | 'disconnected' | 'never_connected' | 'unavailable';
@@ -30,8 +34,9 @@ export interface ControllerSummary {
   activeSites: number;
 }
 
-const siteKey = (r: Pick<DashboardControllerRow, 'project' | 'site'>): string | null =>
-  r.site ? `${r.project ?? ''}␟${r.site}` : null;
+/** A linked site is identified by its id; legacy controllers by project + site text. */
+const siteKey = (r: Pick<DashboardControllerRow, 'project' | 'site' | 'siteId'>): string | null =>
+  r.siteId ? `id:${r.siteId}` : r.site ? `${r.project ?? ''}␟${r.site}` : null;
 
 export function summarizeControllers(rows: DashboardControllerRow[]): ControllerSummary {
   const sites = new Set<string>();

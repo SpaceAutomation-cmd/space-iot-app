@@ -6,7 +6,7 @@
  * unchanged). Link state uses the backend-provided telemetry age + local monotonic clock with
  * the backend thresholds — the same rules as the 4G Controllers page.
  */
-import { useId, useMemo, useState, type ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { Activity, AlertTriangle, BellRing, Building2, Cpu, HeartPulse, Network, Ticket, WifiOff } from 'lucide-react';
 import type { AppDispatch, RootState } from '@/store/store';
@@ -14,10 +14,12 @@ import { fetchControllerAlarms } from '@/store/slices/controllerSlice';
 import { useRole } from '@/hooks/useRole';
 import { canAcknowledgeAlarms } from '@/lib/controllerAlarms';
 import { ControllerAlarmsPanel } from '@/components/controllers/ControllerAlarmsPanel';
+import { HierarchyScopeFilter } from '@/components/hierarchy/HierarchyScopeFilter';
+import { isScoped, matchesScope, scopeLabel } from '@/lib/hierarchy';
 import { useMonotonicNow } from '@/hooks/useMonotonicNow';
 import { currentAgeMs, formatSignal, linkStateFromAge } from '@/lib/controllerStatus';
 import {
-  assessHealth, percent, projectsOf, summarizeControllers, type HealthAssessment,
+  assessHealth, percent, summarizeControllers, type HealthAssessment,
 } from '@/lib/dashboard';
 import { KpiTile, Panel, type KpiTone } from './KpiTile';
 import { ControllerOverview, type OverviewRow } from './ControllerOverview';
@@ -58,8 +60,9 @@ export function DashboardLiveSection({ inputs, leftSlot, rightSlot }: { inputs: 
   const dispatch = useDispatch<AppDispatch>();
   const { role } = useRole();
   const nowMono = useMonotonicNow(1000);
-  const [project, setProject] = useState('');
-  const projectId = useId();
+  // Phase 2B: global Project → Plant → Site filter (shared with the 4G Controllers registry).
+  const { scope, tree } = useSelector((s: RootState) => s.hierarchy);
+  const scoped = isScoped(scope);
   const scada = inputs.scadaEnabled;
 
   const allRows: OverviewRow[] = useMemo(() => entries.map((e) => {
@@ -70,6 +73,9 @@ export function DashboardLiveSection({ inputs, leftSlot, rightSlot }: { inputs: 
       name: e.device.name,
       assetId: e.device.controller?.assetId ?? null,
       project: reg?.project || null,
+      projectId: reg?.projectId ?? null,
+      plantId: reg?.plantId ?? null,
+      siteId: reg?.siteId ?? null,
       site: reg?.siteName || null,
       link: linkStateFromAge(ageMs, thresholds),
       ageMs,
@@ -80,8 +86,7 @@ export function DashboardLiveSection({ inputs, leftSlot, rightSlot }: { inputs: 
     };
   }), [entries, nowMono, thresholds]);
 
-  const projects = useMemo(() => projectsOf(allRows), [allRows]);
-  const rows = useMemo(() => (project ? allRows.filter((r) => r.project === project) : allRows), [allRows, project]);
+  const rows = useMemo(() => (scoped ? allRows.filter((r) => matchesScope(r, scope)) : allRows), [allRows, scope, scoped]);
   const controllersReady = scada && loaded && !error;
   const summary = useMemo(() => (controllersReady ? summarizeControllers(rows) : null), [controllersReady, rows]);
 
@@ -95,9 +100,9 @@ export function DashboardLiveSection({ inputs, leftSlot, rightSlot }: { inputs: 
 
   const names = useMemo(() => new Map(entries.map((e) => [e.device._id, e.device.name])), [entries]);
   const allowed = useMemo(() => new Set(rows.map((r) => r.id)), [rows]);
-  const feed = useMemo(() => (project ? activity.items.filter((a) => allowed.has(a.deviceId)) : activity.items), [activity.items, allowed, project]);
+  const feed = useMemo(() => (scoped ? activity.items.filter((a) => allowed.has(a.deviceId)) : activity.items), [activity.items, allowed, scoped]);
 
-  const projectAlarms = useMemo(() => (project ? alarms.items.filter((a) => allowed.has(a.deviceId)) : alarms.items), [alarms.items, allowed, project]);
+  const projectAlarms = useMemo(() => (scoped ? alarms.items.filter((a) => allowed.has(a.deviceId)) : alarms.items), [alarms.items, allowed, scoped]);
   const unackedAlarms = projectAlarms.filter((a) => !a.acknowledged);
   const criticalAlarms = unackedAlarms.filter((a) => a.severity === 'CRITICAL').length;
 
@@ -108,15 +113,14 @@ export function DashboardLiveSection({ inputs, leftSlot, rightSlot }: { inputs: 
 
   return (
     <>
-      {scada && projects.length > 0 && (
+      {scada && (
         <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor={projectId} className="text-xs font-medium text-muted-foreground">Project</label>
-          <select id={projectId} value={project} onChange={(e) => setProject(e.target.value)}
-            className="h-8 px-2 text-sm rounded-lg border border-border/60 bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-            <option value="">All projects</option>
-            {projects.map((p) => <option key={p} value={p}>{p}</option>)}
-          </select>
-          {project && <span className="text-xs text-muted-foreground">Controller KPIs, overview, controller alarms and activity are filtered; valve alarms, tickets and devices are not project-scoped.</span>}
+          <HierarchyScopeFilter />
+          {scoped && (
+            <span className="text-xs text-muted-foreground">
+              {scopeLabel(scope, tree) ?? 'Filtered'}: controller KPIs, overview, controller alarms and activity are filtered; valve alarms, tickets and devices are not.
+            </span>
+          )}
         </div>
       )}
 
