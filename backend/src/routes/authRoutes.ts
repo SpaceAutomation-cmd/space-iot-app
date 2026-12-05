@@ -8,7 +8,7 @@ import {
   setup2FA, verify2FA, disable2FA, login2FA,
 } from '../controllers/authController';
 import { auth } from '../middleware/auth';
-import { authLimiter, strictAuthLimiter } from '../middleware/rateLimiter';
+import { authLimiter, strictAuthLimiter, refreshLimiter } from '../middleware/rateLimiter';
 
 const router = express.Router();
 
@@ -27,7 +27,7 @@ router.post('/forgot-password', strictAuthLimiter, forgotPassword);
 router.post('/reset-password',  strictAuthLimiter, resetPassword);
 
 // ── Public — Token refresh ────────────────────────────────────────────────────
-router.post('/refresh',        authLimiter,       refreshTokens);
+router.post('/refresh',        refreshLimiter,    refreshTokens);
 
 // ── Public — 2FA login challenge ──────────────────────────────────────────────
 router.post('/login-2fa',      authLimiter,       login2FA);

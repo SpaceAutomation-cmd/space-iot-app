@@ -1,9 +1,10 @@
 'use client'
 
 import Link from 'next/link'
-import { useRef, useEffect, useState, useMemo } from 'react'
+import { useRef, useEffect, useState } from 'react'
 import { motion, useScroll, useTransform, useInView } from 'framer-motion'
 import { MainLayout } from '@/components/MainLayout'
+import { useHasStoredToken } from '@/hooks/useHasStoredToken'
 import {
   Activity,
   AlertTriangle,
@@ -299,7 +300,8 @@ export default function HomePage() {
   const heroOpacity    = useTransform(scrollYProgress, [0, 0.7], [1, 0])
   const mockupRotateX  = useTransform(scrollYProgress, [0, 0.5], [10, 0])
   const mockupY        = useTransform(scrollYProgress, [0, 1],   [0, 50])
-  const isLoggedIn = useMemo(() => typeof window !== 'undefined' && !!localStorage.getItem('token'), [])
+  // Hydration-safe: false on the server and first render, read from localStorage after mount (M5).
+  const isLoggedIn = useHasStoredToken()
 
   return (
     <MainLayout padNavbar={false}>

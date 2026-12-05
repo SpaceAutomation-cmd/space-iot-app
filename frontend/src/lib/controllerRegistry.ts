@@ -9,7 +9,12 @@ export const CONTROLLER_CONTROL_ROLES = ['super_admin', 'admin', 'engineer', 'su
 export const canManageControllers = (role: string | null | undefined): boolean =>
   !!role && (CONTROLLER_CONTROL_ROLES as readonly string[]).includes(role);
 
-export const COMMUNICATION_TYPES = ['4G', 'GSM'] as const;
+/** Mirrors backend CONTROLLER_ADMIN_ROLES: only these roles may DELETE a controller. */
+export const CONTROLLER_ADMIN_ROLES = ['super_admin', 'admin'] as const;
+export const canDeleteControllers = (role: string | null | undefined): boolean =>
+  !!role && (CONTROLLER_ADMIN_ROLES as readonly string[]).includes(role);
+
+export const COMMUNICATION_TYPES =['4G', 'GSM'] as const;
 export type CommunicationType = (typeof COMMUNICATION_TYPES)[number];
 
 export interface ControllerIoConfig { di: number; do: number; ai: number; ao: number }
@@ -105,7 +110,7 @@ const REQUIRED: Array<[RegistrationField, string]> = [
   ['model', 'Select a controller model.'],
   ['communicationType', 'Select a communication type.'],
   ['imei', 'IMEI is required.'],
-  ['project', 'Select a project.'],
+  // Project is optional (blank = no project).
   ['siteName', 'Site / location name is required.'],
 ];
 

@@ -46,10 +46,15 @@ import { socketAuth } from './middleware/socketAuth';
 import crypto from 'crypto';
 import controllerRoutes from './routes/controllerRoutes';
 import { controllerService, commandsEnabled, verifyControllerLogin } from './services/controllerService';
+import { controllerAlarmEngine } from './services/controllerAlarmEngine';
+import { isSmtpConfigured, sendAlarmEmail } from './services/emailService';
 import { createControllerAcl, applyControllerAcl } from './services/mqttAcl';
+import { internalBrokerHost, mqttAnonymousPolicy, mqttBindHost, verifyDeviceLogin } from './services/mqttBrokerPolicy';
+import { createCorsOriginCheck } from './utils/corsPolicy';
 import { attachControllerPresence } from './services/controllerPresence';
 import { readMqttTlsConfig, startMqttTlsListener } from './services/mqttTlsListener';
 import { registerControllerSocketHandlers } from './sockets/controllerSocket';
+import { registerResourceSocketHandlers } from './sockets/resourceSocket';
 import { subscribeControllerState, mqttJsSubscriber, controllerSubscriptionEnabled } from './services/controllerSubscription';
 
 // Credentials for the backend's own publisher on the LOCAL Aedes broker. Generated per
@@ -86,48 +91,8 @@ app.use(securityHeaders(isProduction));
 app.use(secureCookieFlags(isProduction));
 
 const corsOptions = {
-  origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
-    // Allow requests with no origin in development only (Postman, curl, server-to-server)
-    // In production, require an explicit Origin header to prevent CORS bypass
-    if (!origin) {
-      if (isProduction) return callback(new Error('CORS: origin header required in production'));
-      return callback(null, true);
-    }
-
-    // Production allowed origins
-    const productionOrigins = [
-      'https://iot.spaceautotech.com',
-      'https://www.iot.spaceautotech.com',
-      'https://api.spaceautotech.com',
-      config.frontendUrl
-    ].filter(Boolean);
-
-    // Development allowed origins
-    const developmentOrigins = [
-      'http://localhost:4000',
-      'http://127.0.0.1:4000',
-      config.frontendUrl
-    ].filter(Boolean);
-
-    const allowedOrigins = isProduction ? productionOrigins : [...productionOrigins, ...developmentOrigins];
-
-    // Allow local network IPs in development only
-    if (!isProduction && origin.match(/^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}):4000$/)) {
-      return callback(null, true);
-    }
-
-    // Allow all Vercel preview deployments (*.vercel.app)
-    if (origin.match(/^https:\/\/[a-zA-Z0-9-]+(\.vercel\.app)$/)) {
-      return callback(null, true);
-    }
-
-    if (allowedOrigins.includes(origin)) {
-      callback(null, true);
-    } else {
-      console.warn(`CORS blocked origin: ${origin}`);
-      callback(new Error('Not allowed by CORS'));
-    }
-  },
+  // Explicit allowlist only (utils/corsPolicy.ts): FRONTEND_URL + CORS_ORIGIN; no wildcards.
+  origin: createCorsOriginCheck(process.env, isProduction),
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-API-Key']
@@ -225,7 +190,8 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
 
         if (updatedDevice) {
           console.log(`Updated device status: ${updatedDevice._id} -> ${updatedDevice.status}`);
-          io.emit('deviceStatus', { deviceId: updatedDevice._id, status: updatedDevice.status });
+          // Owner-only (ownership-checked device room); previously broadcast to every socket.
+          io.to(`device_${updatedDevice._id}`).emit('deviceStatus', { deviceId: updatedDevice._id, status: updatedDevice.status });
         } else {
           const allDevices = await Device.find({}, 'mqttTopic');
           console.log(`No device found for: ${deviceId}. Available: ${allDevices.map(d => d.mqttTopic).join(', ')}`);
@@ -325,7 +291,8 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
               timestamp: new Date(),
             };
             io.to(`device_${updatedDevice._id}`).emit('deviceData', scadaPayload);
-            io.emit('deviceData', {
+            // Owner-only (ownership-checked device room); previously broadcast to every socket.
+            io.to(`device_${updatedDevice._id}`).emit('deviceData', {
               deviceId: updatedDevice._id,
               data: { temperature, humidity, value, timestamp: new Date() }
             });
@@ -571,8 +538,11 @@ async function setupMqtt() {
   } else {
     // Local Aedes broker (default for development)
     aedes = new Aedes();
-    // Authentication + ACL for the controllers/ namespace only. Other clients and topics
-    // behave exactly as before (see services/mqttAcl.ts).
+    // Authentication + ACL (services/mqttAcl.ts): the backend, 4G controllers and ESP32 devices
+    // (deviceId + apiKey) authenticate; anonymous clients are refused unless
+    // MQTT_ALLOW_ANONYMOUS_TELEMETRY=true (telemetry publish only, never commands).
+    const anonymousPolicy = mqttAnonymousPolicy(process.env);
+    const bindHost = mqttBindHost(process.env);
     // Optional public TLS listener (controllers only). Off unless MQTT_TLS_* are all set.
     const tlsConfig = readMqttTlsConfig(process.env);
     const tlsSockets = new WeakSet<object>();
@@ -583,6 +553,8 @@ async function setupMqtt() {
       internalPassword: INTERNAL_MQTT_PASSWORD,
       // Reason category only (owner diagnostics); the MQTT client always gets the same refusal.
       verifyController: verifyControllerLogin,
+      verifyDevice: verifyDeviceLogin,
+      anonymous: anonymousPolicy,
       onControllerAuthenticated: (client, controllerId, deviceId) => controllerService.presenceAuthenticated(client, controllerId, deviceId),
       onControllerAuthFailure: (failure) => controllerService.presenceAuthFailure(failure),
     });
@@ -628,10 +600,13 @@ async function setupMqtt() {
       }
     });
 
-    mqttServer.listen(config.mqttPort, '0.0.0.0', () => {
-      console.log(`MQTT Broker running on port ${config.mqttPort}`);
-      console.log(`  - Local:   mqtt://localhost:${config.mqttPort}`);
-      console.log(`  - Network: mqtt://0.0.0.0:${config.mqttPort}`);
+    // Plaintext listener: 127.0.0.1 unless MQTT_BIND_HOST says otherwise (never 0.0.0.0 by accident).
+    mqttServer.listen(config.mqttPort, bindHost, () => {
+      console.log(`MQTT Broker running on ${bindHost}:${config.mqttPort} (plaintext)`);
+      if (bindHost === '0.0.0.0' || bindHost === '::') {
+        console.warn('[MQTT] Plaintext listener is reachable from the network (MQTT_BIND_HOST). Use only on a trusted LAN or behind a firewall.');
+      }
+      console.log(`  - Anonymous clients: ${anonymousPolicy === 'deny' ? 'refused' : 'TELEMETRY ONLY (MQTT_ALLOW_ANONYMOUS_TELEMETRY=true)'}`);
     });
 
     if (tlsConfig.enabled) {
@@ -671,7 +646,8 @@ async function setupMqtt() {
 
     // Create MQTT client for PUBLISHING only
     setTimeout(() => {
-      mqttClient = mqtt.connect(`mqtt://localhost:${config.mqttPort}`, {
+      // Connect to the address actually bound ('localhost' may resolve to ::1 and miss 127.0.0.1).
+      mqttClient = mqtt.connect(`mqtt://${internalBrokerHost(bindHost)}:${config.mqttPort}`, {
         reconnectPeriod: 1000,
         connectTimeout: 5000,
         clientId: INTERNAL_MQTT_CLIENT_ID,
@@ -740,73 +716,11 @@ io.on('connection', (socket) => {
   // 4G controller rooms — ownership-checked joins only.
   registerControllerSocketHandlers(socket);
 
-  socket.on('joinDevice', async (deviceId: string) => {
-    try {
-      const device = await Device.findById(deviceId).select('owner').lean();
-      if (!device || device.owner?.toString() !== socket.data.userId) return;
-      socket.join(`device_${deviceId}`);
-    } catch {
-      // silently ignore invalid deviceId
-    }
-  });
+  // Device / network-device / manifold / TTN rooms and manifold status — ownership-checked
+  // (sockets/resourceSocket.ts). Room names and payloads are unchanged.
+  registerResourceSocketHandlers(socket);
 
-  socket.on('joinNetworkDevice', (id: string) => {
-    socket.join(`netdev-${id}`);
-  });
-
-  socket.on('leaveNetworkDevice', (id: string) => {
-    socket.leave(`netdev-${id}`);
-  });
-
-  socket.on('requestDeviceStatus', async (deviceId) => {
-    try {
-      const device = await Device.findById(deviceId);
-      if (device) {
-        socket.emit('deviceStatus', { deviceId: device._id, status: device.status });
-      }
-    } catch (error) {
-      console.error(`Error getting device status for ${deviceId}:`, error);
-    }
-  });
-
-  socket.on('joinManifold', (manifoldId) => {
-    socket.join(`manifold-${manifoldId}`);
-  });
-
-  socket.on('leaveManifold', (manifoldId) => {
-    socket.leave(`manifold-${manifoldId}`);
-  });
-
-  // TTN Socket.io rooms
-  socket.on('joinTTNApplication', (applicationId) => {
-    socket.join(`ttn-${applicationId}`);
-    console.log(`Socket joined TTN application room: ttn-${applicationId}`);
-  });
-
-  socket.on('leaveTTNApplication', (applicationId) => {
-    socket.leave(`ttn-${applicationId}`);
-    console.log(`Socket left TTN application room: ttn-${applicationId}`);
-  });
-
-  socket.on('requestManifoldStatus', async (manifoldId) => {
-    try {
-      const manifold = await Manifold.findById(manifoldId);
-      if (manifold) {
-        const valves = await Valve.find({ manifoldId: manifold._id }).sort({ valveNumber: 1 });
-        socket.emit('manifoldStatus', {
-          manifoldId: manifold.manifoldId,
-          valves: valves.map(v => ({
-            valveNumber: v.valveNumber,
-            status: v.operationalData.currentStatus,
-            mode: v.operationalData.mode
-          })),
-          timestamp: new Date()
-        });
-      }
-    } catch (error) {
-      console.error(`Error getting manifold status for ${manifoldId}:`, error);
-    }
-  });
+  // requestDeviceStatus is handled (ownership-checked) in sockets/resourceSocket.ts.
 
   socket.on('disconnect', () => {
     console.log('User disconnected');
@@ -909,8 +823,14 @@ async function startServer() {
     if (!client) return false;
     return typeof client.connected === 'function' ? !!client.connected() : !!client.connected;
   };
+  // Phase 2A alarm engine: room-scoped events; e-mail only with real SMTP (never the test fallback).
+  controllerAlarmEngine.init({
+    emit: (room, event, data) => { io.to(room).emit(event, data); },
+    notify: isSmtpConfigured() ? (alarm, recipient) => sendAlarmEmail(recipient.email, alarm) : null,
+  });
   controllerService.init({
     isBrokerConnected,
+    alarms: controllerAlarmEngine,
     emit: (room, event, data) => { io.to(room).emit(event, data); },
     publish: (topic, payload) => new Promise<void>((resolve, reject) => {
       if (!isBrokerConnected()) return reject(new Error('MQTT client not connected'));

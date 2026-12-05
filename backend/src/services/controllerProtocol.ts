@@ -168,9 +168,35 @@ export interface ControllerTelemetry extends ControllerState {
   firmwareVersion?: string;
   rssiDbm?: number;
   csq?: number;
+  /** Network operator name from `AT+COPS?` (`op`). */
+  operator?: string;
+  /** Modem supply voltage in millivolts from `AT+CBC` (`vbat_mv`). */
+  supplyMv?: number;
   /** Firmware wire-protocol version (`proto`). Absent = 1 (prototype: text commands, no ACK). */
   protocolVersion?: number;
 }
+
+/** Latest cellular diagnostics seen in telemetry (kept in memory only; never invented). */
+export interface ControllerCellular {
+  rssiDbm?: number;
+  csq?: number;
+  operator?: string;
+  supplyMv?: number;
+}
+
+/** The cellular fields present in one telemetry message, or null when it reported none. */
+export function cellularFrom(t: ControllerTelemetry): ControllerCellular | null {
+  const out: ControllerCellular = {};
+  if (t.rssiDbm !== undefined) out.rssiDbm = t.rssiDbm;
+  if (t.csq !== undefined) out.csq = t.csq;
+  if (t.operator !== undefined) out.operator = t.operator;
+  if (t.supplyMv !== undefined) out.supplyMv = t.supplyMv;
+  return Object.keys(out).length ? out : null;
+}
+
+export const OPERATOR_REGEX =/^[A-Za-z0-9][\w .&+()'-]{0,31}$/;
+export const SUPPLY_MV_MIN = 2500;
+export const SUPPLY_MV_MAX = 30000;
 
 export type TelemetryParseResult =
   | { ok: true; telemetry: ControllerTelemetry }
@@ -245,7 +271,59 @@ export function parseTelemetry(raw: Buffer | string): TelemetryParseResult {
   if (typeof d.proto === 'number' && Number.isInteger(d.proto) && d.proto >= 1 && d.proto <= MAX_PROTOCOL_VERSION) {
     telemetry.protocolVersion = d.proto;
   }
+  if (typeof d.op === 'string' && OPERATOR_REGEX.test(d.op.trim())) telemetry.operator = d.op.trim();
+  if (typeof d.vbat_mv === 'number' && Number.isInteger(d.vbat_mv) && d.vbat_mv >= SUPPLY_MV_MIN && d.vbat_mv <= SUPPLY_MV_MAX) {
+    telemetry.supplyMv = d.vbat_mv;
+  }
   return { ok: true, telemetry };
+}
+
+// ─── Channel configuration (tags, units, scaling, DO feedback) ───────────────
+// Display metadata plus (Phase 2A) alarm rules. It never changes what the firmware reports, how
+// telemetry is validated or how commands are confirmed; the raw volts stay the stored and
+// confirmed values. Engineering values are computed from the reported terminal volts, in the UI
+// for display and in services/controllerAlarmRules.ts for alarm evaluation (same formula).
+
+export const CHANNEL_TAG_MAX = 40;
+export const CHANNEL_STATE_TEXT_MAX = 20;
+export const CHANNEL_UNIT_MAX = 12;
+
+export const CHANNEL_ALARM_MESSAGE_MAX = 120;
+/** DI alarm state: alarm while the input is HIGH, while it is LOW, or never. */
+export const DI_ALARM_STATES = ['HIGH', 'LOW', 'NONE'] as const;
+export type DiAlarmState = (typeof DI_ALARM_STATES)[number];
+/** Severities an engineer may pick for a DI alarm (subset of alarmDomain ALARM_SEVERITIES). */
+export const DI_ALARM_SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'WARNING'] as const;
+export type DiAlarmSeverity = (typeof DI_ALARM_SEVERITIES)[number];
+
+export interface DigitalInputChannel {
+  tag?: string; onText?: string; offText?: string;
+  /** Phase 2A alarm rule. Absent / NONE = no alarm. */
+  alarmOnState?: DiAlarmState;
+  alarmSeverity?: DiAlarmSeverity;
+  alarmMessage?: string;
+}
+export interface DigitalOutputChannel { tag?: string; /** 1-based DI that confirms this output's equipment is running. */ feedbackDi?: number }
+export interface AnalogInputChannel {
+  tag?: string;
+  unit?: string;
+  /** Linear scaling: terminal volts inMin…inMax map to outMin…outMax. All four or none. */
+  inMin?: number; inMax?: number; outMin?: number; outMax?: number;
+  decimals?: number;
+  /**
+   * Phase 2A alarm limits, in ENGINEERING units (the scaled value; volts when unscaled).
+   * Each limit is optional; set ones must be ordered lowLow < low < high < highHigh.
+   * deadband (>= 0): an active limit alarm clears only once the value is back past the limit
+   * by more than the deadband. Nothing is evaluated unless alarmsEnabled is true.
+   */
+  alarmsEnabled?: boolean;
+  lowLow?: number; low?: number; high?: number; highHigh?: number;
+  deadband?: number;
+}
+export interface ControllerChannels {
+  di: DigitalInputChannel[];
+  do: DigitalOutputChannel[];
+  ai: AnalogInputChannel[];
 }
 
 // ─── Firmware protocol v2: command IDs and acknowledgements ──────────────────

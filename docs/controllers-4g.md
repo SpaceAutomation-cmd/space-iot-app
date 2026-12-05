@@ -11,8 +11,10 @@ Backend integration for the 4DI / 4DO / 2AI / 2AO cellular I/O controller.
 > The **prototype** firmware uses a public, unauthenticated, plaintext broker
 > (`broker.emqx.io:1883`) and **must not** be connected to production or field equipment.
 > Use the repository firmware instead.
-> The SpaceIoT web UI is **monitoring-only**: it shows the command lifecycle but has no
-> controls that drive outputs.
+> The detail page offers **DO ON/OFF buttons to control roles only**, each behind a
+> confirmation dialog. They call the same `POST /api/controllers/:id/commands`, so they do
+> nothing while `CONTROLLER_COMMANDS_ENABLED` is off (the buttons are shown disabled with the
+> reason). There are no AO setpoint controls. Operators and viewers see monitoring only.
 
 ---
 
@@ -39,7 +41,7 @@ backend/src/server.ts handleMqttMessage ──► services/controllerService.ts
   ▲
 REST /api/controllers  (auth → owner → control role → rate limit → validation → audit)
   ▲
-Next.js UI (Registry, D2 detail: telemetry, diagnostics, presence, command history — read-only)
+Next.js UI (Registry, D2 detail: telemetry, diagnostics, presence, command history; channel config + confirmed DO buttons for control roles)
 ```
 
 No browser ever connects to MQTT or receives broker credentials.
@@ -109,6 +111,11 @@ controller type, so there are no status, LWT or firmware-update topics.
 | `fw` | string `[\w.+-]{1,32}` | firmware version | optional |
 | `proto` | integer 1…9 | wire protocol; absent = 1 | optional |
 | `csq`, `rssi_dbm` | integer | `AT+CSQ` 0…31 (99 = unknown); dBm = −113 + 2·csq | optional |
+| `op` | string, 1–32 of letters, digits, space `. & + ( ) ' - _` | network operator, `AT+COPS?` (firmware 2.1.0+) | optional |
+| `vbat_mv` | integer 2500…30000 | modem supply voltage in mV, `AT+CBC` (firmware 2.1.0+) | optional |
+
+The latest `csq`/`rssi_dbm`/`op`/`vbat_mv` are kept **in backend memory only** and returned as
+`live.cellular` in REST snapshots (null until the first report after a backend restart).
 
 Validation is strict, the payload must be ≤ 1 KB, and optional fields are used only when well-formed. Values are never invented.
 - **Invalid payloads:** dropped and counted (`rejectedTelemetryCount`). They don't update last-seen or status.
@@ -259,21 +266,37 @@ Credential rotation returns 400 in this mode — rotate the certificate in AWS I
 | `GET /projects` | any authenticated user | projects the caller may assign (`scope: all` or `own`) |
 | `POST /` | owner + control role, 10/hour/user | register; **no credentials** issued or returned |
 | `GET /:id` | owner | detail, link state, backend broker status, open commands, `commandsEnabled` |
+| `DELETE /:id` | **admin / super_admin**, any owner, 60/hour/user | delete (below); role checked before lookup (non-admins get 403 for any id) |
 | `PATCH /:id` | owner + control role, 60/hour/user | edit registration metadata; the model, IO and MQTT identity are immutable |
+| `PUT /:id/channels` | owner + control role, 60/hour/user | channel display configuration (below) |
 | `POST /:id/commands` | owner + control role, 20/min/user | `{channel, value, clientRequestId}`; 202 = accepted, **not** confirmed |
 | `GET /:id/commands?limit≤200` | owner | audit |
 | `GET /:id/telemetry?from&to&limit≤2000` | owner | history |
 | `POST /:id/credentials/rotate` | owner + control role, 5/hour/user | not in AWS mode |
 
+**Channel configuration** (`PUT /:id/channels`, stored in `controller.channels`) is display
+metadata only. It never changes telemetry validation, stored values or command confirmation.
+Body: `{ di: [4 × {tag?, onText?, offText?}], do: [4 × {tag?, feedbackDi?}], ai: [2 × {tag?, unit?,
+inMin?, inMax?, outMin?, outMax?, decimals?}] }`. Array lengths must equal the model's IO counts;
+blank text / `null` numbers clear a value; AI scaling needs all four numbers (input in terminal
+volts, `inMax > inMin`, `outMax ≠ outMin`) or none; `feedbackDi` is 1…number of DIs. The UI shows
+a DO's equipment as running **only** when its feedback DI is HIGH.
+
 Edits: `PUT /api/network-devices/:id` (allowlist — controllers may change only name,
 description, tags and `gsm.iccid/apn/networkType`; an unchanged `gsm.imei` is accepted, but
-changing it returns 400 `IMEI_CHANGE_NOT_ALLOWED`. IMEI changes go through `PATCH /api/controllers/:id`). Delete:
-`DELETE /api/network-devices/:id` (controllers require a control role; open commands are
-cancelled, sockets removed from the room). `PATCH /api/network-devices/:id/status` is
+changing it returns 400 `IMEI_CHANGE_NOT_ALLOWED`. IMEI changes go through `PATCH /api/controllers/:id`). **Delete** (`DELETE /api/controllers/:id`; the legacy `DELETE /api/network-devices/:id`
+applies the same admin-only rule and cleanup to controllers):
+- the device document and its MQTT password hash are deleted, so the controller can no longer log in;
+- local broker: the live MQTT session is closed. `cloud` / `aws`: the response's `brokerNote`
+  names the credential / Thing to remove on the external broker by hand;
+- open commands become `CANCELLED / device_deleted`; command records are kept (audit) and
+  telemetry history expires by its 30-day TTL;
+- `controllerDeleted { deviceId }` is emitted to the controller's room, then the room is emptied;
+- `CONTROLLER_DELETED` is logged (user, time, `controllerId`, `assetId`, `ownerId`, `sessionClosed`). `PATCH /api/network-devices/:id/status` is
 refused for controllers.
 
 Not owned / not a controller → **404** (existence is not revealed). Admins have no access
-to other users' controllers. Control roles: `super_admin, admin, engineer, supervisor,
+to other users' controllers, except `DELETE /api/controllers/:id`. Control roles: `super_admin, admin, engineer, supervisor,
 ews, ows`. `operator` is view-only.
 
 ## 6. Socket.io
@@ -281,9 +304,9 @@ ews, ows`. `operator` is view-only.
 - `joinController(deviceId, ack)` — joins `controller:{deviceId}` only if the user is
   active, email-verified where required, and owns the controller. Ack carries a snapshot.
 - `leaveController(deviceId)`.
-- Server → room only: `controllerTelemetry` (incl. `protocolVersion`), `controllerStatus`,
+- Server → room only: `controllerTelemetry` (incl. `protocolVersion`, optional `rssiDbm`/`csq`/`operator`/`supplyMv`), `controllerStatus`,
   `controllerCommandUpdate` (incl. ACKNOWLEDGED / REJECTED, `ackedAt`, `rejectCode`),
-  `controllerPresence` (D3.3, `{ deviceId, presence }`). Never broadcast globally.
+  `controllerPresence` (D3.3, `{ deviceId, presence }`), `controllerDeleted` (`{ deviceId }`). Never broadcast globally.
 
 ## 7. Link state thresholds
 
@@ -350,6 +373,42 @@ Sample written on DI/DO/AO change (**at most once per 5 s**), on reboot, otherwi
 
 Latest-state snapshot updates on `NetworkDevice` are bounded the same way (state changes at
 most every 5 s, otherwise every 30 s).
+
+## 8a. Process alarms (Phase 2A)
+
+Alarm rules live in the channel configuration (`PUT /api/controllers/:id/channels`) and are
+evaluated by the backend (`services/controllerAlarmEngine.ts`) on **every accepted telemetry
+packet**, in engineering units (the same linear scaling the UI shows; volts when unscaled).
+
+| Rule | Fields | Alarm code | Default severity |
+|---|---|---|---|
+| AI High-High / High | `highHigh`, `high` | `CONTROLLER_AI_HIGH_HIGH` / `CONTROLLER_AI_HIGH` | CRITICAL / MEDIUM |
+| AI Low / Low-Low | `low`, `lowLow` | `CONTROLLER_AI_LOW` / `CONTROLLER_AI_LOW_LOW` | MEDIUM / CRITICAL |
+| DI state | `alarmOnState` HIGH / LOW / NONE, `alarmSeverity`, `alarmMessage` | `CONTROLLER_DI_ALARM` | as configured (default HIGH) |
+
+- **AI limits** are only evaluated while `alarmsEnabled` is true. Set limits must be ordered
+  LL < L < H < HH. Each limit is its own alarm (HH and H can both be active).
+- **Deadband (hysteresis):** a limit alarm raises when the value reaches the limit (≥ H, ≤ L) and
+  clears only once the value is back past the limit by more than `deadband`.
+- **Lifecycle** (shared reducer `services/alarmDomain.ts`): `ACTIVE_UNACK` → `ACTIVE_ACK` → `CLOSED`
+  when it clears, or `ACTIVE_UNACK` → `CLEARED_UNACK` → `CLOSED` when acknowledged. A cleared alarm
+  stays listed until acknowledged. One open episode per condition (fingerprint), stored in the
+  `alarms` collection. Writes happen only on transitions, never per packet.
+- **Roles:** changing alarm rules needs engineer / admin / super_admin (`ALARM_CONFIG_FORBIDDEN`
+  otherwise; other control roles may still edit names and units). Acknowledge / resolve need a
+  control role, like valve alarms. Listing is owner-scoped for every role.
+- **API:** `GET /api/controllers/alarms?deviceId&severity&status&from&to&limit` (status: `open`
+  default, `active`, `unacknowledged`, `history`, `all` or lifecycle values);
+  `POST /api/controllers/alarms/:alarmId/acknowledge` and `/resolve` (`{ note? }`; resolve returns
+  409 `ALARM_STILL_ACTIVE` while the condition is present).
+- **Live:** `controllerAlarm` `{ deviceId, effect, alarm }` to `controller:{deviceId}` only.
+- **E-mail:** CRITICAL and HIGH raises are e-mailed to the controller owner **only when real SMTP
+  is configured** (`SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`; the Ethereal fallback is never used for
+  alarms). At most one e-mail per condition per `ALARM_EMAIL_COOLDOWN_MINUTES` (default 30, checked
+  against the database so it survives restarts) and at most 20 per owner per hour.
+- **Audit:** `CONTROLLER_ALARM_CONFIG_CHANGED` (before/after rules), `CONTROLLER_ALARM_ACKNOWLEDGED`,
+  `CONTROLLER_ALARM_RESOLVED` (before/after status). Deleting a controller closes its open alarms.
+- Like the rest of the controller runtime, the engine is **single backend instance only**.
 
 ## 9. Security events (ActivityLog, module `controllers`)
 

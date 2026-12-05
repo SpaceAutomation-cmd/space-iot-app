@@ -2,7 +2,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  canManageControllers, isValidImei, ASSET_ID_PATTERN, normalizeAssetId, formatIoSummary, matchesAnyField,
+  canManageControllers, canDeleteControllers, isValidImei, ASSET_ID_PATTERN, normalizeAssetId, formatIoSummary, matchesAnyField,
   validateRegistrationForm, buildRegistrationPayload, EMPTY_REGISTRATION_FORM, describeCredentials, maskSecret, listIdentity,
 } from '../src/lib/controllerRegistry.ts';
 
@@ -17,6 +17,11 @@ describe('roles and identifiers', () => {
   test('control roles may manage; operator and viewer may not', () => {
     for (const r of ['super_admin', 'admin', 'engineer', 'supervisor', 'ews', 'ows']) assert.equal(canManageControllers(r), true, r);
     for (const r of ['operator', 'viewer', '', null, undefined]) assert.equal(canManageControllers(r), false, String(r));
+  });
+
+  test('only admin and super_admin may delete controllers', () => {
+    for (const r of ['super_admin', 'admin']) assert.equal(canDeleteControllers(r), true, r);
+    for (const r of ['engineer', 'supervisor', 'ews', 'ows', 'operator', 'viewer', '', null, undefined]) assert.equal(canDeleteControllers(r), false, String(r));
   });
 
   test('IMEI requires 15 digits and a valid Luhn check digit', () => {
@@ -51,9 +56,25 @@ describe('form validation', () => {
   });
 
   test('each required field is reported when empty', () => {
-    for (const f of ['name', 'assetId', 'model', 'communicationType', 'imei', 'project', 'siteName']) {
+    for (const f of ['name', 'assetId', 'model', 'communicationType', 'imei', 'siteName']) {
       assert.ok(validateRegistrationForm({ ...valid, [f]: '  ' })[f], f);
     }
+  });
+
+  test('project is optional: an empty project is valid; other required fields still fail', () => {
+    assert.deepEqual(validateRegistrationForm({ ...valid, project: '' }), {});
+    const errs = validateRegistrationForm({ ...valid, project: '', name: '', imei: '' });
+    assert.equal(errs.project, undefined);
+    assert.ok(errs.name && errs.imei);
+    assert.ok(validateRegistrationForm({ ...valid, project: 'x'.repeat(81) }).project, 'length limit still applies');
+  });
+
+  test('payload: create omits a blank project; edit sends "" (clear) only when it changed', () => {
+    const created = buildRegistrationPayload({ ...valid, project: '' });
+    assert.equal('project' in created, false);
+    assert.equal(buildRegistrationPayload(valid).project, valid.project);
+    assert.equal(buildRegistrationPayload({ ...valid, project: '' }, valid).project, '', 'cleared on edit');
+    assert.equal('project' in buildRegistrationPayload({ ...valid, name: 'Renamed' }, valid), false, 'unchanged project not sent');
   });
 
   test('format, range and pairing rules', () => {

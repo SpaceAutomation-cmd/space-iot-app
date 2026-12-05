@@ -5,6 +5,7 @@
 
 import express from 'express';
 import { auth } from '../middleware/auth';
+import { requireEquipmentControlRole } from '../middleware/authorize';
 import {
   getApplications,
   getApplication,
@@ -63,7 +64,7 @@ router.get('/applications/:applicationId/uplinks', getUplinks);
 router.get('/applications/:applicationId/devices/:deviceId/uplinks', getUplinks);
 
 // Downlink routes
-router.post('/applications/:applicationId/devices/:deviceId/downlink', sendDownlink);
+router.post('/applications/:applicationId/devices/:deviceId/downlink', requireEquipmentControlRole('ttn', 'downlink'), sendDownlink);
 router.get('/applications/:applicationId/downlinks', getDownlinks);
 router.get('/applications/:applicationId/devices/:deviceId/downlinks', getDownlinks);
 

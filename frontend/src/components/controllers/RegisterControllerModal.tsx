@@ -197,11 +197,10 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
             <fieldset className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <legend className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-2">Assignment</legend>
               {field('project', 'Project', {
-                required: true,
-                hint: projectScope === 'own' ? 'You can assign controllers to your own project only.' : undefined,
+                hint: projectScope === 'own' ? 'Optional. You can assign controllers to your own project only.' : 'Optional.',
                 children: (
                   <select id={`${titleId}-project`} value={values.project} onChange={set('project')} disabled={!projects} className={selectCls} aria-invalid={!!errors.project}>
-                    <option value="">{projects ? (projectOptions.length ? 'Select a project…' : 'No projects available') : 'Loading…'}</option>
+                    <option value="">{projects ? 'No project' : 'Loading…'}</option>
                     {projectOptions.map((p) => <option key={p} value={p}>{p}</option>)}
                   </select>
                 ),
@@ -212,7 +211,7 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
             </fieldset>
             {projects && projects.length === 0 && (
               <p className="text-xs text-amber-700 dark:text-amber-400">
-                {projectScope === 'own' ? 'Your account has no project assigned. Ask an administrator to assign one before registering controllers.' : 'No projects exist yet. Assign a project to a user first.'}
+                {projectScope === 'own' ? 'Your account has no project assigned, so controllers are registered without a project. Ask an administrator if you need one.' : 'No projects exist yet, so controllers are registered without a project.'}
               </p>
             )}
 

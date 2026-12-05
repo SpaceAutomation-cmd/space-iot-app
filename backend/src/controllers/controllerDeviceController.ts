@@ -18,8 +18,12 @@ import {
   CONTROLLER_MODELS, CONTROLLER_MODEL_CATALOG, AO_MAX_V, AO_MIN_V, AO_CONFIRM_TOLERANCE_V, COMMAND_TIMEOUT_MS,
   LIVE_MAX_AGE_MS, OFFLINE_AFTER_MS, HISTORY_INTERVAL_MS, HISTORY_RETENTION_DAYS,
   ASSET_ID_REGEX, commandTopic, stateTopic, ioConfigForModel, isValidImei, normalizeAssetId,
+  CHANNEL_TAG_MAX, CHANNEL_STATE_TEXT_MAX, CHANNEL_UNIT_MAX, CHANNEL_ALARM_MESSAGE_MAX, DI_ALARM_STATES, DI_ALARM_SEVERITIES,
+  controllerRoom,
 } from '../services/controllerProtocol';
+import { controllerAlarmEngine } from '../services/controllerAlarmEngine';
 import { User } from '../models/User';
+import { ActivityLog } from '../models/ActivityLog';
 import { generateControllerId, generateMqttPassword, hashSecret } from '../services/controllerCredentials';
 import { controllerService, ControllerServiceError, publicCommand } from '../services/controllerService';
 import { logActivity } from '../utils/logActivity';
@@ -80,7 +84,8 @@ const registerSchema = z.object({
   model: fieldSchemas.model,
   communicationType: fieldSchemas.communicationType,
   imei: fieldSchemas.imei,
-  project: fieldSchemas.project,
+  // Optional: omitted, null or blank = no project. When given, the project rules below still apply.
+  project: z.preprocess((v) => (v === null ? undefined : v), optionalOnCreate(fieldSchemas.project)),
   siteName: fieldSchemas.siteName,
   simNumber: optionalOnCreate(fieldSchemas.simNumber),
   simProvider: optionalOnCreate(fieldSchemas.simProvider),
@@ -100,7 +105,7 @@ const updateSchema = z.object({
   assetId: fieldSchemas.assetId.optional(),
   communicationType: fieldSchemas.communicationType.optional(),
   imei: fieldSchemas.imei.optional(),
-  project: fieldSchemas.project.optional(),
+  project: clearable(fieldSchemas.project),   // omitted = unchanged; null or blank = removed
   siteName: fieldSchemas.siteName.optional(),
   simNumber: clearable(fieldSchemas.simNumber),
   simProvider: clearable(fieldSchemas.simProvider),
@@ -115,6 +120,62 @@ const updateSchema = z.object({
   .refine((b) => (b.latitude === undefined) === (b.longitude === undefined) && (b.latitude === null) === (b.longitude === null), {
     message: 'Latitude and longitude must be changed together', path: ['latitude'],
   });
+
+// Channel configuration (display only). Blank text = not set. Array lengths are checked
+// against the controller model's IO counts in the handler.
+const optText = (max: number) => z.preprocess(blankToUndefined, z.string().trim().max(max).optional());
+const optNumber = (s: z.ZodNumber) => z.preprocess((v) => (v === null || isBlank(v) ? undefined : v), s.optional());
+const SCALE_LIMIT = 1e9;
+const scaleNumber = z.number().min(-SCALE_LIMIT).max(SCALE_LIMIT);
+
+const optEnum = <T extends readonly [string, ...string[]]>(values: T) =>
+  z.preprocess((v) => (v === null || isBlank(v) ? undefined : v), z.enum(values).optional());
+const LIMIT_FIELDS = ['lowLow', 'low', 'high', 'highHigh'] as const;
+
+const channelsSchema = z.object({
+  di: z.array(z.object({
+    tag: optText(CHANNEL_TAG_MAX),
+    onText: optText(CHANNEL_STATE_TEXT_MAX),
+    offText: optText(CHANNEL_STATE_TEXT_MAX),
+    // Phase 2A alarm rule (engineer / admin only — see updateControllerChannels).
+    alarmOnState: optEnum(DI_ALARM_STATES),
+    alarmSeverity: optEnum(DI_ALARM_SEVERITIES),
+    alarmMessage: optText(CHANNEL_ALARM_MESSAGE_MAX),
+  }).strict()).max(64),
+  do: z.array(z.object({
+    tag: optText(CHANNEL_TAG_MAX),
+    feedbackDi: optNumber(z.number().int().min(1).max(64)),
+  }).strict()).max(64),
+  ai: z.array(z.object({
+    tag: optText(CHANNEL_TAG_MAX),
+    unit: optText(CHANNEL_UNIT_MAX),
+    inMin: optNumber(scaleNumber),
+    inMax: optNumber(scaleNumber),
+    outMin: optNumber(scaleNumber),
+    outMax: optNumber(scaleNumber),
+    decimals: optNumber(z.number().int().min(0).max(4)),
+    // Phase 2A alarm limits in engineering units (engineer / admin only).
+    alarmsEnabled: z.preprocess((v) => (v === null ? undefined : v), z.boolean().optional()),
+    lowLow: optNumber(scaleNumber),
+    low: optNumber(scaleNumber),
+    high: optNumber(scaleNumber),
+    highHigh: optNumber(scaleNumber),
+    deadband: optNumber(z.number().min(0).max(SCALE_LIMIT)),
+  }).strict()
+    .refine((c) => [c.inMin, c.inMax, c.outMin, c.outMax].every((v) => v === undefined) || [c.inMin, c.inMax, c.outMin, c.outMax].every((v) => v !== undefined), {
+      message: 'Scaling needs all four values (input min/max and output min/max) or none',
+    })
+    .refine((c) => c.inMin === undefined || (c.inMax as number) > c.inMin, { message: 'Input max must be greater than input min' })
+    .refine((c) => c.outMin === undefined || c.outMax !== c.outMin, { message: 'Output min and max must differ' })
+    .refine((c) => {
+      const set = LIMIT_FIELDS.map((k) => c[k]).filter((v): v is number => v !== undefined);
+      return set.every((v, i) => i === 0 || v > set[i - 1]);
+    }, { message: 'Alarm limits must be ordered Low-Low < Low < High < High-High' })
+    .refine((c) => c.alarmsEnabled !== true || LIMIT_FIELDS.some((k) => c[k] !== undefined), {
+      message: 'Enable alarms only with at least one limit (LL, L, H or HH)',
+    })
+  ).max(64),
+}).strict();
 
 const commandSchema = z.object({
   channel: z.string().max(8),
@@ -198,6 +259,69 @@ export const listControllers = async (req: Request, res: Response) => {
   } catch (error) {
     console.error('listControllers error:', error);
     res.status(500).json({ error: 'Failed to list controllers' });
+  }
+};
+
+// ─── Activity feed (dashboard) ───────────────────────────────────────────────
+
+const ACTIVITY_ACTION_REGEX = /^CONTROLLER_[A-Z_]{2,40}$/;
+const SAFE_CODE_REGEX = /^[A-Za-z0-9_]{1,40}$/;
+const ACTIVITY_MAX = 50;
+
+/** Whitelist of activity details that may reach the browser (no IDs of users, no emails, no secrets). */
+export function publicActivityDetails(details: unknown): Record<string, unknown> {
+  if (!details || typeof details !== 'object') return {};
+  const d = details as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  if (typeof d.channel === 'string' && /^(DI|DO|AI|AO)([1-9]|[1-5][0-9]|6[0-4])$/.test(d.channel)) out.channel = d.channel;
+  if (typeof d.requestedValue === 'number' && Number.isFinite(d.requestedValue)) out.requestedValue = d.requestedValue;
+  for (const k of ['code', 'disconnectReason', 'authFailureReason', 'reason', 'severity'] as const) {
+    if (typeof d[k] === 'string' && SAFE_CODE_REGEX.test(d[k] as string)) out[k] = d[k];
+  }
+  if (d.summary === true) out.summary = true;
+  if (d.flapping === true) out.flapping = true;
+  if (d.counts && typeof d.counts === 'object') {
+    const counts: Record<string, number> = {};
+    for (const [k, v] of Object.entries(d.counts as Record<string, unknown>)) {
+      if (/^[a-z_]{1,32}$/.test(k) && typeof v === 'number' && Number.isInteger(v) && v >= 0) counts[k] = v;
+    }
+    if (Object.keys(counts).length) out.counts = counts;
+  }
+  return out;
+}
+
+/**
+ * GET /api/controllers/activity?limit≤50 — latest controller events for the caller's OWN
+ * controllers only (ownership via NetworkDevice.owner, never via the log's actor). Returns no
+ * user names, e-mails or user IDs; the actor is reduced to 'system' | 'user'.
+ */
+export const listControllerActivity = async (req: Request, res: Response) => {
+  try {
+    const limit = Math.min(ACTIVITY_MAX, Math.max(1, Number(req.query.limit) || 30));
+    const owned = await NetworkDevice.find(
+      { owner: req.user._id, 'controller.controllerId': { $exists: true } }, { _id: 1, name: 1 },
+    );
+    const names = new Map(owned.map((d: any) => [String(d._id), String(d.name ?? '')]));
+    if (names.size === 0) return res.json({ activity: [] });
+    const logs = await ActivityLog.find({ module: 'controllers', targetId: { $in: [...names.keys()] } })
+      .sort({ timestamp: -1 })
+      .limit(limit);
+    res.json({
+      activity: (logs as any[])
+        .filter((l) => typeof l.action === 'string' && ACTIVITY_ACTION_REGEX.test(l.action))
+        .map((l) => ({
+          id: String(l._id),
+          action: l.action,
+          deviceId: String(l.targetId),
+          controllerName: names.get(String(l.targetId)) ?? '',
+          timestamp: l.timestamp,
+          actor: l.userRole === 'system' ? 'system' : 'user',
+          details: publicActivityDetails(l.details),
+        })),
+    });
+  } catch (error) {
+    console.error('listControllerActivity error:', error);
+    res.status(500).json({ error: 'Failed to load controller activity' });
   }
 };
 
@@ -285,14 +409,19 @@ export const registerController = async (req: Request, res: Response) => {
     if (!parsed.success) return validationError(res, parsed.error);
     const body = parsed.data;
 
-    const project = await resolveProject(req.user, body.project);
-    if ('status' in project) return reject(res, project);
+    // Project is optional; when supplied it must be one the caller may assign.
+    let projectName: string | undefined;
+    if (body.project !== undefined) {
+      const project = await resolveProject(req.user, body.project);
+      if ('status' in project) return reject(res, project);
+      projectName = project.project;
+    }
     const conflict = await findIdentityConflict(body.assetId, body.imei);
     if (conflict) return reject(res, conflict);
 
     const registration: Record<string, unknown> = {
       communicationType: body.communicationType,
-      project: project.project,
+      ...(projectName !== undefined ? { project: projectName } : {}),
       siteName: body.siteName,
       registeredBy: req.user._id,
       registeredAt: new Date(),
@@ -334,7 +463,7 @@ export const registerController = async (req: Request, res: Response) => {
     if (!device) return res.status(500).json({ error: 'Could not allocate a unique controller ID' });
 
     void logActivity(req.user, 'CONTROLLER_REGISTERED', 'controllers', device.name, String(device._id), {
-      assetId: body.assetId, model: body.model, project: project.project,
+      assetId: body.assetId, model: body.model, ...(projectName !== undefined ? { project: projectName } : {}),
     });
     res.status(201).json({ controller: publicDevice(device) });
   } catch (error) {
@@ -357,7 +486,7 @@ export const updateControllerRegistration = async (req: Request, res: Response) 
     const hasRegistration = !!device.controller?.registration;
 
     if (!hasRegistration) {
-      const missing = (['assetId', 'imei', 'communicationType', 'project', 'siteName'] as const).filter((k) => body[k] === undefined);
+      const missing = (['assetId', 'imei', 'communicationType', 'siteName'] as const).filter((k) => body[k] === undefined);
       if (missing.length) {
         return reject(res, { status: 400, code: 'REGISTRATION_INCOMPLETE', message: `This controller is not registered yet. Also provide: ${missing.join(', ')}.` });
       }
@@ -366,7 +495,9 @@ export const updateControllerRegistration = async (req: Request, res: Response) 
     const $set: Record<string, unknown> = {};
     const $unset: Record<string, ''> = {};
 
-    if (body.project !== undefined) {
+    if (body.project === null) {
+      $unset['controller.registration.project'] = '';   // cleared: the controller has no project
+    } else if (body.project !== undefined) {
       const project = await resolveProject(req.user, body.project);
       if ('status' in project) return reject(res, project);
       $set['controller.registration.project'] = project.project;
@@ -415,8 +546,181 @@ export const updateControllerRegistration = async (req: Request, res: Response) 
   }
 };
 
+/** Roles that may change alarm limits / DI alarm rules (Phase 2A). Mirrored in frontend lib/controllerAlarms.ts. */
+export const ALARM_CONFIG_ROLES: readonly string[] = ['super_admin', 'admin', 'engineer'];
+export const canConfigureAlarms = (role: unknown): boolean => ALARM_CONFIG_ROLES.includes(role as string);
+
+/**
+ * The alarm-relevant part of a channel configuration, in a fixed key order (for comparison and
+ * the audit trail). Scaling is included: it changes the engineering value the limits apply to.
+ */
+export function alarmConfigOf(channels: any): { ai: Record<string, unknown>[]; di: Record<string, unknown>[] } {
+  const plain = channels ? JSON.parse(JSON.stringify(channels)) : {};
+  const pick = (o: any, keys: readonly string[]) => {
+    const out: Record<string, unknown> = {};
+    for (const k of keys) if (o?.[k] !== undefined && o?.[k] !== null) out[k] = o[k];
+    return out;
+  };
+  return {
+    ai: (Array.isArray(plain.ai) ? plain.ai : []).map((c: any) => {
+      const p = pick(c, ['alarmsEnabled', 'lowLow', 'low', 'high', 'highHigh', 'deadband', 'inMin', 'inMax', 'outMin', 'outMax']);
+      if (p.alarmsEnabled !== true) delete p.alarmsEnabled;   // false ≡ absent
+      return p;
+    }),
+    di: (Array.isArray(plain.di) ? plain.di : []).map((c: any) => {
+      const p = pick(c, ['alarmOnState', 'alarmSeverity', 'alarmMessage']);
+      // Without an alarm state the severity and message are inert: NONE ≡ absent.
+      if (p.alarmOnState !== 'HIGH' && p.alarmOnState !== 'LOW') return {};
+      return p;
+    }),
+  };
+}
+
+const alarmRulesOnly = (cfg: ReturnType<typeof alarmConfigOf>) => ({
+  ai: cfg.ai.map(({ inMin: _a, inMax: _b, outMin: _c, outMax: _d, ...rest }) => rest),
+  di: cfg.di,
+});
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const padTo = <T>(list: T[], n: number, fill: T) => Array.from({ length: n }, (_, i) => list[i] ?? fill);
+
+/**
+ * PUT /api/controllers/:id/channels — owner + control role. Replaces the channel configuration:
+ * tags, DI state text, DO feedback DI, AI unit and linear scaling (display) and, since Phase 2A,
+ * AI alarm limits / DI alarm rules. Changing alarm rules additionally requires an alarm-config
+ * role (engineer / admin / super_admin); other control roles may still edit names and units as
+ * long as they resend the existing alarm rules unchanged. Telemetry validation, stored values and
+ * command confirmation are unaffected.
+ */
+export const updateControllerChannels = async (req: Request, res: Response) => {
+  try {
+    const parsed = channelsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return validationError(res, parsed.error);
+    const device = req.controllerDevice;
+    const io = device.controller?.io ?? ioConfigForModel(device.controller.model);
+    const body = parsed.data;
+
+    for (const kind of ['di', 'do', 'ai'] as const) {
+      if (body[kind].length !== io[kind]) {
+        return reject(res, { status: 400, code: 'VALIDATION_ERROR', message: `${kind}: this controller has ${io[kind]} ${kind.toUpperCase()} channels; provide exactly ${io[kind]}.` });
+      }
+    }
+    const badFeedback = body.do.findIndex((c) => c.feedbackDi !== undefined && c.feedbackDi > io.di);
+    if (badFeedback >= 0) {
+      return reject(res, { status: 400, code: 'VALIDATION_ERROR', message: `do.${badFeedback}.feedbackDi: this controller has only ${io.di} digital inputs.` });
+    }
+
+    // Drop undefined keys so only configured values are stored.
+    const clean = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
+    const channels = { di: body.di.map(clean), do: body.do.map(clean), ai: body.ai.map(clean) };
+
+    const before = alarmConfigOf(device.controller?.channels);
+    const after = alarmConfigOf(channels);
+    const rulesBefore = alarmRulesOnly({ ai: padTo(before.ai, io.ai, {}), di: padTo(before.di, io.di, {}) });
+    const rulesAfter = alarmRulesOnly(after);
+    const alarmRulesChanged = !sameJson(rulesBefore, rulesAfter);
+    if (alarmRulesChanged && !canConfigureAlarms(req.user.role)) {
+      void logActivity(req.user, 'CONTROLLER_ACCESS_DENIED', 'controllers', device.name, String(device._id), {
+        action: 'update_alarm_config', reason: 'role_not_permitted',
+      });
+      return reject(res, { status: 403, code: 'ALARM_CONFIG_FORBIDDEN', message: 'Only engineers and administrators can change alarm limits and alarm rules.' });
+    }
+
+    await NetworkDevice.updateOne({ _id: device._id, owner: req.user._id }, { $set: { 'controller.channels': channels } });
+    const updated = await NetworkDevice.findOne({ _id: device._id, owner: req.user._id });
+    if (updated) await controllerService.channelsUpdated(updated);
+    const scaling = (cfg: typeof before) => cfg.ai.map((c) => [c.inMin, c.inMax, c.outMin, c.outMax]);
+    const hasAiRules = [...rulesBefore.ai, ...rulesAfter.ai].some((c) => c.alarmsEnabled === true);
+    // Scaling changes matter to alarms only when AI limits exist (the limits apply to the scaled value).
+    if (alarmRulesChanged || (hasAiRules && !sameJson(scaling(before), scaling(after)))) {
+      void logActivity(req.user, 'CONTROLLER_ALARM_CONFIG_CHANGED', 'controllers', updated?.name ?? device.name, String(device._id), {
+        aiRules: rulesAfter.ai.filter((c) => c.alarmsEnabled === true).length,
+        diRules: rulesAfter.di.filter((c) => c.alarmOnState).length,
+      }, { before: { alarms: before }, after: { alarms: after } });
+    }
+    void logActivity(req.user, 'CONTROLLER_CHANNELS_UPDATED', 'controllers', updated?.name ?? device.name, String(device._id), {
+      configured: {
+        di: channels.di.filter((c) => Object.keys(c).length).length,
+        do: channels.do.filter((c) => Object.keys(c).length).length,
+        ai: channels.ai.filter((c) => Object.keys(c).length).length,
+      },
+    });
+    res.json({ controller: publicDevice(updated) });
+  } catch (error) {
+    console.error('updateControllerChannels error:', error);
+    res.status(500).json({ error: 'Failed to update channel configuration' });
+  }
+};
+
+// ─── Deletion ─────────────────────────────────────────────────────────────────
+
+export interface ControllerRemoval {
+  controllerId: string;
+  /** Local broker: the live session was closed and the credential hash deleted (no reconnect). */
+  sessionClosed: boolean;
+  mqttMode: MqttMode;
+  /** What still has to be done by hand (external brokers keep their own credentials). */
+  brokerNote: string;
+}
+
+/**
+ * Removes a 4G controller. Shared by DELETE /api/controllers/:id and the legacy
+ * DELETE /api/network-devices/:id so both clean up identically:
+ *  - deletes the NetworkDevice (and with it the MQTT password hash → logins are refused);
+ *  - cancels open commands and closes the live local-broker session;
+ *  - tells the controller's room (registry / detail pages) and empties it;
+ *  - keeps command records (append-only audit) and telemetry history (expires by its 30-day TTL);
+ *  - writes CONTROLLER_DELETED to the ActivityLog (user + time are recorded by logActivity).
+ */
+export async function removeControllerDevice(device: any, user: any, app: any): Promise<ControllerRemoval> {
+  const deviceId = String(device._id);
+  const controllerId: string = device.controller.controllerId;
+  await NetworkDevice.deleteOne({ _id: device._id });
+  const { sessionClosed } = await controllerService.cancelForDeletedDevice(deviceId, controllerId);
+  await controllerAlarmEngine.closeForDeletedDevice(deviceId);
+
+  const io = app?.get?.('io');
+  if (io) {
+    const room = controllerRoom(deviceId);
+    io.to(room).emit('controllerDeleted', { deviceId });
+    io.in(room).socketsLeave(room);
+  }
+
+  const mode = mqttMode();
+  const ownerId = String(device.owner ?? '');
+  void logActivity(user, 'CONTROLLER_DELETED', 'controllers', device.name, deviceId, {
+    controllerId,
+    ...(device.controller.assetId ? { assetId: device.controller.assetId } : {}),
+    ownerId,
+    deletedOwnController: ownerId === String(user?._id),
+    sessionClosed,
+    mqttMode: mode,
+  });
+
+  const brokerNote = mode === 'local'
+    ? 'MQTT access revoked: the credential was deleted and any live session was closed.'
+    : mode === 'cloud'
+      ? `Also delete the "${controllerId}" credential and its permissions on the external broker (e.g. HiveMQ Cloud Access Management).`
+      : `Also deactivate and delete the "${controllerId}" Thing certificate and policy in AWS IoT Core.`;
+  return { controllerId, sessionClosed, mqttMode: mode, brokerNote };
+}
+
+/**
+ * DELETE /api/controllers/:id — admin / super_admin only, any owner (requireControllerAdmin +
+ * loadControllerForAdmin). Not found → 404.
+ */
+export const deleteController = async (req: Request, res: Response) => {
+  try {
+    const device = req.controllerDevice;
+    const removal = await removeControllerDevice(device, req.user, req.app);
+    res.json({ message: 'Controller deleted', deviceId: String(device._id), ...removal });
+  } catch (error) {
+    console.error('deleteController error:', error);
+    res.status(500).json({ error: 'Failed to delete controller' });
+  }
+};
+
 /** GET /api/controllers/:id */
-export const getController = async (req: Request, res: Response) => {
+export const getController =async (req: Request, res: Response) => {
   try {
     const device = req.controllerDevice;
     const pending = await ControllerCommand.find({ device: device._id, status: { $in: OPEN_COMMAND_STATUSES } })

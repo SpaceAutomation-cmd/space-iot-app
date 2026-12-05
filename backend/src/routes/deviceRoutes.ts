@@ -1,5 +1,6 @@
 import express from 'express';
 import { auth } from '../middleware/auth';
+import { requireEquipmentControlRole } from '../middleware/authorize';
 import { registerLimiter } from '../middleware/rateLimiter';
 import {
   createDevice,
@@ -32,7 +33,7 @@ router.get('/:id', auth, getDevice);
 router.post('/', auth, createDevice);
 router.put('/:id', auth, updateDevice);
 router.delete('/:id', auth, deleteDevice);
-router.post('/:id/control', auth, controlDevice);
+router.post('/:id/control', auth, requireEquipmentControlRole('devices', 'control'), controlDevice);
 router.get('/:id/history/export', auth, exportDeviceHistory);
 router.get('/:id/history', auth, getDeviceHistory);
 

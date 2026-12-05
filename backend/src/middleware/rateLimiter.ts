@@ -43,12 +43,29 @@ export const controllerCommandLimiter = controllerLimiter(
 );
 
 /**
+ * Request budget per IP per 15 minutes (security Phase 1, M3).
+ *   AUTH_RATE_LIMIT_MAX     login, register, Google sign-in, OTP and 2FA endpoints
+ *                           default: 15 in production, 100 otherwise
+ *   REFRESH_RATE_LIMIT_MAX  POST /api/auth/refresh (called automatically by every open tab,
+ *                           so it gets its own, larger budget) — default 60 in production, 300 otherwise
+ * Invalid / non-positive values fall back to the default.
+ */
+export function rateLimitMax(env: NodeJS.ProcessEnv, key: 'AUTH_RATE_LIMIT_MAX' | 'REFRESH_RATE_LIMIT_MAX'): number {
+  const raw = env[key];
+  const n = raw !== undefined && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
+  if (Number.isInteger(n) && n > 0) return n;
+  const production = env.NODE_ENV === 'production';
+  if (key === 'AUTH_RATE_LIMIT_MAX') return production ? 15 : 100;
+  return production ? 60 : 300;
+}
+
+/**
  * Rate limiter for authentication endpoints
  * Prevents brute force attacks on login/register
  */
 export const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // INCREASED for development - Limit each IP to 100 requests per windowMs
+  max: rateLimitMax(process.env, 'AUTH_RATE_LIMIT_MAX'),
   message: {
     error: 'Too many attempts',
     message: 'Too many authentication attempts. Please try again after 15 minutes.',
@@ -57,6 +74,18 @@ export const authLimiter = rateLimit({
   legacyHeaders: false, // Disable the `X-RateLimit-*` headers
   // Skip successful requests
   skipSuccessfulRequests: false,
+});
+
+/** Token refresh: separate budget so many open tabs behind one NAT are not locked out. */
+export const refreshLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: rateLimitMax(process.env, 'REFRESH_RATE_LIMIT_MAX'),
+  message: {
+    error: 'Too many attempts',
+    message: 'Too many session refresh requests. Please try again after 15 minutes.',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
 });
 
 /**

@@ -4,7 +4,7 @@ export interface IDevice extends mongoose.Document {
   name: string;
   type: string;
   status: 'online' | 'offline';
-  owner: mongoose.Types.ObjectId;
+  owner?: mongoose.Types.ObjectId;
   mqttTopic: string;
   lastSeen: Date;
   lastData: {
@@ -43,10 +43,11 @@ const deviceSchema = new mongoose.Schema({
     enum: ['online', 'offline'],
     default: 'offline'
   },
+  // Optional: a device that registered without a pair code is unowned until claimed with
+  // POST /api/devices/claim. Owner-scoped queries never match unowned devices.
   owner: {
     type: mongoose.Schema.Types.ObjectId,
-    ref: 'User',
-    required: true
+    ref: 'User'
   },
   mqttTopic: {
     type: String,
@@ -77,6 +78,8 @@ const deviceSchema = new mongoose.Schema({
   },
   // SCADA / ESP32 fields
   macAddress:      { type: String, unique: true, sparse: true },
+  // "sha256:<hex>" (M4) — or, for devices provisioned earlier, the legacy plaintext key, which is
+  // upgraded to the hash on its next successful authentication (utils/apiKeys.ts).
   apiKey:          { type: String, select: false },
   firmwareVersion: { type: String },
   ipAddress:       { type: String },

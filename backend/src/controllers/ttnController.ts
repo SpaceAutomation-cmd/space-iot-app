@@ -13,6 +13,7 @@ import { TTNDownlink } from '../models/TTNDownlink';
 import { TTNGateway } from '../models/TTNGateway';
 import { ttnService, TTNConfig, TTNAuthError, TTNRateLimitError, TTNNetworkError, TTNCreateDeviceConfig } from '../services/ttnService';
 import { ttnMqttService } from '../services/ttnMqttService';
+import { logActivity } from '../utils/logActivity';
 
 /**
  * Map TTN service errors to appropriate HTTP responses
@@ -799,6 +800,9 @@ export const sendDownlink = async (req: Request, res: Response) => {
         });
       }
 
+      void logActivity(req.user, 'TTN_DOWNLINK_SENT', 'ttn', deviceId, String(device._id), {
+        applicationId, deviceId, fPort: fPort || 1, payload, confirmed: confirmed || false, priority: priority || 'NORMAL', correlationId, status: 'SCHEDULED',
+      });
       res.json({
         success: true,
         downlink,
@@ -809,6 +813,9 @@ export const sendDownlink = async (req: Request, res: Response) => {
       downlink.failedAt = new Date();
       downlink.failureReason = ttnError instanceof Error ? ttnError.message : 'Unknown error';
       await downlink.save();
+      void logActivity(req.user, 'TTN_DOWNLINK_FAILED', 'ttn', deviceId, String(device._id), {
+        applicationId, deviceId, fPort: fPort || 1, payload, correlationId, status: 'FAILED',
+      });
 
       return handleTTNError(res, ttnError, 'Failed to send downlink');
     }

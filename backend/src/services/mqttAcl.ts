@@ -1,9 +1,16 @@
 /**
- * MQTT authentication + ACL for the controllers/ namespace on the LOCAL Aedes broker.
+ * MQTT authentication + ACL for the LOCAL Aedes broker.
  *
- * Scope is deliberately narrow so existing local devices keep working unchanged:
- *   - Clients without credentials ("anonymous") may still connect and use every topic
- *     EXCEPT the controllers/ namespace (cannot publish, subscribe or receive there).
+ *   - Anonymous clients (no recognised identity) are REFUSED by default (anonymous: 'deny').
+ *     Opt-in transition mode (anonymous: 'telemetry-only', MQTT_ALLOW_ANONYMOUS_TELEMETRY=true)
+ *     lets them connect and publish legacy TELEMETRY only (devices/{x}/data|online|status,
+ *     manifolds/{x}/status|online|ack, gsm/{x}/data|online|location). Even then they can never
+ *     publish or subscribe to command topics (devices/{x}/control, manifolds/{x}/command) or
+ *     anything in controllers/.
+ *   - An ESP32 device (models/Device) authenticates with client ID = username = its deviceId
+ *     (24 hex) and password = its apiKey. It may publish only devices/{self}/data|online|status and
+ *     the status/online/ack topics of manifolds linked to it (Manifold.esp32DeviceId), and
+ *     subscribe/receive only devices/{self}/control and those manifolds' command topics.
  *   - A controller authenticates with username = clientId = its controllerId plus its own
  *     password; it may publish only controllers/{self}/state and controllers/{self}/ack
  *     (firmware v2 command acknowledgements) and subscribe/receive only
@@ -25,7 +32,17 @@ import type { AuthFailureReason } from './controllerPresence';
 export type MqttIdentity =
   | { kind: 'anonymous' }
   | { kind: 'internal' }
-  | { kind: 'controller'; controllerId: string };
+  | { kind: 'controller'; controllerId: string }
+  | { kind: 'device'; deviceId: string; manifoldIds: string[] };
+
+/** ObjectId (24 hex) of a models/Device — the identity format reserved for ESP32 devices. */
+export const DEVICE_ID_REGEX = /^[0-9a-f]{24}$/;
+
+/** Result of checking an ESP32 device's apiKey. manifoldIds = manifolds this device drives. */
+export type DeviceVerification = { ok: true; manifoldIds: string[] } | { ok: false };
+
+/** 'deny' (default): anonymous clients are refused. 'telemetry-only': legacy telemetry publish only. */
+export type AnonymousPolicy = 'deny' | 'telemetry-only';
 
 /**
  * Result of checking a controller's password. A plain boolean is still accepted (false =
@@ -54,19 +71,49 @@ export interface ControllerAclOptions {
   onControllerAuthFailure?: (failure: ControllerAuthFailure) => void;
   /** When true for a client's connection, anonymous (legacy) clients are refused. */
   requireAuthenticated?: (client: any) => boolean;
+  /** Verify an ESP32 device's apiKey. Must never throw. Absent = device identities are refused. */
+  verifyDevice?: (deviceId: string, password: string) => Promise<DeviceVerification>;
+  /** Anonymous clients. Default 'deny'. */
+  anonymous?: AnonymousPolicy;
+}
+
+/** Legacy telemetry topics an anonymous client may publish in 'telemetry-only' mode. */
+export function isLegacyTelemetryTopic(topic: string): boolean {
+  const p = topic.split('/');
+  if (p.length !== 3 || !p[1] || /[+#]/.test(p[1])) return false;
+  if (p[0] === 'devices') return p[2] === 'data' || p[2] === 'online' || p[2] === 'status';
+  if (p[0] === 'manifolds') return p[2] === 'status' || p[2] === 'online' || p[2] === 'ack';
+  if (p[0] === 'gsm') return p[2] === 'data' || p[2] === 'online' || p[2] === 'location';
+  return false;
+}
+
+function devicePublishAllowed(identity: { deviceId: string; manifoldIds: string[] }, topic: string): boolean {
+  const p = topic.split('/');
+  if (p.length !== 3) return false;
+  if (p[0] === 'devices') return p[1] === identity.deviceId && (p[2] === 'data' || p[2] === 'online' || p[2] === 'status');
+  if (p[0] === 'manifolds') return identity.manifoldIds.includes(p[1]) && (p[2] === 'status' || p[2] === 'online' || p[2] === 'ack');
+  return false;
+}
+
+/** The only topics a device may subscribe to and receive: its own command topics. */
+function deviceCommandTopic(identity: { deviceId: string; manifoldIds: string[] }, topic: string): boolean {
+  if (topic === `devices/${identity.deviceId}/control`) return true;
+  return identity.manifoldIds.some((m) => topic === `manifolds/${m}/command`);
 }
 
 // ─── Pure decisions ───────────────────────────────────────────────────────────
 
-export function decidePublish(identity: MqttIdentity, topic: string): boolean {
+export function decidePublish(identity: MqttIdentity, topic: string, anonymous: AnonymousPolicy = 'deny'): boolean {
   switch (identity.kind) {
     case 'controller':
       return topic === stateTopic(identity.controllerId) || topic === ackTopic(identity.controllerId);
     case 'internal':
       if (!isControllerNamespace(topic)) return true;
       return parseControllerTopic(topic)?.kind === 'cmd';
+    case 'device':
+      return devicePublishAllowed(identity, topic);
     default:
-      return !isControllerNamespace(topic);
+      return anonymous === 'telemetry-only' && isLegacyTelemetryTopic(topic);
   }
 }
 
@@ -76,23 +123,25 @@ export function decideSubscribe(identity: MqttIdentity, filter: string): boolean
       return filter === commandTopic(identity.controllerId);
     case 'internal':
       return true;
+    case 'device':
+      return deviceCommandTopic(identity, filter);   // exact topics only, no wildcards
     default:
-      // Explicit controller-namespace filters are refused. Broad wildcards ('#', '+/…') are
-      // allowed for backward compatibility, but decideForward never delivers controller
-      // messages to them.
-      return !isControllerNamespace(filter);
+      return false;   // anonymous clients never subscribe (no command or telemetry snooping)
   }
 }
 
 export function decideForward(identity: MqttIdentity, topic: string): boolean {
-  if (identity.kind === 'controller') return topic === commandTopic(identity.controllerId);
-  if (!isControllerNamespace(topic)) return true;
-  return identity.kind === 'internal';
+  switch (identity.kind) {
+    case 'controller': return topic === commandTopic(identity.controllerId);
+    case 'internal': return true;
+    case 'device': return deviceCommandTopic(identity, topic);
+    default: return false;
+  }
 }
 
 // ─── Aedes adapter ────────────────────────────────────────────────────────────
 
-type AuthError = Error & { returnCode: number; reason: AuthFailureReason | 'reserved_identity' | 'anonymous_not_allowed'; controllerId?: string; deviceId?: string };
+type AuthError = Error & { returnCode: number; reason: AuthFailureReason | 'reserved_identity' | 'anonymous_not_allowed' | 'device_credentials_rejected'; controllerId?: string; deviceId?: string };
 const authError = (
   returnCode: 4 | 5, message: string, reason: AuthError['reason'], controllerId?: string, deviceId?: string,
 ): AuthError => Object.assign(new Error(message), { returnCode, reason, controllerId, deviceId });
@@ -148,7 +197,23 @@ export function createControllerAcl(opts: ControllerAclOptions) {
       return { identity: { kind: 'controller', controllerId: username }, deviceId: verdict.deviceId };
     }
 
-    // Unchanged legacy behaviour: any other client is accepted as anonymous.
+    // ESP32 device: client ID = username = deviceId, password = apiKey. The device ID format is
+    // reserved, so a client without valid credentials cannot take over (kick) a device's session.
+    const wantsDevice = DEVICE_ID_REGEX.test(clientId) || (username !== undefined && DEVICE_ID_REGEX.test(username));
+    if (wantsDevice) {
+      if (!opts.verifyDevice || username === undefined || username !== clientId || typeof password !== 'string' || !password) {
+        return authError(4, 'device credentials rejected', 'device_credentials_rejected');
+      }
+      let verdict: DeviceVerification;
+      try { verdict = await opts.verifyDevice(username, password); } catch { verdict = { ok: false }; } // fail closed
+      if (!verdict || verdict.ok !== true) return authError(4, 'device credentials rejected', 'device_credentials_rejected');
+      return { identity: { kind: 'device', deviceId: username, manifoldIds: [...verdict.manifoldIds] } };
+    }
+
+    // Anything else is anonymous: refused unless the opt-in telemetry-only transition mode is on.
+    if ((opts.anonymous ?? 'deny') === 'deny') {
+      return authError(5, 'anonymous clients are not allowed', 'anonymous_not_allowed');
+    }
     return { identity: { kind: 'anonymous' } };
   }
 
@@ -177,7 +242,7 @@ export function createControllerAcl(opts: ControllerAclOptions) {
         if (result instanceof Error) {
           logAuthFailure(result.reason);
           const { controllerId, reason, deviceId } = result;
-          if (controllerId && reason !== 'reserved_identity' && reason !== 'anonymous_not_allowed' && opts.onControllerAuthFailure) {
+          if (controllerId && reason !== 'reserved_identity' && reason !== 'anonymous_not_allowed' && reason !== 'device_credentials_rejected' && opts.onControllerAuthFailure) {
             const hook = opts.onControllerAuthFailure;
             notify(() => hook({ controllerId, reason, ...(deviceId ? { deviceId } : {}) }));
           }
@@ -197,7 +262,7 @@ export function createControllerAcl(opts: ControllerAclOptions) {
 
   const authorizePublish = (client: any, packet: { topic: string }, callback: (error?: Error | null) => void) => {
     if (!client) return callback(null); // broker-internal publish
-    if (decidePublish(identityOf(client), packet.topic)) return callback(null);
+    if (decidePublish(identityOf(client), packet.topic, opts.anonymous ?? 'deny')) return callback(null);
     callback(new Error('publish not authorized'));
   };
 

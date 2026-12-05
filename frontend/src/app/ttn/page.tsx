@@ -72,6 +72,8 @@ import {
   Edit2,
   Pencil,
 } from 'lucide-react';
+import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
+import { CONTROL_DENIED_HINT } from '@/lib/equipmentControl';
 
 type TabType = 'devices' | 'gateways' | 'logs';
 
@@ -119,6 +121,7 @@ export default function TTNPage() {
   const [activeTab, setActiveTab] = useState<TabType>('devices');
   const [showAddApp, setShowAddApp] = useState(false);
   const [showDownlinkModal, setShowDownlinkModal] = useState(false);
+  const canControl = useCanControlEquipment();   // downlinks operate field devices; backend enforces roles
   const [showApiKeyModal, setShowApiKeyModal] = useState(false);
   const [selectedDeviceForDownlink, setSelectedDeviceForDownlink] = useState<TTNDevice | null>(null);
   const [newApiKey, setNewApiKey] = useState('');
@@ -474,6 +477,7 @@ export default function TTNPage() {
 
   const handleSendDownlink = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canControl) return;
     if (selectedApplication && selectedDeviceForDownlink) {
       let base64Payload = downlinkData.payload;
       if (downlinkData.payload.match(/^[0-9a-fA-F]+$/)) {
@@ -1251,7 +1255,8 @@ export default function TTNPage() {
                                   setSelectedDeviceForDownlink(selectedMonitorDevice);
                                   setShowDownlinkModal(true);
                                 }}
-                                disabled={!selectedApplication?.hasApiKey}
+                                disabled={!canControl || !selectedApplication?.hasApiKey}
+                                title={canControl ? undefined : CONTROL_DENIED_HINT}
                               >
                                 <Send className="h-3.5 w-3.5 mr-1.5" />
                                 Send Downlink
@@ -2007,7 +2012,7 @@ export default function TTNPage() {
 
         {/* Send Downlink Modal */}
         <AnimatePresence>
-          {showDownlinkModal && selectedDeviceForDownlink && (
+          {showDownlinkModal && selectedDeviceForDownlink && canControl && (
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}

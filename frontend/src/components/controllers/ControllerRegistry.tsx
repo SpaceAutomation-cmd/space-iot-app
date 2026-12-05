@@ -51,14 +51,16 @@ function AuthFailureHint({ presence }: { presence: ControllerPresence }) {
   );
 }
 
-type ActionHandlers ={ onEdit: (id: string) => void; onUnregister: (id: string) => void; onCredentials: (id: string) => void };
+type ActionHandlers = { onEdit: (id: string) => void; onDelete: (id: string) => void; onCredentials: (id: string) => void };
+/** canManage: control roles (edit, credentials). canDelete: admin / super_admin only. */
+type Permissions = { canManage: boolean; canDelete: boolean };
 
 function CredentialLine({ status, bare = false }: { status: CredentialStatus; bare?: boolean }) {
   const cls = status.issued ? 'text-muted-foreground' : 'text-amber-700 dark:text-amber-400';
   return <p className={`text-[11px] ${bare ? '' : 'mt-1'} ${cls}`}>{bare ? '' : 'Credentials: '}{status.label}</p>;
 }
 
-function Actions({ row, canManage, onEdit, onUnregister, onCredentials }: { row: RegistryRow; canManage: boolean } & ActionHandlers) {
+function Actions({ row, canManage, canDelete, onEdit, onDelete, onCredentials }: { row: RegistryRow } & Permissions & ActionHandlers) {
   const btn = 'inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg border border-border/50 hover:bg-muted/40 transition-colors';
   return (
     <div className="flex flex-wrap items-center gap-1.5 justify-end">
@@ -73,16 +75,18 @@ function Actions({ row, canManage, onEdit, onUnregister, onCredentials }: { row:
           <button type="button" onClick={() => onCredentials(row.id)} className={btn} aria-label={`${row.credentials.issued ? 'Rotate' : 'Issue'} MQTT credentials for ${row.name}`}>
             <KeyRound className="w-3.5 h-3.5" aria-hidden="true" /> {row.credentials.issued ? 'Rotate credentials' : 'Issue credentials'}
           </button>
-          <button type="button" onClick={() => onUnregister(row.id)} className={`${btn} text-red-700 dark:text-red-400 hover:bg-red-500/10`} aria-label={`Unregister ${row.name}`}>
-            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" /> Unregister
-          </button>
         </>
+      )}
+      {canDelete && (
+        <button type="button" onClick={() => onDelete(row.id)} className={`${btn} text-red-700 dark:text-red-400 hover:bg-red-500/10`} aria-label={`Delete ${row.name}`}>
+          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" /> Delete
+        </button>
       )}
     </div>
   );
 }
 
-export function ControllerRegistry({ rows, canManage, onEdit, onUnregister, onCredentials }: { rows: RegistryRow[]; canManage: boolean } & ActionHandlers) {
+export function ControllerRegistry({ rows, canManage, canDelete, onEdit, onDelete, onCredentials }: { rows: RegistryRow[] } & Permissions & ActionHandlers) {
   return (
     <>
       {/* ── Table (xl and up) ─────────────────────────────────────────── */}
@@ -125,7 +129,7 @@ export function ControllerRegistry({ rows, canManage, onEdit, onUnregister, onCr
                   <div className="mt-1.5"><ControllerPresenceBadge presence={row.presence} /></div>
                   <AuthFailureHint presence={row.presence} />
                 </td>
-                <td className="px-4 py-3"><Actions row={row} canManage={canManage} onEdit={onEdit} onUnregister={onUnregister} onCredentials={onCredentials} /></td>
+                <td className="px-4 py-3"><Actions row={row} canManage={canManage} canDelete={canDelete} onEdit={onEdit} onDelete={onDelete} onCredentials={onCredentials} /></td>
               </tr>
             ))}
           </tbody>
@@ -154,7 +158,7 @@ export function ControllerRegistry({ rows, canManage, onEdit, onUnregister, onCr
               <dt className="text-muted-foreground">MQTT credentials</dt><dd className="text-right"><CredentialLine status={row.credentials} bare /></dd>
               <dt className="text-muted-foreground">MQTT connection</dt><dd className="text-right"><ControllerPresenceBadge presence={row.presence} /><AuthFailureHint presence={row.presence} /></dd>
             </dl>
-            <Actions row={row} canManage={canManage} onEdit={onEdit} onUnregister={onUnregister} onCredentials={onCredentials} />
+            <Actions row={row} canManage={canManage} canDelete={canDelete} onEdit={onEdit} onDelete={onDelete} onCredentials={onCredentials} />
           </li>
         ))}
       </ul>
@@ -162,9 +166,13 @@ export function ControllerRegistry({ rows, canManage, onEdit, onUnregister, onCr
   );
 }
 
-/** Confirmation for the irreversible unregister (DELETE). */
-export function UnregisterDialog({ name, assetId, busy, error, onCancel, onConfirm }: {
-  name: string; assetId: string | null; busy: boolean; error: string | null; onCancel: () => void; onConfirm: () => void;
+/**
+ * Confirmation for the irreversible DELETE /api/controllers/:id (admin / super_admin). Shows the
+ * controller name and IDs, explains the consequences, and requires typing the Controller ID.
+ */
+export function DeleteControllerDialog({ name, assetId, controllerId, busy, error, onCancel, onConfirm }: {
+  name: string; assetId: string | null; controllerId: string | null; busy: boolean; error: string | null;
+  onCancel: () => void; onConfirm: () => void;
 }) {
   const titleId = useId();
   const [typed, setTyped] = useState('');
@@ -177,24 +185,34 @@ export function UnregisterDialog({ name, assetId, busy, error, onCancel, onConfi
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-      <div role="alertdialog" aria-modal="true" aria-labelledby={titleId} className="w-full max-w-md rounded-2xl border border-border/50 bg-card/95 shadow-xl p-5 space-y-4">
+      <div role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={`${titleId}-desc`} className="w-full max-w-md max-h-[92vh] overflow-y-auto rounded-2xl border border-border/50 bg-card/95 shadow-xl p-5 space-y-4">
         <div className="flex items-start gap-3">
           <div className="p-2 rounded-lg bg-red-500/10 border border-red-500/20 shrink-0">
             <AlertTriangle className="w-4 h-4 text-red-700 dark:text-red-400" aria-hidden="true" />
           </div>
-          <div>
-            <h2 id={titleId} className="text-base font-semibold text-foreground">Unregister controller?</h2>
-            <p className="text-sm text-muted-foreground mt-1">
-              <span className="font-medium text-foreground">{name}</span> will be removed from SCADA and any open commands are cancelled. This cannot be undone.
-            </p>
+          <div className="min-w-0">
+            <h2 id={titleId} className="text-base font-semibold text-foreground">Delete controller?</h2>
+            <dl className="mt-2 text-sm space-y-0.5">
+              <div className="flex gap-2"><dt className="text-muted-foreground shrink-0">Name:</dt><dd className="font-medium text-foreground break-words">{name}</dd></div>
+              <div className="flex gap-2"><dt className="text-muted-foreground shrink-0">Controller ID:</dt><dd className="font-mono text-foreground break-all">{assetId ?? '—'}</dd></div>
+              {controllerId && (
+                <div className="flex gap-2"><dt className="text-muted-foreground shrink-0">MQTT identity:</dt><dd className="font-mono text-xs text-muted-foreground break-all self-center">{controllerId}</dd></div>
+              )}
+            </dl>
           </div>
         </div>
+        <ul id={`${titleId}-desc`} className="text-sm text-muted-foreground list-disc pl-5 space-y-1">
+          <li>Its <span className="font-medium text-foreground">MQTT access is revoked</span>: the credential is deleted and a connected controller is disconnected.</li>
+          <li>It is <span className="font-medium text-foreground">removed from the registry</span> and dashboards, and open commands are cancelled.</li>
+          <li>Command history stays in the audit log; telemetry history expires after 30 days.</li>
+          <li>This cannot be undone. To use the device again, register it again and flash new credentials.</li>
+        </ul>
         <div>
           <label htmlFor={`${titleId}-confirm`} className="block text-xs text-muted-foreground mb-1">
             Type <span className="font-mono font-semibold text-foreground">{expected}</span> to confirm
           </label>
           <input
-            id={`${titleId}-confirm`} value={typed} onChange={(e) => setTyped(e.target.value)} autoFocus autoComplete="off"
+            id={`${titleId}-confirm`} value={typed} onChange={(e) => setTyped(e.target.value)} autoFocus autoComplete="off" disabled={busy}
             className="w-full px-3 py-2 text-sm bg-card/80 border border-border/50 rounded-xl outline-none focus:border-red-500/40 focus:ring-1 focus:ring-red-500/20"
           />
         </div>
@@ -205,7 +223,7 @@ export function UnregisterDialog({ name, assetId, busy, error, onCancel, onConfi
             type="button" onClick={onConfirm} disabled={busy || typed.trim() !== expected}
             className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-xl bg-red-600 text-white hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {busy && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />} Unregister
+            {busy && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />} {busy ? 'Deleting…' : 'Delete controller'}
           </button>
         </div>
       </div>

@@ -178,14 +178,24 @@ describe('DELETE /api/network-devices/:id', () => {
     assert.equal(r2.statusCode, 200);
   });
 
-  test('control role deletes a controller and cancels its open commands', async () => {
+  test('control roles below admin can no longer delete a controller', async () => {
+    for (const role of ['engineer', 'supervisor', 'ews', 'ows']) {
+      const r = res();
+      await deleteNetworkDevice(req(String(ctrl._id), undefined, role), r as any);
+      assert.equal(r.statusCode, 403, role);
+    }
+    assert.ok(devices.docs.some((d) => String(d._id) === String(ctrl._id)));
+  });
+
+  test('admin deletes own controller through the legacy route with the shared cleanup', async () => {
     await seed(commands, {
       commandId: 'c1', device: ctrl._id, controllerId: CID, owner: OWNER, issuedBy: OWNER, clientRequestId: 'abcdefgh',
       channel: 'DO1', kind: 'digital', requestedValue: 1, expectedValue: 1, payload: 'DO1=1', status: 'SENT', expiresAt: new Date(Date.now() + 10_000),
     });
     const r = res();
-    await deleteNetworkDevice(req(String(ctrl._id), undefined, 'engineer'), r as any);
+    await deleteNetworkDevice(req(String(ctrl._id), undefined, 'admin'), r as any);
     assert.equal(r.statusCode, 200);
+    assert.equal(r.body.controllerId, CID);
     assert.ok(!devices.docs.some((d) => String(d._id) === String(ctrl._id)));
     assert.equal(commands.docs[0].status, 'CANCELLED');
     assert.equal(commands.docs[0].failureReason, 'device_deleted');

@@ -3,6 +3,27 @@ import { Valve } from '../models/Valve';
 import { Manifold } from '../models/Manifold';
 import { ValveCommand } from '../models/ValveCommand';
 import { v4 as uuidv4 } from 'uuid';
+import { logActivity } from '../utils/logActivity';
+import { auditSnapshot } from '../utils/auditSanitize';
+
+/**
+ * H3 — valve automation is NOT executed anywhere yet: there is no backend schedule runner and the
+ * manifold firmware has no AUTO / schedule logic, so nothing could confirm a scheduled action.
+ * Until both exist, activating automation is refused (409 AUTOMATION_NOT_ENABLED) instead of
+ * silently storing schedules that never run. Deleting schedules and switching to MANUAL stay allowed.
+ */
+export const VALVE_AUTOMATION_ENABLED = false;
+const AUTOMATION_DISABLED = {
+  error: 'AUTOMATION_NOT_ENABLED',
+  code: 'AUTOMATION_NOT_ENABLED',
+  message: 'Automated schedule execution is not enabled yet. Schedules would not run, so they cannot be created, edited or activated. Use manual commands.',
+};
+
+/** H2: valve audit entry (sanitized before/after). */
+const auditValve = (req: Request, action: string, valve: any, details?: Record<string, unknown>, before?: Record<string, unknown>, after?: Record<string, unknown>) =>
+  void logActivity(req.user, action, 'valves', valve?.name ?? (valve?.valveNumber !== undefined ? `Valve ${valve.valveNumber}` : undefined),
+    valve?._id ? String(valve._id) : req.params?.id, details, { before, after });
+
 
 const publishValveCommand = async (
   req: Request,
@@ -260,6 +281,11 @@ export const updateValveMode = async (req: Request, res: Response): Promise<void
       });
       return;
     }
+    if (mode === 'AUTO' && !VALVE_AUTOMATION_ENABLED) {
+      auditValve(req, 'VALVE_AUTOMATION_BLOCKED', null, { attempted: 'set_mode_auto' });
+      res.status(409).json(AUTOMATION_DISABLED);
+      return;
+    }
 
     const valve = await Valve.findById(req.params.id);
     if (!valve) {
@@ -283,8 +309,10 @@ export const updateValveMode = async (req: Request, res: Response): Promise<void
       return;
     }
 
+    const modeBefore = auditSnapshot(valve, ['operationalData.mode']);
     valve.operationalData.mode = mode;
     await valve.save();
+    auditValve(req, 'VALVE_MODE_CHANGED', valve, undefined, modeBefore, auditSnapshot(valve, ['operationalData.mode']));
 
     if (req.app.get('mqttClient')) {
       const mqttClient = req.app.get('mqttClient');
@@ -363,6 +391,7 @@ export const configureValveAlarm = async (req: Request, res: Response): Promise<
       return;
     }
 
+    const alarmBefore = auditSnapshot(valve, ['alarmConfig']);
     valve.alarmConfig = {
       enabled: enabled !== undefined ? Boolean(enabled) : valve.alarmConfig?.enabled || false,
       ruleType: ruleType || valve.alarmConfig?.ruleType || 'STATUS',
@@ -374,6 +403,7 @@ export const configureValveAlarm = async (req: Request, res: Response): Promise<
     };
 
     await valve.save();
+    auditValve(req, 'VALVE_ALARM_CONFIG_CHANGED', valve, undefined, alarmBefore, auditSnapshot(valve, ['alarmConfig']));
 
     if (req.app.get('mqttClient')) {
       const mqttClient = req.app.get('mqttClient');
@@ -441,8 +471,10 @@ export const configureValveTimer = async (req: Request, res: Response): Promise<
       return;
     }
 
+    const timerBefore = auditSnapshot(valve, ['operationalData.autoOffDurationSec']);
     valve.operationalData.autoOffDurationSec = Number(autoOffDurationSec);
     await valve.save();
+    auditValve(req, 'VALVE_TIMER_CHANGED', valve, undefined, timerBefore, auditSnapshot(valve, ['operationalData.autoOffDurationSec']));
 
     if (req.app.get('mqttClient')) {
       const mqttClient = req.app.get('mqttClient');
@@ -580,6 +612,7 @@ export const sendValveCommand = async (req: Request, res: Response): Promise<voi
       duration
     );
 
+    const statusBefore = auditSnapshot(valve, ['operationalData.currentStatus']);
     // Update valve's last command
     valve.operationalData.lastCommand = {
       action,
@@ -592,6 +625,9 @@ export const sendValveCommand = async (req: Request, res: Response): Promise<voi
       valve.operationalData.autoOffDurationSec = Number(duration);
     }
     await valve.save();
+    auditValve(req, 'VALVE_COMMAND_SENT', valve,
+      { command: action, durationSec: duration ?? null, commandId, manifoldId: manifold.manifoldId },
+      statusBefore, auditSnapshot(valve, ['operationalData.currentStatus']));
 
     if (action === 'ON' && duration && duration > 0) {
       setTimeout(async () => {
@@ -941,6 +977,11 @@ export const resolveAlarm = async (req: Request, res: Response): Promise<void> =
  * @access Private
  */
 export const createSchedule = async (req: Request, res: Response): Promise<void> => {
+  if (!VALVE_AUTOMATION_ENABLED) {
+    auditValve(req, 'VALVE_AUTOMATION_BLOCKED', null, { attempted: 'create_schedule' });
+    res.status(409).json(AUTOMATION_DISABLED);
+    return;
+  }
   try {
     const { cronExpression, action, duration, enabled, startAt, endAt } = req.body;
 
@@ -1068,6 +1109,11 @@ export const createSchedule = async (req: Request, res: Response): Promise<void>
  * @access Private
  */
 export const updateSchedule = async (req: Request, res: Response): Promise<void> => {
+  if (!VALVE_AUTOMATION_ENABLED) {
+    auditValve(req, 'VALVE_AUTOMATION_BLOCKED', null, { attempted: 'update_schedule', scheduleId: req.params?.scheduleId });
+    res.status(409).json(AUTOMATION_DISABLED);
+    return;
+  }
   try {
     const valve = await Valve.findById(req.params.id);
 
@@ -1197,8 +1243,10 @@ export const deleteSchedule = async (req: Request, res: Response): Promise<void>
       return;
     }
 
+    const removed = auditSnapshot(valve.schedules[scheduleIndex], ['scheduleId', 'action', 'cronExpression', 'startAt', 'endAt', 'duration', 'enabled']);
     valve.schedules.splice(scheduleIndex, 1);
     await valve.save();
+    auditValve(req, 'VALVE_SCHEDULE_DELETED', valve, { scheduleId: req.params.scheduleId }, removed, undefined);
 
     res.json({
       success: true,

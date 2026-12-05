@@ -5,6 +5,8 @@ import * as SliderPrimitive from '@radix-ui/react-slider';
 import { AlertCircle } from 'lucide-react';
 import type { ConsoleWidget, WidgetLiveValue } from '@/store/slices/consoleSlice';
 import { sendWidgetControl } from './shared/sendControl';
+import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
+import { CONTROL_DENIED_HINT } from '@/lib/equipmentControl';
 
 interface Props {
   widget: ConsoleWidget;
@@ -14,6 +16,7 @@ interface Props {
 }
 
 export function SliderWidget({ widget, liveValue, isEditMode }: Props) {
+  const viewOnly = !useCanControlEquipment();   // non-control roles cannot operate equipment
   const min = widget.sliderMin ?? 0;
   const max = widget.sliderMax ?? 100;
   const step = widget.sliderStep ?? 1;
@@ -33,7 +36,7 @@ export function SliderWidget({ widget, liveValue, isEditMode }: Props) {
   };
 
   const handleCommit = async (vals: number[]) => {
-    if (isEditMode) return;
+    if (isEditMode || viewOnly) return;
     const val = Math.max(min, Math.min(max, vals[0])); // clamp to valid range
     try {
       await sendWidgetControl(widget, val);
@@ -55,7 +58,8 @@ export function SliderWidget({ widget, liveValue, isEditMode }: Props) {
         value={[localVal]}
         onValueChange={handleChange}
         onValueCommit={handleCommit}
-        disabled={isEditMode}
+        disabled={isEditMode || viewOnly}
+        title={viewOnly ? CONTROL_DENIED_HINT : undefined}
         className="relative flex items-center w-full h-5 select-none touch-none disabled:opacity-50"
       >
         <SliderPrimitive.Track className="relative h-1.5 flex-grow rounded-full bg-white/10">

@@ -5,6 +5,8 @@ import { useSelector } from 'react-redux';
 import { RootState } from '@/store/store';
 import { API_ENDPOINTS } from '@/lib/config';
 import type { ConsoleWidget } from '@/store/slices/consoleSlice';
+import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
+import { CONTROL_DENIED_HINT } from '@/lib/equipmentControl';
 
 interface Props {
   widget: ConsoleWidget;
@@ -14,6 +16,7 @@ interface Props {
 }
 
 export function RelayGridWidget({ widget, liveValue, isEditMode }: Props) {
+  const viewOnly = !useCanControlEquipment();   // non-control roles cannot operate equipment
   const token = useSelector((s: RootState) => s.auth.token);
   const cfg = widget as ConsoleWidget & {
     relayCount?: number;
@@ -38,7 +41,7 @@ export function RelayGridWidget({ widget, liveValue, isEditMode }: Props) {
   const relays = liveRelays.length >= relayCount ? liveRelays : localRelays;
 
   const sendControl = async (relay: number | 'all', state: boolean) => {
-    if (!deviceId || isEditMode) return;
+    if (!deviceId || isEditMode || viewOnly) return;
     try {
       await fetch(API_ENDPOINTS.DEVICE_CONTROL(deviceId), {
         method: 'POST',
@@ -67,7 +70,9 @@ export function RelayGridWidget({ widget, liveValue, isEditMode }: Props) {
       {/* Header */}
       <div className="flex items-center justify-between shrink-0">
         <span className="text-[11px] font-semibold text-foreground/70 truncate">{widget.label}</span>
-        <div className="flex gap-1.5">
+        {viewOnly ? (
+          <span className="text-[10px] px-2 py-0.5 rounded border border-border/40 text-muted-foreground" title={CONTROL_DENIED_HINT}>View only</span>
+        ) : <div className="flex gap-1.5">
           <button
             onClick={() => sendControl('all', false)}
             className="text-[10px] px-2 py-0.5 rounded border border-red-500/30 bg-red-500/08 text-red-400 hover:bg-red-500/15 transition-colors"
@@ -76,7 +81,7 @@ export function RelayGridWidget({ widget, liveValue, isEditMode }: Props) {
             onClick={() => sendControl('all', true)}
             className="text-[10px] px-2 py-0.5 rounded border border-cyan-500/30 bg-cyan-500/08 text-cyan-400 hover:bg-cyan-500/15 transition-colors"
           >All ON</button>
-        </div>
+        </div>}
       </div>
 
       {/* Relay grid */}
@@ -90,7 +95,8 @@ export function RelayGridWidget({ widget, liveValue, isEditMode }: Props) {
             <button
               key={i}
               onClick={() => sendControl(i, !on)}
-              disabled={isEditMode}
+              disabled={isEditMode || viewOnly}
+              title={viewOnly ? CONTROL_DENIED_HINT : undefined}
               className={`flex flex-col items-center justify-center gap-0.5 rounded-lg border py-2 transition-all ${
                 on
                   ? 'bg-cyan-500/12 border-cyan-500/35 text-cyan-400'

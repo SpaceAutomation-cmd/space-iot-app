@@ -1,7 +1,8 @@
 import mongoose from 'mongoose';
 
 export interface IActivityLog extends mongoose.Document {
-  user: mongoose.Types.ObjectId;
+  /** Absent only for unauthenticated events (e.g. a failed login for an unknown email). */
+  user?: mongoose.Types.ObjectId;
   userName: string;
   userEmail: string;
   userRole: string;
@@ -10,11 +11,14 @@ export interface IActivityLog extends mongoose.Document {
   target?: string;     // human-readable entity name
   targetId?: string;   // entity _id string
   details?: Record<string, any>;
+  /** Sanitized snapshots of the changed fields (utils/auditSanitize.ts). Never secrets. */
+  before?: Record<string, any>;
+  after?: Record<string, any>;
   timestamp: Date;
 }
 
 const activityLogSchema = new mongoose.Schema<IActivityLog>({
-  user:      { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  user:      { type: mongoose.Schema.Types.ObjectId, ref: 'User' },   // optional: unauthenticated events
   userName:  { type: String, required: true },
   userEmail: { type: String, required: true },
   userRole:  { type: String, required: true },
@@ -23,6 +27,8 @@ const activityLogSchema = new mongoose.Schema<IActivityLog>({
   target:    { type: String },
   targetId:  { type: String },
   details:   { type: mongoose.Schema.Types.Mixed },
+  before:    { type: mongoose.Schema.Types.Mixed },
+  after:     { type: mongoose.Schema.Types.Mixed },
   timestamp: { type: Date, default: Date.now },
 }, {
   // No timestamps — we manage timestamp manually for consistency

@@ -184,10 +184,9 @@ describe('connection lifecycle (local Aedes)', () => {
 
   test('anonymous and legacy clients never create presence', async () => {
     const before = emits.filter((e) => e.event === 'controllerPresence').length;
-    const { client, ok } = await connect({ clientId: 'legacy-esp32-presence' });
-    assert.ok(ok);
-    await sleep(150);
-    await end(client);
+    // Anonymous clients are refused by default; the refusal must not create presence either.
+    const { ok } = await connect({ clientId: 'legacy-esp32-presence' });
+    assert.equal(ok, false);
     await sleep(150);
     assert.equal(emits.filter((e) => e.event === 'controllerPresence').length, before);
   });

@@ -1,6 +1,11 @@
 import { Request, Response } from 'express';
 import { WiFiConfig } from '../models/WiFiConfig';
-import crypto from 'crypto';
+import { generateApiKey, isHashedApiKey, API_KEY_PREFIX_LENGTH } from '../utils/apiKeys';
+import { logActivity } from '../utils/logActivity';
+
+/** Non-secret key prefix for display. Legacy plaintext keys yield their first characters. */
+const displayPrefix = (config: { apiKey?: string; apiKeyPrefix?: string }): string | null =>
+  config.apiKeyPrefix || (config.apiKey && !isHashedApiKey(config.apiKey) ? config.apiKey.slice(0, API_KEY_PREFIX_LENGTH) : null);
 
 /**
  * Save or update WiFi credentials for a device
@@ -50,7 +55,8 @@ export const saveWiFiConfig = async (req: Request, res: Response) => {
         success: true,
         message: 'WiFi configuration updated successfully',
         deviceId: wifiConfig.deviceId,
-        apiKey: wifiConfig.apiKey,
+        // The API key is not returned again (stored hashed, M4). Use "Regenerate key" if it was lost.
+        apiKeyPrefix: displayPrefix(wifiConfig),
         ssid: wifiConfig.ssid
       });
     } else {
@@ -65,8 +71,10 @@ export const saveWiFiConfig = async (req: Request, res: Response) => {
       // Encrypt password
       newConfig.password = newConfig.encryptPassword(password);
 
-      // Generate unique API key
-      newConfig.apiKey = crypto.randomBytes(32).toString('hex');
+      // Generate unique API key — only its hash is stored (M4); the plaintext is returned once below.
+      const generated = generateApiKey();
+      newConfig.apiKey = generated.stored;
+      newConfig.apiKeyPrefix = generated.prefix;
 
       await newConfig.save();
 
@@ -76,7 +84,8 @@ export const saveWiFiConfig = async (req: Request, res: Response) => {
         success: true,
         message: 'WiFi configuration created successfully',
         deviceId: newConfig.deviceId,
-        apiKey: newConfig.apiKey,
+        apiKey: generated.key,   // shown ONCE
+        apiKeyPrefix: generated.prefix,
         ssid: newConfig.ssid,
         instructions: {
           step1: 'Copy the API key below',
@@ -174,7 +183,7 @@ export const listWiFiConfigs = async (req: Request, res: Response) => {
       configs: configs.map(config => ({
         deviceId: config.deviceId,
         ssid: config.ssid,
-        apiKey: config.apiKey,
+        apiKeyPrefix: displayPrefix(config),   // never the key itself (M4)
         lastFetched: config.lastFetched,
         createdAt: config.createdAt,
         updatedAt: config.updatedAt
@@ -222,5 +231,37 @@ export const deleteWiFiConfig = async (req: Request, res: Response) => {
       error: 'Internal server error',
       message: 'Failed to delete WiFi configuration.'
     });
+  }
+};
+
+/**
+ * Regenerate the device API key (owner only). The new key is returned ONCE; the old key stops
+ * working immediately. Needed because keys are stored hashed and cannot be shown again (M4).
+ * POST /api/device/wifi/:deviceId/rotate-key
+ */
+export const rotateWiFiApiKey = async (req: Request, res: Response) => {
+  try {
+    const { deviceId } = req.params;
+    const generated = generateApiKey();
+    const config = await WiFiConfig.findOneAndUpdate(
+      { deviceId, owner: req.user._id },
+      { $set: { apiKey: generated.stored, apiKeyPrefix: generated.prefix } },
+      { new: true },
+    );
+    if (!config) {
+      return res.status(404).json({ error: 'Configuration not found', message: 'No WiFi configuration found for this device.' });
+    }
+    void logActivity(req.user, 'DEVICE_API_KEY_ROTATED', 'devices', deviceId, String(config._id), { deviceId, apiKeyPrefix: generated.prefix });
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      success: true,
+      message: 'New API key generated. Update the device firmware; the old key no longer works.',
+      deviceId,
+      apiKey: generated.key,   // shown ONCE
+      apiKeyPrefix: generated.prefix,
+    });
+  } catch (error) {
+    console.error('Error rotating WiFi API key:', error);
+    res.status(500).json({ error: 'Internal server error', message: 'Failed to regenerate the API key.' });
   }
 };

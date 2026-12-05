@@ -5,8 +5,7 @@ import {
   saveWiFiConfig,
   getWiFiConfig,
   listWiFiConfigs,
-  deleteWiFiConfig
-} from '../controllers/wifiController';
+  deleteWiFiConfig, rotateWiFiApiKey } from '../controllers/wifiController';
 
 const router = express.Router();
 
@@ -14,6 +13,7 @@ const router = express.Router();
 router.post('/wifi', auth, saveWiFiConfig);
 router.get('/wifi/list', auth, listWiFiConfigs);
 router.delete('/wifi/:deviceId', auth, deleteWiFiConfig);
+router.post('/wifi/:deviceId/rotate-key', auth, rotateWiFiApiKey);
 
 // Device routes (require device API key authentication)
 router.get('/:deviceId/wifi', deviceAuth, getWiFiConfig);

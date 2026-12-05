@@ -5,6 +5,8 @@ import { useParams, useRouter } from 'next/navigation';
 import { useSelector } from 'react-redux';
 import { RootState } from '@/store/store';
 import { API_ENDPOINTS, SOCKET_CONFIG } from '@/lib/config';
+import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
+import { CONTROL_DENIED_HINT } from '@/lib/equipmentControl';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, ReferenceLine } from 'recharts';
 import { io, Socket } from 'socket.io-client';
 import { ArrowLeft, Download, RefreshCw, Wifi, WifiOff, Activity, RotateCcw, Settings, ChevronDown, ChevronUp, Save, AlertCircle, X } from 'lucide-react';
@@ -78,6 +80,7 @@ function LoadingSkeleton() {
 
 export default function DeviceScadaPage() {
   const { id }  = useParams<{ id: string }>();
+  const canControl = useCanControlEquipment();   // UI hint; the backend enforces control roles
   const router  = useRouter();
   const token   = useSelector((s: RootState) => s.auth.token);
 
@@ -186,10 +189,9 @@ export default function DeviceScadaPage() {
     });
     socketRef.current = socket;
 
-    socket.on('connect',    () => setSocketOk(true));
+    // Live data arrives only in the ownership-checked device room; (re)join on every connect.
+    socket.on('connect',    () => { setSocketOk(true); socket.emit('joinDevice', id); });
     socket.on('disconnect', () => setSocketOk(false));
-
-    socket.emit('join', `device_${id}`);
 
     socket.on('deviceStatus', (payload: { deviceId: string; status: string }) => {
       if (String(payload.deviceId) !== id) return;
@@ -217,7 +219,7 @@ export default function DeviceScadaPage() {
     });
 
     return () => {
-      socket.emit('leave', `device_${id}`);
+      socket.emit('leaveDevice', id);
       socket.disconnect();
     };
   }, [id, getToken]);
@@ -225,13 +227,14 @@ export default function DeviceScadaPage() {
   // ── Control ───────────────────────────────────────────────────────────────
   const sendControl = useCallback(async (payload: Record<string, unknown>) => {
     if (!id) return;
+    if (!canControl) return false;   // controls are disabled for this role; never send
     const res = await fetch(API_ENDPOINTS.DEVICE_CONTROL(id), {
       method: 'POST',
       headers: headers(),
       body: JSON.stringify(payload),
     }).catch(() => null);
     return res?.ok ?? false;
-  }, [id, headers]);
+  }, [id, headers, canControl]);
 
   const toggleRelay = async (i: number) => {
     if (pendingRelay !== null) return;
@@ -393,13 +396,13 @@ export default function DeviceScadaPage() {
             <RefreshCw className="h-3.5 w-3.5" />
           </button>
           {/* Change WiFi */}
-          <button
+          {canControl && <button
             onClick={() => setWifiResetOpen(true)}
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-amber-500/30 bg-amber-500/05 text-[11px] text-amber-400/70 hover:text-amber-400 hover:bg-amber-500/10 transition-colors"
             title="Change WiFi credentials"
           >
             <RotateCcw className="h-3 w-3" /> Change WiFi
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -464,7 +467,9 @@ export default function DeviceScadaPage() {
             <input
               type="range" min={0} max={10} step={0.1} value={setpoint}
               onChange={e => handleSetpointChange(Number(e.target.value))}
-              className="w-full accent-amber-400"
+              disabled={!canControl}
+              title={canControl ? undefined : CONTROL_DENIED_HINT}
+              className="w-full accent-amber-400 disabled:opacity-50 disabled:cursor-not-allowed"
             />
             <div className="flex justify-between text-[10px] text-muted-foreground/20 mt-0.5">
               <span>0 bar</span><span>10 bar</span>
@@ -531,7 +536,7 @@ export default function DeviceScadaPage() {
           <p className="text-[11px] font-semibold text-foreground/70">
             Relay Control <span className="text-muted-foreground/40">({relayCount} outputs)</span>
           </p>
-          <div className="flex gap-2">
+          {canControl ? <div className="flex gap-2">
             <button
               onClick={() => toggleAllRelays(false)}
               className="text-[11px] px-3 py-1 rounded-md border border-red-500/30 bg-red-500/08 text-red-400 hover:bg-red-500/15 transition-colors"
@@ -540,7 +545,9 @@ export default function DeviceScadaPage() {
               onClick={() => toggleAllRelays(true)}
               className="text-[11px] px-3 py-1 rounded-md border border-cyan-500/30 bg-cyan-500/08 text-cyan-400 hover:bg-cyan-500/15 transition-colors"
             >All ON</button>
-          </div>
+          </div> : (
+            <span className="text-[10px] px-2 py-0.5 rounded-md border border-border/40 text-muted-foreground" title={CONTROL_DENIED_HINT}>View only</span>
+          )}
         </div>
         <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
           {Array.from({ length: relayCount }).map((_, i) => {
@@ -551,7 +558,8 @@ export default function DeviceScadaPage() {
               <button
                 key={i}
                 onClick={() => toggleRelay(i)}
-                disabled={pendingRelay !== null}
+                disabled={pendingRelay !== null || !canControl}
+                title={canControl ? undefined : CONTROL_DENIED_HINT}
                 className={`flex flex-col items-center py-2.5 px-1 rounded-lg border transition-all select-none ${
                   pending ? 'opacity-50 scale-95' :
                   on      ? 'bg-cyan-500/12 border-cyan-500/35 text-cyan-400 shadow-[0_0_12px_rgba(0,229,255,0.15)] hover:bg-cyan-500/18'

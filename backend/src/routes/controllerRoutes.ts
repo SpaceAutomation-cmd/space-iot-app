@@ -1,18 +1,23 @@
 import { Router } from 'express';
 import { auth } from '../middleware/auth';
-import { loadOwnedController, requireControlRole } from '../middleware/controllerAccess';
+import { loadControllerForAdmin, loadOwnedController, requireControlRole, requireControllerAdmin } from '../middleware/controllerAccess';
 import {
   controllerCommandLimiter, controllerCredentialLimiter, controllerProvisionLimiter, controllerUpdateLimiter,
 } from '../middleware/rateLimiter';
 import {
   listControllers, registerController, updateControllerRegistration, getControllerCatalog, getAssignableProjects, getController, issueControllerCommand,
-  listControllerCommands, getControllerTelemetry, rotateControllerCredentials,
+  listControllerCommands, getControllerTelemetry, rotateControllerCredentials, listControllerActivity, updateControllerChannels,
+  deleteController,
 } from '../controllers/controllerDeviceController';
+import { acknowledgeControllerAlarm, listControllerAlarms, resolveControllerAlarm } from '../controllers/controllerAlarmController';
 
 /**
  * /api/controllers — 4G I/O controllers.
  * Viewing: authenticated owner (any role). Registration, registration edits, commands and
- * credential rotation: owner + CONTROL_ROLE. Deletion goes through /api/network-devices.
+ * credential rotation: owner + CONTROL_ROLE. Alarms (Phase 2A): list = own controllers, any role;
+ * acknowledge / resolve = owner + CONTROL_ROLE (same as valve alarms); changing alarm limits in
+ * PUT /:id/channels additionally needs engineer / admin / super_admin. Deletion: admin / super_admin only, any owner
+ * (DELETE /:id; the legacy DELETE /api/network-devices/:id applies the same rule to controllers).
  */
 const router = Router();
 
@@ -21,10 +26,17 @@ router.use(auth);
 router.get('/', listControllers);
 router.get('/catalog', getControllerCatalog);
 router.get('/projects', getAssignableProjects);
+router.get('/activity', listControllerActivity);   // own controllers only; must stay above '/:id'
+router.get('/alarms', listControllerAlarms);         // own controllers only; must stay above '/:id'
+router.post('/alarms/:alarmId/acknowledge', requireControlRole('alarm_acknowledge'), controllerUpdateLimiter, acknowledgeControllerAlarm);
+router.post('/alarms/:alarmId/resolve', requireControlRole('alarm_resolve'), controllerUpdateLimiter, resolveControllerAlarm);
 router.post('/', requireControlRole('register'), controllerProvisionLimiter, registerController);
 
 router.get('/:id', loadOwnedController, getController);
+// Admin role is checked BEFORE loading, and deletion is the only route that crosses ownership.
+router.delete('/:id', requireControllerAdmin('delete'), controllerUpdateLimiter, loadControllerForAdmin, deleteController);
 router.patch('/:id', loadOwnedController, requireControlRole('update_registration'), controllerUpdateLimiter, updateControllerRegistration);
+router.put('/:id/channels', loadOwnedController, requireControlRole('update_channels'), controllerUpdateLimiter, updateControllerChannels);
 router.get('/:id/commands', loadOwnedController, listControllerCommands);
 router.get('/:id/telemetry', loadOwnedController, getControllerTelemetry);
 router.post('/:id/commands', loadOwnedController, requireControlRole('command'), controllerCommandLimiter, issueControllerCommand);

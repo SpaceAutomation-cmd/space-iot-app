@@ -18,6 +18,14 @@ interface Props {
   uptime: string | null;
   firmware: string | null;
   signal: string | null;
+  /** Registered IMEI (declared at registration). */
+  imei?: string | null;
+  /** Network operator reported by the modem (AT+COPS). */
+  operator?: string | null;
+  /** Formatted modem supply voltage reported by the modem (AT+CBC). */
+  supply?: string | null;
+  /** True when the viewer may operate outputs (role) — changes the header chip only. */
+  canControl?: boolean;
 }
 
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
@@ -30,7 +38,9 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 }
 
 /** Controller identity + headline status. The controller ID is never truncated. */
-export function ControllerDetailHeader({ name, controllerId, assetId, model, link, ageMs, lastTelemetryAt, uptime, firmware, signal }: Props) {
+export function ControllerDetailHeader({
+  name, controllerId, assetId, model, link, ageMs, lastTelemetryAt, uptime, firmware, signal, imei, operator, supply, canControl,
+}: Props) {
   return (
     <section className="rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm p-4 sm:p-5" aria-label="Controller summary">
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
@@ -56,9 +66,11 @@ export function ControllerDetailHeader({ name, controllerId, assetId, model, lin
         </div>
         <div className="flex flex-wrap items-center gap-2 sm:justify-end shrink-0">
           <ControllerLinkBadge state={link} />
-          <span className="inline-flex items-center gap-1 rounded-full border border-border/50 px-2.5 py-1 text-[11px] font-semibold text-muted-foreground">
-            <Eye className="w-3 h-3" aria-hidden="true" /> Monitoring only
-          </span>
+          {!canControl && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-border/50 px-2.5 py-1 text-[11px] font-semibold text-muted-foreground">
+              <Eye className="w-3 h-3" aria-hidden="true" /> Monitoring only
+            </span>
+          )}
         </div>
       </div>
 
@@ -73,6 +85,9 @@ export function ControllerDetailHeader({ name, controllerId, assetId, model, lin
         </Fact>
         <Fact label="Firmware">{firmware ? <span className="font-mono">{firmware}</span> : <NotReported />}</Fact>
         <Fact label="Signal">{signal ?? <NotReported />}</Fact>
+        <Fact label="IMEI">{imei ? <span className="font-mono tabular-nums">{imei}</span> : <NotReported label="Not registered" />}</Fact>
+        <Fact label="Operator">{operator ?? <NotReported />}</Fact>
+        <Fact label="Supply voltage">{supply ? <span className="tabular-nums" title="Modem supply voltage (AT+CBC)">{supply}</span> : <NotReported />}</Fact>
       </dl>
     </section>
   );

@@ -8,15 +8,17 @@ import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Wifi, Key, Lock, Check, AlertCircle, Copy, Trash2, Cpu, ChevronRight, Settings, Plus, Signal } from 'lucide-react';
-import { API_BASE_URL } from '@/lib/config';
+import { Wifi, Key, Lock, Check, AlertCircle, Copy, Trash2, Cpu, ChevronRight, Settings, Plus, Signal, RefreshCw } from 'lucide-react';
+import { API_BASE_URL, API_ENDPOINTS } from '@/lib/config';
 
 interface WiFiConfigResponse {
   success: boolean;
   message: string;
   deviceId: string;
-  apiKey: string;
-  ssid: string;
+  /** Present only when a key was generated (new config or regeneration) — shown once. */
+  apiKey?: string;
+  apiKeyPrefix?: string | null;
+  ssid?: string;
   instructions?: {
     step1: string;
     step2: string;
@@ -28,7 +30,8 @@ interface WiFiConfigResponse {
 interface WiFiConfigItem {
   deviceId: string;
   ssid: string;
-  apiKey: string;
+  /** Non-secret first characters only — the key is stored hashed and never listed (audit M4). */
+  apiKeyPrefix: string | null;
   lastFetched: string | null;
   createdAt: string;
   updatedAt: string;
@@ -120,6 +123,26 @@ export default function WiFiConfigPage() {
 
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
+  };
+
+  /** Regenerate a lost key: the new key is shown once below; the old key stops working at once. */
+  const handleRegenerateKey = async (targetId: string) => {
+    if (!confirm(`Generate a new API key for ${targetId}? The current key stops working immediately and the device must be re-flashed with the new key.`)) return;
+    setError('');
+    setResponseData(null);
+    try {
+      const response = await fetch(API_ENDPOINTS.WIFI_CONFIG_ROTATE_KEY(targetId), {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) { setError(data.message || 'Failed to regenerate the API key'); return; }
+      setResponseData(data);
+      fetchConfigs();
+    } catch {
+      setError('Network error. Please check your connection.');
+    }
   };
 
   const handleDelete = async (deviceId: string) => {
@@ -335,7 +358,7 @@ export default function WiFiConfigPage() {
                 </div>
               </Card>
 
-              {responseData && (
+              {responseData?.apiKey && (
                 <motion.div
                   initial={{ opacity: 0, scale: 0.95 }}
                   animate={{ opacity: 1, scale: 1 }}
@@ -348,20 +371,20 @@ export default function WiFiConfigPage() {
                     <h3 className="font-semibold text-emerald-400">API Key Generated</h3>
                   </div>
                   <p className="text-sm text-muted-foreground mb-4">
-                    Copy this API key and flash it to your ESP32 device.
+                    Copy this API key and flash it to your ESP32 device{responseData.deviceId ? ` (${responseData.deviceId})` : ''}. It is shown only once — it is stored hashed and cannot be displayed again.
                   </p>
                   <div className="flex gap-2">
                     <input
                       type="text"
                       readOnly
-                      value={responseData.apiKey}
+                      value={responseData.apiKey ?? ''}
                       className="flex-1 px-4 py-2.5 border border-border/60 rounded-xl bg-background/50 font-mono text-sm"
                     />
                     <Button
                       type="button"
                       variant="outline"
                       size="icon"
-                      onClick={() => copyToClipboard(responseData.apiKey)}
+                      onClick={() => copyToClipboard(responseData.apiKey ?? '')}
                       className="shrink-0"
                     >
                       <Copy className="h-4 w-4" />
@@ -454,8 +477,8 @@ export default function WiFiConfigPage() {
                           <div className="mt-3 pt-3 border-t border-border/30 flex items-center justify-between">
                             <div className="flex items-center gap-2">
                               <span className="text-xs text-muted-foreground">API Key:</span>
-                              <code className="text-xs bg-muted px-2 py-1 rounded font-mono">
-                                {config.apiKey.substring(0, 12)}...
+                              <code className="text-xs bg-muted px-2 py-1 rounded font-mono" title="Only the first characters are shown; the key is stored hashed.">
+                                {config.apiKeyPrefix ? `${config.apiKeyPrefix}…` : 'hidden'}
                               </code>
                             </div>
                             <Button
@@ -465,11 +488,11 @@ export default function WiFiConfigPage() {
                               className="h-7 text-xs"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                copyToClipboard(config.apiKey);
+                                handleRegenerateKey(config.deviceId);
                               }}
                             >
-                              <Copy className="w-3 h-3 mr-1" />
-                              Copy
+                              <RefreshCw className="w-3 h-3 mr-1" />
+                              Regenerate key
                             </Button>
                           </div>
                         </motion.div>

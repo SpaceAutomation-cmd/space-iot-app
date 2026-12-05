@@ -1,5 +1,8 @@
 import mongoose from 'mongoose';
-import { CONTROLLER_MODELS, ControllerModel, ControllerIoConfig } from '../services/controllerProtocol';
+import {
+  CONTROLLER_MODELS, ControllerModel, ControllerIoConfig, ControllerChannels,
+  CHANNEL_TAG_MAX, CHANNEL_STATE_TEXT_MAX, CHANNEL_UNIT_MAX, CHANNEL_ALARM_MESSAGE_MAX, DI_ALARM_STATES, DI_ALARM_SEVERITIES,
+} from '../services/controllerProtocol';
 import {
   AUTH_FAILURE_REASONS, DISCONNECT_REASONS, STORED_PRESENCE_STATES, StoredPresence,
 } from '../services/controllerPresence';
@@ -7,7 +10,7 @@ import {
 /** Registration metadata entered by an authorized user (D3.1). Declared, not reported. */
 export interface IControllerRegistration {
   communicationType: '4G' | 'GSM';
-  project: string;
+  project?: string;                    // optional; absent = no project assigned
   siteName: string;
   simNumber?: string;
   simProvider?: string;
@@ -29,7 +32,9 @@ export interface INetworkDeviceController {
   assetId?: string;                     // human "Controller ID" (e.g. PH-ALPHA-01); never an MQTT identity
   io?: ControllerIoConfig;              // copied from the model catalogue at registration
   registration?: IControllerRegistration;
-  mqttPasswordHash?: string;            // select:false; absent in AWS (certificate) mode
+  /** Per-channel configuration: tags, units, scaling, DO feedback (display) and AI/DI alarm rules (Phase 2A). */
+  channels?: ControllerChannels;
+  mqttPasswordHash?: string;           // select:false; absent in AWS (certificate) mode
   credentialsIssuedAt?: Date;           // absent until credentials are issued (registration issues none)
   credentialsRotatedAt?: Date;
   firmwareVersion?: string;             // only when the firmware reports it
@@ -115,10 +120,58 @@ const controllerIoSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const diChannelSchema = new mongoose.Schema(
+  {
+    tag: { type: String, trim: true, maxlength: CHANNEL_TAG_MAX },
+    onText: { type: String, trim: true, maxlength: CHANNEL_STATE_TEXT_MAX },
+    offText: { type: String, trim: true, maxlength: CHANNEL_STATE_TEXT_MAX },
+    alarmOnState: { type: String, enum: DI_ALARM_STATES },
+    alarmSeverity: { type: String, enum: DI_ALARM_SEVERITIES },
+    alarmMessage: { type: String, trim: true, maxlength: CHANNEL_ALARM_MESSAGE_MAX },
+  },
+  { _id: false }
+);
+
+const doChannelSchema = new mongoose.Schema(
+  {
+    tag: { type: String, trim: true, maxlength: CHANNEL_TAG_MAX },
+    feedbackDi: { type: Number, min: 1, max: 64 },
+  },
+  { _id: false }
+);
+
+const aiChannelSchema = new mongoose.Schema(
+  {
+    tag: { type: String, trim: true, maxlength: CHANNEL_TAG_MAX },
+    unit: { type: String, trim: true, maxlength: CHANNEL_UNIT_MAX },
+    inMin: { type: Number },
+    inMax: { type: Number },
+    outMin: { type: Number },
+    outMax: { type: Number },
+    decimals: { type: Number, min: 0, max: 4 },
+    alarmsEnabled: { type: Boolean },
+    lowLow: { type: Number },
+    low: { type: Number },
+    high: { type: Number },
+    highHigh: { type: Number },
+    deadband: { type: Number, min: 0 },
+  },
+  { _id: false }
+);
+
+const controllerChannelsSchema = new mongoose.Schema(
+  {
+    di: { type: [diChannelSchema], default: undefined },
+    do: { type: [doChannelSchema], default: undefined },
+    ai: { type: [aiChannelSchema], default: undefined },
+  },
+  { _id: false }
+);
+
 const controllerRegistrationSchema = new mongoose.Schema<IControllerRegistration>(
   {
     communicationType: { type: String, enum: ['4G', 'GSM'], required: true },
-    project: { type: String, trim: true, required: true, maxlength: 80 },
+    project: { type: String, trim: true, maxlength: 80 },   // optional: a controller may have no project
     siteName: { type: String, trim: true, required: true, maxlength: 120 },
     simNumber: { type: String, trim: true, maxlength: 20 },
     simProvider: { type: String, trim: true, maxlength: 60 },
@@ -156,6 +209,7 @@ const controllerSchema = new mongoose.Schema<INetworkDeviceController>(
     assetId: { type: String, trim: true, uppercase: true, maxlength: 40 },
     io: { type: controllerIoSchema },
     registration: { type: controllerRegistrationSchema },
+    channels: { type: controllerChannelsSchema },
     mqttPasswordHash: { type: String, select: false },
     credentialsIssuedAt: { type: Date },
     credentialsRotatedAt: { type: Date },

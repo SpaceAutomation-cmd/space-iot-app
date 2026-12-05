@@ -16,11 +16,11 @@ import { MainLayout } from '@/components/MainLayout';
 import { RoleGuard } from '@/components/RoleGuard';
 import { useRole } from '@/hooks/useRole';
 import { AppDispatch, RootState } from '@/store/store';
-import { fetchControllers } from '@/store/slices/controllerSlice';
-import { canManageControllers, describeCredentials, formatIoSummary, matchesAnyField } from '@/lib/controllerRegistry';
+import { controllerRemoved, fetchControllers } from '@/store/slices/controllerSlice';
+import { canDeleteControllers, canManageControllers, describeCredentials, formatIoSummary, matchesAnyField } from '@/lib/controllerRegistry';
 import { CredentialsDialog, CredentialsTarget } from '@/components/controllers/CredentialsDialog';
-import { unregisterControllerApi } from '@/lib/controllerRegistryApi';
-import { ControllerRegistry, RegistryRow, UnregisterDialog } from '@/components/controllers/ControllerRegistry';
+import { deleteControllerApi } from '@/lib/controllerRegistryApi';
+import { ControllerRegistry, DeleteControllerDialog, RegistryRow } from '@/components/controllers/ControllerRegistry';
 import { RegisterControllerModal } from '@/components/controllers/RegisterControllerModal';
 import { useControllerListSocket, MAX_CONTROLLER_ROOMS } from '@/hooks/useControllerListSocket';
 import { useMonotonicNow } from '@/hooks/useMonotonicNow';
@@ -49,11 +49,12 @@ function ControllersListing() {
   const nowMono = useMonotonicNow(1000);
   const { role } = useRole();
   const canManage = canManageControllers(role);   // UI hint only; the backend enforces roles
+  const canDelete = canDeleteControllers(role);   // admin / super_admin; the backend enforces it
   const [view, setView] = useState<'monitoring' | 'registry'>('monitoring');
   const [editor, setEditor] = useState<{ deviceId?: string } | null>(null);
-  const [unregisterId, setUnregisterId] = useState<string | null>(null);
-  const [unregisterBusy, setUnregisterBusy] = useState(false);
-  const [unregisterError, setUnregisterError] = useState<string | null>(null);
+  const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // Snapshot taken when the dialog opens, so list refreshes cannot change it mid-flow.
   const [credTarget, setCredTarget] = useState<CredentialsTarget | null>(null);
@@ -127,7 +128,7 @@ function ControllersListing() {
   );
 
   const editingDevice = editor?.deviceId ? entries.find((e) => e.device._id === editor.deviceId)?.device : undefined;
-  const unregistering = unregisterId ? registryRows.find((r) => r.id === unregisterId) : undefined;
+  const deleting = deleteId ? registryRows.find((r) => r.id === deleteId) : undefined;
   const closeEditor = useCallback(() => setEditor(null), []);
   const onSaved = useCallback((message: string) => {
     setEditor(null);
@@ -141,16 +142,18 @@ function ControllersListing() {
   };
   const refreshList = useCallback(() => { dispatch(fetchControllers()); }, [dispatch]);
   const closeCredentials = useCallback(() => setCredTarget(null), []);
-  const cancelUnregister = useCallback(() => { setUnregisterId(null); setUnregisterError(null); }, []);
-  const confirmUnregister = async () => {
-    if (!unregistering) return;
-    setUnregisterBusy(true);
-    setUnregisterError(null);
-    const r = await unregisterControllerApi(unregistering.id);
-    setUnregisterBusy(false);
-    if (!r.ok) { setUnregisterError(r.message); return; }
-    setUnregisterId(null);
-    setNotice(`Controller "${unregistering.name}" unregistered.`);
+  const cancelDelete = useCallback(() => { if (!deleteBusy) { setDeleteId(null); setDeleteError(null); } }, [deleteBusy]);
+  const confirmDelete = async () => {
+    if (!deleting) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    const r = await deleteControllerApi(deleting.id);
+    setDeleteBusy(false);
+    // 404 = already deleted (e.g. by another admin): treat as done and drop it from the list.
+    if (!r.ok && r.status !== 404) { setDeleteError(r.message); return; }
+    setDeleteId(null);
+    dispatch(controllerRemoved(deleting.id));   // immediate; the refetch below confirms
+    setNotice(`Controller "${deleting.name}" deleted.${r.ok ? ` ${r.data.brokerNote}` : ''}`);
     dispatch(fetchControllers());
   };
   const isRegistry = view === 'registry';
@@ -358,7 +361,8 @@ function ControllersListing() {
                   rows={visibleRegistry}
                   canManage={canManage}
                   onEdit={(id) => setEditor({ deviceId: id })}
-                  onUnregister={(id) => { setUnregisterError(null); setUnregisterId(id); }}
+                  canDelete={canDelete}
+                  onDelete={(id) => { setDeleteError(null); setDeleteId(id); }}
                   onCredentials={openCredentials}
                 />
               ) : (
@@ -375,14 +379,15 @@ function ControllersListing() {
       {credTarget && canManage && (
         <CredentialsDialog target={credTarget} onIssued={refreshList} onClose={closeCredentials} />
       )}
-      {unregistering && canManage && (
-        <UnregisterDialog
-          name={unregistering.name}
-          assetId={unregistering.assetId}
-          busy={unregisterBusy}
-          error={unregisterError}
-          onCancel={cancelUnregister}
-          onConfirm={confirmUnregister}
+      {deleting && canDelete && (
+        <DeleteControllerDialog
+          name={deleting.name}
+          assetId={deleting.assetId}
+          controllerId={entries.find((e) => e.device._id === deleting.id)?.device.controller.controllerId ?? null}
+          busy={deleteBusy}
+          error={deleteError}
+          onCancel={cancelDelete}
+          onConfirm={confirmDelete}
         />
       )}
     </div>

@@ -104,6 +104,7 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
       if (prev.type === 'ttn')     socket.emit('leaveTTNApplication', prev.id);
       if (prev.type === 'wifi')    socket.emit('leaveNetworkDevice', prev.id);
       if (prev.type === 'manifold') socket.emit('leaveManifold', prev.id);
+      if (prev.type === 'mqtt' && prev.id) socket.emit('leaveDevice', prev.id);
     }
 
     // Join new room
@@ -117,8 +118,20 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
       socket.emit('joinManifold', deviceRef.manifoldId);
       prevRoomRef.current = { type: 'manifold', id: deviceRef.manifoldId };
     } else if (deviceRef.deviceType === 'mqtt') {
+      // Device data/status are delivered only to the ownership-checked device room.
+      if (deviceRef.deviceId) socket.emit('joinDevice', deviceRef.deviceId);
       prevRoomRef.current = { type: 'mqtt', id: deviceRef.deviceId ?? '' };
     }
+    // Room membership is lost on reconnect: re-join the current room on every (re)connect.
+    const rejoin = () => {
+      const cur = prevRoomRef.current;
+      if (!cur || !cur.id) return;
+      if (cur.type === 'ttn') socket.emit('joinTTNApplication', cur.id);
+      if (cur.type === 'wifi') socket.emit('joinNetworkDevice', cur.id);
+      if (cur.type === 'manifold') socket.emit('joinManifold', cur.id);
+      if (cur.type === 'mqtt') socket.emit('joinDevice', cur.id);
+    };
+    socket.on('connect', rejoin);
 
     // Dispatch live value for each widget whose dataSource.path matches the payload.
     // Uses widgetsRef.current so the handler always has the latest widget list
@@ -201,6 +214,7 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
       socket.off('manifoldStatus',      handleManifoldStatus);
       socket.off('deviceData',          handleDeviceData);
       socket.off('deviceStatus',        handleDeviceStatus);
+      socket.off('connect',             rejoin);
     };
   }, [dashboard?._id, dispatch]); // eslint-disable-line react-hooks/exhaustive-deps
 

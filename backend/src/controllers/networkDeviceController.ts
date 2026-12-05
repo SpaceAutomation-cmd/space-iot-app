@@ -1,9 +1,8 @@
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { NetworkDevice } from '../models/NetworkDevice';
-import { hasControlRole } from '../middleware/controllerAccess';
-import { controllerService } from '../services/controllerService';
-import { controllerRoom } from '../services/controllerProtocol';
+import { hasControllerAdminRole } from '../middleware/controllerAccess';
+import { removeControllerDevice } from './controllerDeviceController';
 import { logActivity } from '../utils/logActivity';
 
 /**
@@ -247,27 +246,23 @@ export const deleteNetworkDevice = async (req: Request, res: Response) => {
     if (!existing) {
       return res.status(404).json({ error: 'Device not found' });
     }
-    const controllerId = existing.controller?.controllerId;
-    if (controllerId && !hasControlRole(req.user.role)) {
-      void logActivity(req.user, 'CONTROLLER_ACCESS_DENIED', 'controllers', existing.name, String(existing._id), {
-        action: 'delete', reason: 'role_not_permitted',
-      });
-      return res.status(403).json({
-        error: 'Insufficient permissions',
-        message: 'Your role is not permitted to delete 4G controllers',
-        code: 'FORBIDDEN',
-      });
+    // 4G controllers: same rule and cleanup as DELETE /api/controllers/:id (admin roles only).
+    if (existing.controller?.controllerId) {
+      if (!hasControllerAdminRole(req.user.role)) {
+        void logActivity(req.user, 'CONTROLLER_ACCESS_DENIED', 'controllers', existing.name, String(existing._id), {
+          action: 'delete', reason: 'role_not_permitted',
+        });
+        return res.status(403).json({
+          error: 'Insufficient permissions',
+          message: 'Only administrators can delete 4G controllers',
+          code: 'FORBIDDEN',
+        });
+      }
+      const removal = await removeControllerDevice(existing, req.user, req.app);
+      return res.json({ message: 'Device deleted successfully', ...removal });
     }
 
     await NetworkDevice.deleteOne({ _id: existing._id, owner: req.user._id });
-
-    if (controllerId) {
-      const deviceId = String(existing._id);
-      await controllerService.cancelForDeletedDevice(deviceId, controllerId);
-      const io = req.app?.get?.('io');
-      if (io) io.in(controllerRoom(deviceId)).socketsLeave(controllerRoom(deviceId));
-      void logActivity(req.user, 'CONTROLLER_DELETED', 'controllers', existing.name, deviceId, { controllerId });
-    }
     res.json({ message: 'Device deleted successfully' });
   } catch (error) {
     console.error('Error deleting network device:', error);

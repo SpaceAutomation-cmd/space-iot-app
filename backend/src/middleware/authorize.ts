@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
-import { UserRole } from '../models/User';
+import { CONTROL_ROLES, UserRole } from '../models/User';
+import { logActivity } from '../utils/logActivity';
 
 /**
  * Authorization middleware factory.
@@ -59,3 +60,26 @@ export const requireActive = (req: Request, res: Response, next: NextFunction) =
 
   next();
 };
+
+/**
+ * Require a CONTROL role (super_admin, admin, engineer, supervisor, ews, ows) for actions that
+ * operate or reconfigure field equipment: valve / relay commands, valve mode, timers, alarm
+ * settings, schedules and LoRaWAN downlinks. Same roles as the 4G controller command routes
+ * (middleware/controllerAccess.ts). operator / viewer → 403, and the refusal is audited.
+ * Runs after `auth`; ownership is still checked by each handler.
+ */
+export const requireEquipmentControlRole = (module: string, action: string) =>
+  (req: Request, res: Response, next: NextFunction) => {
+    if (!req.user) {
+      return res.status(401).json({ error: 'Authentication required', code: 'NOT_AUTHENTICATED' });
+    }
+    if (req.user.isActive !== false && CONTROL_ROLES.includes(req.user.role)) return next();
+    void logActivity(req.user, 'CONTROL_ACCESS_DENIED', module, undefined, req.params?.id ?? req.params?.deviceId, {
+      action, reason: req.user.isActive === false ? 'account_disabled' : 'role_not_permitted',
+    });
+    return res.status(403).json({
+      error: 'Insufficient permissions',
+      message: 'Your role is not permitted to operate or reconfigure field equipment',
+      code: 'FORBIDDEN',
+    });
+  };

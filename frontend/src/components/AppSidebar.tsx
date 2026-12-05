@@ -371,6 +371,8 @@ export function AppSidebar() {
       {/* ── Desktop sidebar ────────────────────────────────── */}
       <motion.aside
         className="hidden lg:flex flex-col bg-card/95 border-r border-border/50 relative z-30 h-screen shrink-0"
+        // Mount at the restored width (no 57→64 px settle on navigation/reload); only user toggles animate.
+        initial={false}
         animate={{ width: collapsed ? 64 : 232 }}
         transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
         style={{ minWidth: 0 }}

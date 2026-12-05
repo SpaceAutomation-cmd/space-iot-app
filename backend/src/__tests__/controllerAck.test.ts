@@ -97,10 +97,13 @@ describe('TLS listener: anonymous refusal and config', () => {
       ...INTERNAL,
       verifyController: async (_id, pw) => pw === 'good-password-123',
       requireAuthenticated: (c) => c.conn === tlsConn,
+      anonymous: 'telemetry-only',
     });
-    assert.deepEqual(await run(acl, { id: 'legacy-esp32', conn: tlsConn }), { ok: false, code: 5 });
+    assert.deepEqual(await run(acl, { id: 'legacy-esp32', conn: tlsConn }), { ok: false, code: 5 }, 'TLS listener refuses anonymous even in transition mode');
     assert.equal((await run(acl, { id: A, conn: tlsConn }, A, 'good-password-123')).ok, true);
-    assert.equal((await run(acl, { id: 'legacy-esp32', conn: {} })).ok, true, 'plain listener keeps legacy behaviour');
+    assert.equal((await run(acl, { id: 'legacy-esp32', conn: {} })).ok, true, 'plain listener: transition mode admits anonymous');
+    const strict = createControllerAcl({ ...INTERNAL, verifyController: async () => false });
+    assert.deepEqual(await run(strict, { id: 'legacy-esp32', conn: {} }), { ok: false, code: 5 }, 'default: anonymous refused on every listener');
   });
 
   test('a throwing restriction hook fails closed', async () => {

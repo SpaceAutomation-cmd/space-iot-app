@@ -4,6 +4,8 @@ import { useState } from 'react';
 import { Loader2, Zap, AlertCircle } from 'lucide-react';
 import type { ConsoleWidget, WidgetLiveValue } from '@/store/slices/consoleSlice';
 import { sendWidgetControl } from './shared/sendControl';
+import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
+import { CONTROL_DENIED_HINT } from '@/lib/equipmentControl';
 
 interface Props {
   widget: ConsoleWidget;
@@ -13,6 +15,7 @@ interface Props {
 }
 
 export function ButtonWidget({ widget, isEditMode }: Props) {
+  const viewOnly = !useCanControlEquipment();   // non-control roles cannot operate equipment
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const color = widget.color || '#00e5ff';
@@ -23,7 +26,7 @@ export function ButtonWidget({ widget, isEditMode }: Props) {
   };
 
   const handleMouseDown = async () => {
-    if (isEditMode || loading) return;
+    if (isEditMode || viewOnly || loading) return;
     setLoading(true);
     try {
       await sendWidgetControl(widget, widget.onPress?.pressValue ?? 1);
@@ -35,7 +38,7 @@ export function ButtonWidget({ widget, isEditMode }: Props) {
   };
 
   const handleMouseUp = async () => {
-    if (isEditMode || loading) return;
+    if (isEditMode || viewOnly || loading) return;
     const rv = widget.onPress?.releaseValue;
     if (rv !== undefined && rv !== null) {
       try {
@@ -53,7 +56,8 @@ export function ButtonWidget({ widget, isEditMode }: Props) {
         onMouseUp={handleMouseUp}
         onTouchStart={handleMouseDown}
         onTouchEnd={handleMouseUp}
-        disabled={isEditMode || loading}
+        disabled={isEditMode || viewOnly || loading}
+        title={viewOnly ? CONTROL_DENIED_HINT : undefined}
         className="w-full flex-1 flex items-center justify-center gap-2 rounded-xl font-semibold text-sm transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed border"
         style={{
           borderColor: `${color}60`,

@@ -8,6 +8,7 @@ import { Wifi, X, Eye, EyeOff, CheckCircle, AlertCircle, Loader2, Copy, Check, E
 import { AppDispatch, RootState } from '@/store/store';
 import { Socket } from 'socket.io-client';
 import { createAuthenticatedSocket } from '@/lib/socket';
+import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
 
 // ============================================
 // CONNECTION TOGGLE COMPONENT
@@ -406,19 +407,27 @@ const WiFiConfigModal = ({ isOpen, onClose, deviceId, deviceName }: WiFiConfigMo
               </div>
             </div>
 
-            {/* API Key Display (if exists) */}
-            {existingConfig?.apiKey && (
+            {/* API Key: the full key exists only right after creation (stored hashed on the server). */}
+            {existingConfig?.apiKey ? (
               <div className="wifi-field">
-                <label className="wifi-label">API Key (for ESP32)</label>
+                <label className="wifi-label">API Key (for ESP32) — shown once</label>
                 <div className="wifi-api-key">
                   <code className="api-key-text">{existingConfig.apiKey}</code>
                   <button type="button" className="copy-btn" onClick={handleCopyApiKey}>
                     {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
                   </button>
                 </div>
-                <p className="wifi-hint">Use this API key in your ESP32 firmware to fetch WiFi credentials.</p>
+                <p className="wifi-hint">Copy it into your ESP32 firmware now. It cannot be shown again; if lost, regenerate it on the Device WiFi page.</p>
               </div>
-            )}
+            ) : existingConfig?.apiKeyPrefix ? (
+              <div className="wifi-field">
+                <label className="wifi-label">API Key (for ESP32)</label>
+                <div className="wifi-api-key">
+                  <code className="api-key-text">{existingConfig.apiKeyPrefix}…</code>
+                </div>
+                <p className="wifi-hint">For security the full key is shown only once. If it was lost, regenerate it on the Device WiFi page.</p>
+              </div>
+            ) : null}
 
             {/* Info Box */}
             <div className="wifi-info-box">
@@ -757,6 +766,7 @@ interface DeviceStatus {
 }
 
 export const ModernDeviceCard = ({ device }: ModernDeviceCardProps) => {
+  const canControl = useCanControlEquipment();   // UI hint; the backend enforces control roles
   const dispatch = useDispatch<AppDispatch>();
 
   const [isConnected, setIsConnected] = useState(device.status === 'online');
@@ -851,10 +861,11 @@ export const ModernDeviceCard = ({ device }: ModernDeviceCardProps) => {
   }, [device]);
 
   const handleConnectionToggle = useCallback(() => {
+    if (!canControl) return;
     const newValue = isConnected ? 0 : 1;
     setIsConnected(!isConnected);
     dispatch(controlDevice({ deviceId: device._id, value: newValue }));
-  }, [isConnected, device._id, dispatch]);
+  }, [isConnected, device._id, dispatch, canControl]);
 
   const handleValveChange = useCallback((valve: 'v1' | 'v2' | 'v3' | 'v4', value: boolean) => {
     setValves(prev => prev ? { ...prev, [valve]: value } : { v1: false, v2: false, v3: false, v4: false, [valve]: value });
@@ -943,7 +954,7 @@ export const ModernDeviceCard = ({ device }: ModernDeviceCardProps) => {
               <ConnectionToggle
                 isConnected={isConnected}
                 onToggle={handleConnectionToggle}
-                disabled={localStatus === 'offline'}
+                disabled={localStatus === 'offline' || !canControl}
               />
             </div>
           </div>
@@ -966,7 +977,7 @@ export const ModernDeviceCard = ({ device }: ModernDeviceCardProps) => {
               <ValveControl
                 valves={valves}
                 onChange={handleValveChange}
-                disabled={!isConnected}
+                disabled={!isConnected || !canControl}
               />
             </div>
           </div>

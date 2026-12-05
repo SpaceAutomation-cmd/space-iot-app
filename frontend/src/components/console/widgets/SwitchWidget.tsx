@@ -5,6 +5,8 @@ import * as SwitchPrimitive from '@radix-ui/react-switch';
 import { AlertCircle } from 'lucide-react';
 import type { ConsoleWidget, WidgetLiveValue } from '@/store/slices/consoleSlice';
 import { sendWidgetControl } from './shared/sendControl';
+import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
+import { CONTROL_DENIED_HINT } from '@/lib/equipmentControl';
 
 interface Props {
   widget: ConsoleWidget;
@@ -14,6 +16,7 @@ interface Props {
 }
 
 export function SwitchWidget({ widget, liveValue, isEditMode }: Props) {
+  const viewOnly = !useCanControlEquipment();   // non-control roles cannot operate equipment
   const raw = liveValue?.rawValue;
   const onValue = widget.onValue;
   const isOn = raw === onValue || raw === true || raw === 1 || raw === 'on' || raw === 'ON';
@@ -27,7 +30,7 @@ export function SwitchWidget({ widget, liveValue, isEditMode }: Props) {
   };
 
   const handleChange = async (checked: boolean) => {
-    if (isEditMode || pending) return;
+    if (isEditMode || viewOnly || pending) return;
     setPending(true);
     try {
       const pressVal = checked
@@ -46,7 +49,8 @@ export function SwitchWidget({ widget, liveValue, isEditMode }: Props) {
       <SwitchPrimitive.Root
         checked={isOn}
         onCheckedChange={handleChange}
-        disabled={isEditMode || pending}
+        disabled={isEditMode || viewOnly || pending}
+        title={viewOnly ? CONTROL_DENIED_HINT : undefined}
         className="relative h-7 w-14 rounded-full border transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none"
         style={{
           background: isOn ? `${color}40` : 'rgba(255,255,255,0.08)',

@@ -1,15 +1,20 @@
 /**
- * 4G I/O controllers — READ-ONLY listing state (Stage D1).
+ * 4G I/O controllers — listing / detail / live state.
  *
- * Uses only GET /api/controllers. Types mirror the backend response
- * (controllerDeviceController.listControllers + controllerService.snapshot).
- * Contains no command, provisioning or credential functionality by design.
+ * Types mirror the backend response (controllerDeviceController.listControllers +
+ * controllerService.snapshot). Writes (channel configuration, DO commands) live in
+ * lib/controllerRegistryApi.ts; this slice holds no credentials.
  */
 import { createSlice, createAsyncThunk, PayloadAction } from '@reduxjs/toolkit';
 import { API_ENDPOINTS } from '@/lib/config';
 import type { ControllerIoConfig } from '@/lib/controllerRegistry';
+import { ControllerChannels, pickChannels } from '@/lib/controllerChannels';
 import { ControllerPresence, pickPresence } from '@/lib/controllerPresence';
 import { ControllerCommandView, pickCommand, upsertCommand } from '@/lib/controllerCommands';
+import { ControllerAlarm, compareAlarms, pickAlarm, upsertOpenAlarm } from '@/lib/controllerAlarms';
+import {
+  ActivityItem, activityFromCommand, activityFromLink, activityFromLog, activityFromPresence, mergeActivity,
+} from '@/lib/dashboard';
 import {
   AgeAnchor, ControllerLinkState, ControllerThresholds, DEFAULT_THRESHOLDS, describeApiError,
   HISTORY_RANGES, HistoryRangeKey, HistorySample, restartAgeFromSnapshot, pickThresholds,
@@ -41,8 +46,18 @@ export interface ControllerLiveSnapshot {
   presence: ControllerPresence;
   /** Firmware wire protocol reported in telemetry: 1 = text commands, no ACK; 2 = command IDs + ACK. */
   protocolVersion: number;
-  /** Present in the API response but deliberately NOT copied into the store or rendered. */
-  commandsEnabled?: never;
+  /** Backend safety flag (CONTROLLER_COMMANDS_ENABLED). Used only to explain disabled DO buttons. */
+  commandsEnabled: boolean;
+  /** Latest signal / operator / supply values the backend has seen (null = none reported yet). */
+  cellular?: ControllerCellular | null;
+}
+
+/** Cellular diagnostics reported by the firmware. Never invented: absent = not reported. */
+export interface ControllerCellular {
+  rssiDbm?: number;
+  csq?: number;
+  operator?: string;
+  supplyMv?: number;
 }
 
 /** Registration metadata entered by an authorized user (D3.1). Declared values, not reported. */
@@ -75,6 +90,7 @@ export interface ControllerDevice {
     assetId?: string;                   // human Controller ID (D3.1); never an MQTT identity
     io?: ControllerIoConfig;
     registration?: ControllerRegistrationInfo;
+    channels?: ControllerChannels;      // tags / units / scaling / DO feedback (display only)
   };
   createdAt: string;
   updatedAt: string;
@@ -85,8 +101,8 @@ export interface ControllerListEntry {
   live: ControllerLiveSnapshot;
   /** Telemetry age anchored to a local monotonic clock (null = never reported). */
   ageAnchor: AgeAnchor | null;
-  /** Signal values seen in live telemetry this session (not part of the REST snapshot). */
-  signal?: { rssiDbm?: number; csq?: number };
+  /** Latest cellular values: from the REST snapshot, then updated by live telemetry. */
+  signal?: ControllerCellular;
   /** Age of the last backend-detected restart, anchored to the local monotonic clock. */
   restartAnchor?: AgeAnchor | null;
 }
@@ -125,7 +141,31 @@ interface ControllerState {
   history: Record<string, ControllerHistoryState>;
   /** Read-only command audit per device (only for devices whose history was fetched). */
   commands: Record<string, ControllerCommandsState>;
+  /** Dashboard activity feed: recent logged events + live room events (bounded, deduplicated). */
+  activity: ControllerActivityState;
+  /** Open process alarms (Phase 2A) for the caller's controllers: REST load + live socket events. */
+  alarms: ControllerAlarmsState;
 }
+
+export interface ControllerAlarmsState {
+  /** Open (not CLOSED) alarms, most important first. */
+  items: ControllerAlarm[];
+  loaded: boolean;
+  loading: boolean;
+  error: ControllerApiError | null;
+}
+
+const ALARMS_MAX = 200;
+
+export interface ControllerActivityState {
+  items: ActivityItem[];
+  /** Live entries are only collected after the feed was requested (dashboard open). */
+  enabled: boolean;
+  loading: boolean;
+  error: ControllerApiError | null;
+}
+
+const ACTIVITY_MAX = 30;
 
 export interface ControllerCommandsState {
   items: ControllerCommandView[];
@@ -144,6 +184,8 @@ const initialState: ControllerState = {
   detail: { id: null, loading: false, loaded: false, error: null, lastLoadedAt: null },
   history: {},
   commands: {},
+  activity: { items: [], enabled: false, loading: false, error: null },
+  alarms: { items: [], loaded: false, loading: false, error: null },
 };
 
 // ─── Safe field selection ────────────────────────────────────────────────────
@@ -199,6 +241,7 @@ function pickDevice(d: ControllerDevice): ControllerDevice {
       ...(str(d.controller?.credentialsRotatedAt) ? { credentialsRotatedAt: d.controller.credentialsRotatedAt } : {}),
       ...(io && typeof io === 'object' ? { io: { di: nonNeg(io.di), do: nonNeg(io.do), ai: nonNeg(io.ai), ao: nonNeg(io.ao) } } : {}),
       ...(d.controller?.registration ? { registration: pickRegistration(d.controller.registration) } : {}),
+      ...(d.controller?.channels ? { channels: pickChannels(d.controller.channels) } : {}),
     },
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,
@@ -227,7 +270,22 @@ function pickLive(l: ControllerLiveSnapshot): ControllerLiveSnapshot {
     brokerConnected: l.brokerConnected === true,
     presence: pickPresence(l.presence),
     protocolVersion: l.protocolVersion === 2 ? 2 : 1,
+    commandsEnabled: l.commandsEnabled === true,
+    cellular: pickCellular(l.cellular),
   };
+}
+
+/** Only well-typed cellular fields are kept; returns null when nothing was reported. */
+export function pickCellular(raw: unknown): ControllerCellular | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const x = raw as Record<string, unknown>;
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  const out: ControllerCellular = {};
+  if (n(x.rssiDbm) !== undefined) out.rssiDbm = x.rssiDbm as number;
+  if (n(x.csq) !== undefined) out.csq = x.csq as number;
+  if (typeof x.operator === 'string' && x.operator.trim()) out.operator = x.operator.trim().slice(0, 32);
+  if (n(x.supplyMv) !== undefined) out.supplyMv = x.supplyMv as number;
+  return Object.keys(out).length ? out : null;
 }
 
 function toEntry(device: ControllerDevice, live: ControllerLiveSnapshot, anchorMono: number, prev?: ControllerListEntry): ControllerListEntry {
@@ -237,7 +295,7 @@ function toEntry(device: ControllerDevice, live: ControllerLiveSnapshot, anchorM
     device: pickDevice(device),
     live: safeLive,
     ageAnchor: typeof safeLive.telemetryAgeMs === 'number' ? { ageMs: safeLive.telemetryAgeMs, anchorMono } : null,
-    signal: prev?.signal,
+    signal: safeLive.cellular ? { ...prev?.signal, ...safeLive.cellular } : prev?.signal,
     restartAnchor: restartAge !== null ? { ageMs: restartAge, anchorMono } : null,
   };
 }
@@ -369,6 +427,50 @@ export const fetchControllerCommands = createAsyncThunk<
   }
 });
 
+/** GET /api/controllers/activity — recent events for the caller's own controllers (dashboard). */
+export const fetchControllerActivity = createAsyncThunk<
+  ActivityItem[],
+  void,
+  { rejectValue: ControllerApiError }
+>('controllers/fetchActivity', async (_, { rejectWithValue }) => {
+  let res: Response;
+  try {
+    res = await fetch(`${API_ENDPOINTS.CONTROLLER_ACTIVITY}?limit=${ACTIVITY_MAX}`, { headers: authHeaders(), cache: 'no-store' });
+  } catch {
+    return rejectWithValue({ status: null, message: describeApiError(null) });
+  }
+  if (!res.ok) return rejectWithValue({ status: res.status, message: describeApiError(res.status) });
+  try {
+    const body = (await res.json()) as { activity?: unknown[] };
+    if (!Array.isArray(body?.activity)) throw new Error('bad shape');
+    return body.activity.map(activityFromLog).filter((a): a is ActivityItem => a !== null);
+  } catch {
+    return rejectWithValue({ status: res.status, message: 'The server returned an unexpected response.' });
+  }
+});
+
+/** GET /api/controllers/alarms?status=open — open alarms for the caller's own controllers. */
+export const fetchControllerAlarms = createAsyncThunk<
+  ControllerAlarm[],
+  void,
+  { rejectValue: ControllerApiError }
+>('controllers/fetchAlarms', async (_, { rejectWithValue }) => {
+  let res: Response;
+  try {
+    res = await fetch(`${API_ENDPOINTS.CONTROLLER_ALARMS}?status=open&limit=${ALARMS_MAX}`, { headers: authHeaders(), cache: 'no-store' });
+  } catch {
+    return rejectWithValue({ status: null, message: describeApiError(null) });
+  }
+  if (!res.ok) return rejectWithValue({ status: res.status, message: describeApiError(res.status) });
+  try {
+    const body = (await res.json()) as { alarms?: unknown[] };
+    if (!Array.isArray(body?.alarms)) throw new Error('bad shape');
+    return body.alarms.map(pickAlarm).filter((a): a is ControllerAlarm => a !== null && a.status !== 'CLOSED').sort(compareAlarms);
+  } catch {
+    return rejectWithValue({ status: res.status, message: 'The server returned an unexpected response.' });
+  }
+});
+
 // ─── Real-time payloads (backend socket events) ──────────────────────────────
 
 export interface ControllerTelemetryEvent {
@@ -379,6 +481,8 @@ export interface ControllerTelemetryEvent {
   firmwareVersion?: string;
   rssiDbm?: number;
   csq?: number;
+  operator?: string;
+  supplyMv?: number;
   /** Firmware wire protocol of this telemetry (1 or 2). */
   protocolVersion?: number;
   /** Local monotonic time of receipt (added by the socket hook). */
@@ -390,13 +494,21 @@ export interface ControllerStatusEvent {
   linkState: ControllerLinkState;
   lastTelemetryAt: string | null;
   brokerConnected: boolean;
+  /** Local receive time (added by the socket hook; used for the activity feed). */
+  receivedAt?: string;
 }
 
 /** Backend `controllerPresence` socket event (room controller:{deviceId} only). */
 export interface ControllerPresenceEvent {
   deviceId: string;
   presence: unknown;
+  receivedAt?: string;
 }
+
+const pushActivity = (state: ControllerState, item: ActivityItem | null) => {
+  if (!item || !state.activity.enabled) return;
+  state.activity.items = mergeActivity(state.activity.items, item, ACTIVITY_MAX);
+};
 
 // ─── Slice ───────────────────────────────────────────────────────────────────
 
@@ -417,7 +529,8 @@ const controllerSlice = createSlice({
         e.live.lastRebootDetectedAt = p.receivedAt;
         e.restartAnchor = { ageMs: 0, anchorMono: p.anchorMono };
       }
-      if (typeof p.rssiDbm === 'number' || typeof p.csq === 'number') e.signal = { rssiDbm: p.rssiDbm, csq: p.csq };
+      const cellular = pickCellular(p);
+      if (cellular) e.signal = { ...e.signal, ...cellular };
       e.ageAnchor = { ageMs: 0, anchorMono: p.anchorMono };
     },
     /** Fresh snapshot from an authorized joinController ack (e.g. after a reconnect). */
@@ -431,6 +544,9 @@ const controllerSlice = createSlice({
       state.brokerConnected = action.payload.brokerConnected;
       const e = state.entries.find((x) => x.device._id === action.payload.deviceId);
       if (!e) return;
+      if (action.payload.receivedAt) {
+        pushActivity(state, activityFromLink(e.device._id, e.live.linkState, action.payload.linkState, action.payload.receivedAt));
+      }
       e.live.linkState = action.payload.linkState;
       e.live.brokerConnected = action.payload.brokerConnected;
     },
@@ -438,10 +554,37 @@ const controllerSlice = createSlice({
     controllerPresenceReceived(state, action: PayloadAction<ControllerPresenceEvent>) {
       const e = state.entries.find((x) => x.device._id === action.payload.deviceId);
       if (!e) return; // never create entries from socket data
-      e.live.presence = pickPresence(action.payload.presence);
+      const next = pickPresence(action.payload.presence);
+      if (action.payload.receivedAt) {
+        pushActivity(state, activityFromPresence(e.device._id, e.live.presence, next, action.payload.receivedAt));
+      }
+      e.live.presence = next;
+    },
+    /** The controller was deleted (own action or `controllerDeleted` socket event): drop all its data. */
+    controllerRemoved(state, action: PayloadAction<string>) {
+      const id = action.payload;
+      state.entries = state.entries.filter((e) => e.device._id !== id);
+      delete state.history[id];
+      delete state.commands[id];
+      state.alarms.items = state.alarms.items.filter((a) => a.deviceId !== id);
+      if (state.detail.id === id) {
+        state.detail = { ...state.detail, loading: false, loaded: false, error: { status: 404, message: 'This controller was deleted.' } };
+      }
+    },
+    /**
+     * `controllerAlarm` socket event or an acknowledge response. Raised / re-raised / cleared /
+     * acknowledged alarms are upserted; CLOSED ones leave the open list.
+     */
+    controllerAlarmReceived(state, action: PayloadAction<unknown>) {
+      const alarm = pickAlarm(action.payload);
+      if (!alarm) return;
+      state.alarms.items = upsertOpenAlarm(state.alarms.items, alarm, ALARMS_MAX);
     },
     /** controllerCommandUpdate socket event. Only updates devices whose command list is loaded. */
-    controllerCommandUpdated(state, action: PayloadAction<{ deviceId: string; command: unknown }>) {
+    controllerCommandUpdated(state, action: PayloadAction<{ deviceId: string; command: unknown; receivedAt?: string }>) {
+      if (action.payload.receivedAt && state.entries.some((x) => x.device._id === action.payload.deviceId)) {
+        pushActivity(state, activityFromCommand(action.payload.deviceId, action.payload.command, action.payload.receivedAt));
+      }
       const list = state.commands[action.payload.deviceId];
       const cmd = pickCommand(action.payload.command);
       if (!list || !cmd) return;
@@ -496,6 +639,33 @@ const controllerSlice = createSlice({
           state.detail.loaded = false;
         }
       })
+      // ── Dashboard activity feed ──
+      .addCase(fetchControllerActivity.pending, (state) => {
+        state.activity.enabled = true;
+        state.activity.loading = true;
+      })
+      .addCase(fetchControllerActivity.fulfilled, (state, action) => {
+        // Logged events are the base; live events received meanwhile are merged (deduplicated).
+        const live = state.activity.items.filter((i) => i.source === 'live');
+        state.activity.items = [...action.payload, ...live].reduce<ActivityItem[]>((acc, i) => mergeActivity(acc, i, ACTIVITY_MAX), []);
+        state.activity.loading = false;
+        state.activity.error = null;
+      })
+      .addCase(fetchControllerActivity.rejected, (state, action) => {
+        state.activity.loading = false;
+        state.activity.error = action.payload ?? { status: null, message: describeApiError(null) };
+      })
+      // ── Process alarms (Phase 2A) ──
+      .addCase(fetchControllerAlarms.pending, (state) => {
+        state.alarms.loading = true;
+      })
+      .addCase(fetchControllerAlarms.fulfilled, (state, action) => {
+        state.alarms = { items: action.payload.slice(0, ALARMS_MAX), loaded: true, loading: false, error: null };
+      })
+      .addCase(fetchControllerAlarms.rejected, (state, action) => {
+        state.alarms.loading = false;
+        state.alarms.error = action.payload ?? { status: null, message: describeApiError(null) };
+      })
       // ── Command audit (read-only) ──
       .addCase(fetchControllerCommands.pending, (state, action) => {
         const prev = state.commands[action.meta.arg];
@@ -538,5 +708,6 @@ const controllerSlice = createSlice({
 
 export const {
   controllerTelemetryReceived, controllerStatusReceived, controllerSnapshotReceived, controllerPresenceReceived, controllerCommandUpdated,
+  controllerRemoved, controllerAlarmReceived,
 } = controllerSlice.actions;
 export default controllerSlice.reducer;

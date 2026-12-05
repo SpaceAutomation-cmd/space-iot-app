@@ -1,12 +1,14 @@
 import mongoose from 'mongoose';
 import crypto from 'crypto';
 import { encrypt, decrypt } from '../utils/encryption';
+import { hashApiKey } from '../utils/apiKeys';
 
 export interface IWiFiConfig extends mongoose.Document {
   deviceId: string;
   ssid: string;
   password: string;
-  apiKey: string;
+  apiKey: string;          // "sha256:<hex>" (M4) or legacy plaintext (upgraded on next use)
+  apiKeyPrefix?: string;   // first 8 characters of the key — display only, not a secret
   owner: mongoose.Types.ObjectId;
   lastFetched: Date;
   createdAt: Date;
@@ -38,6 +40,10 @@ const wifiConfigSchema = new mongoose.Schema({
     unique: true,
     index: true
   },
+  apiKeyPrefix: {
+    type: String,
+    maxlength: 16
+  },
   owner: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',
@@ -61,10 +67,11 @@ wifiConfigSchema.methods.decryptPassword = function(encryptedPassword: string): 
   return decrypt(encryptedPassword);
 };
 
-// Generate API key before saving if not exists
+// Safety net: a config saved without a key gets an unusable random hashed key (nobody knows the
+// plaintext) until the owner regenerates one. Plaintext keys are never stored (M4).
 wifiConfigSchema.pre('save', function(next) {
   if (!this.apiKey) {
-    this.apiKey = crypto.randomBytes(32).toString('hex');
+    this.apiKey = hashApiKey(crypto.randomBytes(32).toString('hex'));
   }
   next();
 });

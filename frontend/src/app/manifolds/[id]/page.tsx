@@ -80,6 +80,8 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react';
+import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
+import { AUTOMATION_DISABLED_NOTICE, CONTROL_DENIED_HINT, VALVE_AUTOMATION_ENABLED } from '@/lib/equipmentControl';
 
 // ──────────────────────────────────────────────────────────────
 // Domain types
@@ -626,6 +628,7 @@ export default function ManifoldDetailPage() {
   const [activeTab, setActiveTab] = useState<MainTab>('control');
   const [schedulingTab, setSchedulingTab] = useState<SchedulingTab>('schedules');
   const [globalMode, setGlobalMode] = useState<GlobalMode>('MANUAL');
+  const canControl = useCanControlEquipment();   // UI hint; the backend enforces control roles
   const [editingValve, setEditingValve] = useState<string | null>(null);
   const [savingNameValveId, setSavingNameValveId] = useState<string | null>(null);
   const [nameUpdateResult, setNameUpdateResult] = useState<Record<string, 'ok' | 'err'>>({});
@@ -772,7 +775,7 @@ export default function ManifoldDetailPage() {
   };
 
   const handleSendDownlink = async () => {
-    if (!selectedTTNApp || !selectedTTNDevice || !downlinkForm.payload.trim()) return;
+    if (!canControl || !selectedTTNApp || !selectedTTNDevice || !downlinkForm.payload.trim()) return;
     setSendingDownlink(true);
     setDownlinkResult(null);
     try {
@@ -919,17 +922,20 @@ export default function ManifoldDetailPage() {
   // ── Global mode — batch update all valves ─────────────────
   const handleGlobalModeChange = useCallback(
     (mode: GlobalMode) => {
+      // H3: AUTO is refused by the backend until schedule execution exists — never request it.
+      if (!canControl || mode === 'AUTO') return;
       setGlobalMode(mode);
       manifoldValves.forEach((v) => dispatch(updateValveMode({ valveId: v._id, mode })));
     },
-    [dispatch, manifoldValves]
+    [dispatch, manifoldValves, canControl]
   );
 
   const onValveCommand = useCallback(
     (valveId: string, action: ValveAction) => {
+      if (!canControl) return;
       dispatch(sendValveCommand({ valveId, action }));
     },
-    [dispatch]
+    [dispatch, canControl]
   );
 
   // ── Schedule helpers ──────────────────────────────────────
@@ -939,7 +945,8 @@ export default function ManifoldDetailPage() {
   };
 
   const handleAddOrUpdateSchedule = () => {
-    if (!scheduleValveId) return;
+    // H3: schedules are never executed yet, so creating/editing them is disabled (backend: 409).
+    if (!VALVE_AUTOMATION_ENABLED || !canControl || !scheduleValveId) return;
     // Single-trigger: ON uses startAt only, OFF uses endAt only
     const payload = {
       action: scheduleDraft.action,
@@ -1140,14 +1147,16 @@ export default function ManifoldDetailPage() {
                 </h2>
                 <p className="text-xs text-muted-foreground">
                   {globalMode === 'MANUAL'
-                    ? 'Direct ON / OFF / PULSE control enabled on all valves via LoRaWAN downlinks'
-                    : 'Valves are schedule-controlled — backend dispatches downlinks at scheduled times'}
+                    ? 'Direct ON / OFF / PULSE control on all valves via LoRaWAN downlinks'
+                    : 'Valves are set to AUTO, but automated schedule execution is not enabled yet — nothing runs automatically. Switch to MANUAL to control them.'}
                 </p>
               </div>
               <div className="flex items-center gap-1 rounded-xl bg-background/70 p-1 backdrop-blur">
                 <button
                   onClick={() => handleGlobalModeChange('MANUAL')}
-                  className={`flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold transition-all ${
+                  disabled={!canControl}
+                  title={canControl ? undefined : CONTROL_DENIED_HINT}
+                  className={`disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold transition-all ${
                     globalMode === 'MANUAL'
                       ? 'bg-brand-500 text-white shadow-md shadow-brand-500/30'
                       : 'text-muted-foreground hover:text-foreground'
@@ -1158,7 +1167,9 @@ export default function ManifoldDetailPage() {
                 </button>
                 <button
                   onClick={() => handleGlobalModeChange('AUTO')}
-                  className={`flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold transition-all ${
+                  disabled
+                  title={AUTOMATION_DISABLED_NOTICE}
+                  className={`disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold transition-all ${
                     globalMode === 'AUTO'
                       ? 'bg-amber-500 text-white shadow-md shadow-amber-500/30'
                       : 'text-muted-foreground hover:text-foreground'
@@ -1500,7 +1511,7 @@ export default function ManifoldDetailPage() {
                                         <Button
                                           size="sm"
                                           onClick={() => onValveCommand(valve._id, 'ON')}
-                                          disabled={!deviceOnline || isOn}
+                                          disabled={!canControl || !deviceOnline || isOn}
                                           className="h-8 bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40"
                                           title="AT+RLN=1 — hold relay HIGH"
                                         >
@@ -1511,7 +1522,7 @@ export default function ManifoldDetailPage() {
                                           size="sm"
                                           variant="outline"
                                           onClick={() => onValveCommand(valve._id, 'OFF')}
-                                          disabled={!deviceOnline || !isOn}
+                                          disabled={!canControl || !deviceOnline || !isOn}
                                           className="h-8 disabled:opacity-40"
                                           title="AT+RLN=0 — release relay"
                                         >
@@ -1522,7 +1533,7 @@ export default function ManifoldDetailPage() {
                                           size="sm"
                                           variant="outline"
                                           onClick={() => onValveCommand(valve._id, 'PULSE')}
-                                          disabled={!deviceOnline}
+                                          disabled={!canControl || !deviceOnline}
                                           className="h-8 border-amber-500/40 text-amber-400 hover:bg-amber-500/10 disabled:opacity-40"
                                           title="AT+RLN=2 — firmware-timed pulse (260ms or 1500ms)"
                                         >
@@ -1789,6 +1800,7 @@ export default function ManifoldDetailPage() {
                                         <Calendar className="h-3.5 w-3.5 text-brand-500" />
                                         {scheduleEditId ? 'Edit Schedule' : 'Add Schedule'}
                                       </p>
+                                      <span className="sr-only">{AUTOMATION_DISABLED_NOTICE}</span>
                                       <button
                                         onClick={() => {
                                           setScheduleExpandedValveId(null);
@@ -1850,7 +1862,9 @@ export default function ManifoldDetailPage() {
                                         size="sm"
                                         className="flex-1 h-7 text-xs"
                                         onClick={handleAddOrUpdateSchedule}
+                                        title={AUTOMATION_DISABLED_NOTICE}
                                         disabled={
+                                          !VALVE_AUTOMATION_ENABLED || !canControl ||
                                           (scheduleDraft.action === 'ON' && !scheduleDraft.startAt) ||
                                           (scheduleDraft.action === 'OFF' && !scheduleDraft.endAt)
                                         }
@@ -1921,7 +1935,8 @@ export default function ManifoldDetailPage() {
                                                 <Edit3 className="h-3 w-3" />
                                               </button>
                                               <button
-                                                title={schedule.enabled ? 'Disable' : 'Enable'}
+                                                disabled
+                                                title={AUTOMATION_DISABLED_NOTICE}
                                                 onClick={() =>
                                                   dispatch(
                                                     updateSchedule({
@@ -1940,7 +1955,8 @@ export default function ManifoldDetailPage() {
                                                 )}
                                               </button>
                                               <button
-                                                title="Delete"
+                                                title={canControl ? "Delete" : CONTROL_DENIED_HINT}
+                                                disabled={!canControl}
                                                 onClick={() =>
                                                   dispatch(
                                                     deleteSchedule({
@@ -2312,6 +2328,10 @@ export default function ManifoldDetailPage() {
                         <Clock3 className="h-4 w-4 text-brand-500" />
                         {scheduleEditId ? 'Edit Schedule' : 'Add Schedule'}
                       </h3>
+                      <div role="note" className="flex items-start gap-2 rounded-lg border border-sky-500/25 bg-sky-500/5 px-3 py-2 text-xs text-sky-700 dark:text-sky-300">
+                        <Info className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>{AUTOMATION_DISABLED_NOTICE} Existing schedules can still be deleted.</span>
+                      </div>
 
                       <div className="space-y-3">
                         {/* Valve selector */}
@@ -2390,7 +2410,9 @@ export default function ManifoldDetailPage() {
                         <Button
                           className="flex-1"
                           onClick={handleAddOrUpdateSchedule}
+                          title={AUTOMATION_DISABLED_NOTICE}
                           disabled={
+                            !VALVE_AUTOMATION_ENABLED || !canControl ||
                             !scheduleValveId ||
                             (scheduleDraft.action === 'ON' && !scheduleDraft.startAt) ||
                             (scheduleDraft.action === 'OFF' && !scheduleDraft.endAt)
@@ -2499,7 +2521,8 @@ export default function ManifoldDetailPage() {
                                         size="sm"
                                         variant="ghost"
                                         className="h-7 w-7 p-0"
-                                        title={schedule.enabled ? 'Disable' : 'Enable'}
+                                        disabled
+                                                title={AUTOMATION_DISABLED_NOTICE}
                                         onClick={() =>
                                           dispatch(
                                             updateSchedule({
@@ -2520,7 +2543,8 @@ export default function ManifoldDetailPage() {
                                         size="sm"
                                         variant="ghost"
                                         className="h-7 w-7 p-0 text-red-400 hover:text-red-400"
-                                        title="Delete"
+                                        title={canControl ? "Delete" : CONTROL_DENIED_HINT}
+                                        disabled={!canControl}
                                         onClick={() =>
                                           dispatch(
                                             deleteSchedule({
@@ -3264,7 +3288,8 @@ export default function ManifoldDetailPage() {
                         <Button
                           size="sm"
                           onClick={handleSendDownlink}
-                          disabled={sendingDownlink || !downlinkForm.payload.trim()}
+                          disabled={!canControl || sendingDownlink || !downlinkForm.payload.trim()}
+                          title={canControl ? undefined : CONTROL_DENIED_HINT}
                           className="gap-1.5"
                         >
                           {sendingDownlink ? (

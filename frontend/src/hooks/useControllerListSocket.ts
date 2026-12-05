@@ -10,6 +10,7 @@
  *   joined; the page falls back to periodic REST refresh for the rest.
  * - Listeners are registered once per socket and removed on unmount, together with
  *   leaving all rooms and disconnecting. Rooms are re-joined on reconnect.
+ * - Also relays `controllerAlarm` events (Phase 2A) into the open-alarm list.
  * - Never emits anything except joinController / leaveController.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -18,7 +19,7 @@ import type { Socket } from 'socket.io-client';
 import { createAuthenticatedSocket } from '@/lib/socket';
 import type { AppDispatch } from '@/store/store';
 import {
-  controllerCommandUpdated, controllerPresenceReceived, controllerSnapshotReceived, controllerStatusReceived, controllerTelemetryReceived,
+  controllerAlarmReceived, controllerCommandUpdated, controllerPresenceReceived, controllerRemoved, controllerSnapshotReceived, controllerStatusReceived, controllerTelemetryReceived,
   ControllerLiveSnapshot, ControllerPresenceEvent, ControllerStatusEvent, ControllerTelemetryEvent,
 } from '@/store/slices/controllerSlice';
 
@@ -106,15 +107,27 @@ export function useControllerListSocket(deviceIds: string[]): ControllerListSock
     };
     const onStatus = (payload: unknown) => {
       if (!isStatus(payload)) return;
-      dispatch(controllerStatusReceived(payload));
+      dispatch(controllerStatusReceived({ ...payload, receivedAt: new Date().toISOString() }));
     };
     const onPresence = (payload: unknown) => {
       if (!isPresence(payload)) return;
-      dispatch(controllerPresenceReceived({ deviceId: payload.deviceId, presence: payload.presence }));
+      dispatch(controllerPresenceReceived({ deviceId: payload.deviceId, presence: payload.presence, receivedAt: new Date().toISOString() }));
     };
     const onCommandUpdate = (payload: unknown) => {
       if (!isObj(payload) || typeof payload.deviceId !== 'string' || !isObj(payload.command)) return;
-      dispatch(controllerCommandUpdated({ deviceId: payload.deviceId, command: payload.command }));
+      dispatch(controllerCommandUpdated({ deviceId: payload.deviceId, command: payload.command, receivedAt: new Date().toISOString() }));
+    };
+    // Phase 2A process alarm raised / cleared / acknowledged (room-scoped, ownership-checked).
+    const onAlarm = (payload: unknown) => {
+      if (!isObj(payload) || typeof payload.deviceId !== 'string' || !isObj(payload.alarm)) return;
+      if (payload.alarm.deviceId !== payload.deviceId) return;
+      dispatch(controllerAlarmReceived(payload.alarm));
+    };
+    // Sent to the controller's room when it is deleted (by anyone); the server also empties the room.
+    const onDeleted = (payload: unknown) => {
+      if (!isObj(payload) || typeof payload.deviceId !== 'string') return;
+      joined.delete(payload.deviceId);
+      dispatch(controllerRemoved(payload.deviceId));
     };
 
     socket.on('connect', onConnect);
@@ -123,9 +136,13 @@ export function useControllerListSocket(deviceIds: string[]): ControllerListSock
     socket.on('controllerStatus', onStatus);
     socket.on('controllerPresence', onPresence);
     socket.on('controllerCommandUpdate', onCommandUpdate);
+    socket.on('controllerDeleted', onDeleted);
+    socket.on('controllerAlarm', onAlarm);
 
     return () => {
       socket.off('controllerCommandUpdate', onCommandUpdate);
+      socket.off('controllerDeleted', onDeleted);
+      socket.off('controllerAlarm', onAlarm);
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
       socket.off('controllerTelemetry', onTelemetry);

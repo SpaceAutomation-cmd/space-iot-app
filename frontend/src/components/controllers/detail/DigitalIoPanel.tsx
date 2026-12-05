@@ -1,8 +1,19 @@
 'use client';
 
 import { memo } from 'react';
-import { Lock, ToggleLeft, CircleDot } from 'lucide-react';
+import { Loader2, Lock, Power, ToggleLeft, CircleDot } from 'lucide-react';
 import { DetailCard, LastKnownTag } from './DetailCard';
+import {
+  DiChannel, DoChannel, FEEDBACK_LABELS, channelName, doFeedback,
+} from '@/lib/controllerChannels';
+
+export interface OutputControl {
+  /** null = buttons enabled; otherwise the reason they are disabled. */
+  blockedReason: string | null;
+  /** Open (unconfirmed) command status per DO index, e.g. "Sent". */
+  pending: Array<string | null>;
+  onRequest: (index: number, turnOn: boolean) => void;
+}
 
 interface Props {
   kind: 'di' | 'do';
@@ -10,34 +21,45 @@ interface Props {
   values: boolean[] | null;
   /** True when the link is stale/offline — values are last-known only. */
   muted: boolean;
+  count?: number;
+  diChannels?: DiChannel[];
+  doChannels?: DoChannel[];
+  /** DI values, used to show DO equipment feedback. */
+  diValues?: boolean[] | null;
+  /** Present only for users with a control role. Absent = monitoring only. */
+  control?: OutputControl;
 }
 
-const COUNT = 4;
+const TONE: Record<string, string> = {
+  success: 'text-emerald-700 dark:text-emerald-400',
+  warning: 'text-amber-700 dark:text-amber-400',
+  neutral: 'text-foreground/70',
+  muted: 'text-muted-foreground',
+};
 
 /**
- * READ-ONLY digital I/O display. Tiles are plain, non-focusable <div>s with no hover state,
- * no pointer cursor and no handlers — they must never look or behave like controls.
+ * Digital I/O. Status tiles are non-interactive; DO control buttons (control roles only) sit
+ * below each tile and only REQUEST a change — the page asks for confirmation, and the tile keeps
+ * showing what the controller reports. Equipment is shown as running only from its feedback DI.
  */
-function DigitalIoPanelImpl({ kind, values, muted }: Props) {
+function DigitalIoPanelImpl({ kind, values, muted, count = 4, diChannels, doChannels, diValues, control }: Props) {
   const isOutput = kind === 'do';
   const prefix = isOutput ? 'DO' : 'DI';
-  const onLabel = isOutput ? 'ON' : 'HIGH';
-  const offLabel = isOutput ? 'OFF' : 'LOW';
   const onTone = isOutput
     ? { lamp: 'bg-emerald-400 shadow-[0_0_8px_2px_rgba(52,211,153,0.45)]', text: 'text-emerald-700 dark:text-emerald-400' }
     : { lamp: 'bg-cyan-400 shadow-[0_0_8px_2px_rgba(34,211,238,0.45)]', text: 'text-cyan-700 dark:text-cyan-400' };
 
   return (
     <DetailCard
-      title={isOutput ? 'Digital Outputs — Reported State' : 'Digital Inputs'}
+      title={isOutput ? 'Digital Outputs' : 'Digital Inputs'}
       icon={isOutput ? ToggleLeft : CircleDot}
       subtitle={isOutput
-        ? 'State reported by the controller in its latest telemetry.'
+        ? 'Output state reported by the controller. Equipment status comes only from its feedback input.'
         : 'Input levels as read by the controller (active HIGH).'}
       right={
         <div className="flex items-center gap-2">
           {muted && values && <LastKnownTag />}
-          {isOutput && (
+          {isOutput && !control && (
             <span className="inline-flex items-center gap-1 rounded-md border border-slate-500/30 px-2 py-0.5 text-[11px] text-muted-foreground">
               <Lock className="w-3 h-3" aria-hidden="true" /> Monitoring only
             </span>
@@ -45,33 +67,64 @@ function DigitalIoPanelImpl({ kind, values, muted }: Props) {
         </div>
       }
     >
-      <ul className={`grid grid-cols-2 sm:grid-cols-4 gap-2 select-none ${muted ? 'opacity-60 saturate-50' : ''}`}>
-        {Array.from({ length: COUNT }, (_, i) => {
+      <ul className={`grid grid-cols-2 sm:grid-cols-4 gap-2 ${muted ? 'opacity-60 saturate-50' : ''}`}>
+        {Array.from({ length: count }, (_, i) => {
           const v = values?.[i];
           const known = typeof v === 'boolean';
+          const di = diChannels?.[i];
+          const out = doChannels?.[i];
+          const { tag, code } = channelName(prefix, i, isOutput ? out?.tag : di?.tag);
+          const onLabel = isOutput ? 'ON' : di?.onText || 'HIGH';
+          const offLabel = isOutput ? 'OFF' : di?.offText || 'LOW';
+          const stateText = known ? (v ? onLabel : offLabel) : '—';
+          const feedback = isOutput ? FEEDBACK_LABELS[doFeedback(known ? v : undefined, diValues, out)] : null;
+          const pending = control?.pending[i] ?? null;
           return (
             <li
               key={i}
-              aria-label={`${prefix}${i + 1}: ${known ? (v ? onLabel : offLabel) : 'no data'}`}
-              className="rounded-lg bg-slate-500/[0.07] dark:bg-white/[0.035] px-3 py-3 cursor-default"
+              className="rounded-lg bg-slate-500/[0.07] dark:bg-white/[0.035] px-3 py-3 flex flex-col"
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-muted-foreground">{prefix}{i + 1}</span>
-                <span
-                  aria-hidden="true"
-                  className={`w-3 h-3 rounded-full ${known && v ? onTone.lamp : 'bg-slate-600/70'}`}
-                />
+              <div className="select-none cursor-default" aria-label={`${tag ? `${tag} (${code})` : code}: ${known ? stateText : 'no data'}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-muted-foreground">{code}</span>
+                  <span aria-hidden="true" className={`w-3 h-3 rounded-full ${known && v ? onTone.lamp : 'bg-slate-600/70'}`} />
+                </div>
+                {tag && <p className="mt-1 text-xs font-medium text-foreground break-words">{tag}</p>}
+                <p className={`mt-1 text-lg font-bold tabular-nums ${known && v ? onTone.text : 'text-foreground/70'}`}>{stateText}</p>
+                {feedback && out?.feedbackDi && (
+                  <p className={`mt-1 text-[11px] leading-snug ${TONE[feedback.tone]}`}>
+                    {feedback.label}<span className="text-muted-foreground"> · DI{out.feedbackDi}</span>
+                  </p>
+                )}
               </div>
-              <p className={`mt-2 text-lg font-bold tabular-nums ${known && v ? onTone.text : 'text-foreground/70'}`}>
-                {known ? (v ? onLabel : offLabel) : '—'}
-              </p>
+              {isOutput && control && (
+                <div className="mt-auto pt-2">
+                  {pending ? (
+                    <p role="status" className="flex items-center gap-1 text-[11px] text-sky-700 dark:text-sky-400">
+                      <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" /> {pending} — awaiting confirmation
+                    </p>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!!control.blockedReason || !known}
+                      title={control.blockedReason ?? undefined}
+                      onClick={() => control.onRequest(i, !v)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-semibold rounded-lg border border-border/60 bg-card/80 hover:border-brand-500/50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                    >
+                      <Power className="w-3.5 h-3.5" aria-hidden="true" /> {known && v ? 'Turn OFF' : 'Turn ON'}
+                    </button>
+                  )}
+                </div>
+              )}
             </li>
           );
         })}
       </ul>
       {isOutput && (
         <p className="mt-3 text-[11px] text-muted-foreground">
-          Outputs cannot be changed from this page. Values show what the controller reported, not a requested state.
+          {control
+            ? control.blockedReason ?? 'Each change asks for confirmation. A change counts as done only when the controller reports it.'
+            : 'Outputs cannot be changed from this page. Values show what the controller reported, not a requested state.'}
         </p>
       )}
     </DetailCard>

@@ -25,7 +25,10 @@ interface Device {
 interface WiFiConfig {
   deviceId: string;
   ssid: string;
-  apiKey: string;
+  /** Full key — present ONLY right after creation (shown once; stored hashed on the server). */
+  apiKey?: string;
+  /** Non-secret first characters of the key, for identification. */
+  apiKeyPrefix?: string | null;
   lastFetched?: string;
   createdAt: string;
   updatedAt: string;
@@ -218,11 +221,12 @@ export const saveWiFiConfig = createAsyncThunk(
     }
 
     const data = await response.json();
-    // API returns { success, message, deviceId, apiKey, ssid }
+    // API returns { deviceId, ssid, apiKeyPrefix } and, only when the config is first created, apiKey.
     return {
       deviceId: data.deviceId,
       ssid: data.ssid,
-      apiKey: data.apiKey,
+      ...(typeof data.apiKey === 'string' ? { apiKey: data.apiKey } : {}),
+      apiKeyPrefix: data.apiKeyPrefix ?? null,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };

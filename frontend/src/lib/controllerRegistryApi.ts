@@ -51,6 +51,35 @@ export interface IssuedCredentials {
 export const issueCredentialsApi = (id: string) =>
   request<IssuedCredentials>(API_ENDPOINTS.CONTROLLER_CREDENTIALS(id), { method: 'POST', body: '{}' });
 
-/** Unregister = the existing owner-scoped, control-role DELETE (also cancels open commands). */
-export const unregisterControllerApi = (id: string) =>
-  request<unknown>(API_ENDPOINTS.NETWORK_DEVICE_DETAIL(id), { method: 'DELETE' });
+/** Replace the channel display configuration (control roles, owner only). */
+export const updateControllerChannelsApi = (id: string, payload: Record<string, unknown>) =>
+  request<{ controller: unknown }>(API_ENDPOINTS.CONTROLLER_CHANNELS(id), { method: 'PUT', body: JSON.stringify(payload) });
+
+/** Acknowledge (or, for a cleared alarm, acknowledge & close) a process alarm. Control roles only. */
+export const acknowledgeControllerAlarmApi = (alarmId: string, note?: string) =>
+  request<{ alarm: unknown; effect: string }>(API_ENDPOINTS.CONTROLLER_ALARM_ACK(alarmId), { method: 'POST', body: JSON.stringify(note ? { note } : {}) });
+
+/**
+ * Issue one output command. A 202 means only "handed to the broker"; success is shown when later
+ * telemetry confirms it (controllerCommandUpdate). clientRequestId makes a retry idempotent.
+ */
+export const issueControllerCommandApi = (id: string, channel: string, value: number, clientRequestId: string) =>
+  request<{ command: unknown; duplicate: boolean; message: string }>(
+    API_ENDPOINTS.CONTROLLER_COMMANDS(id), { method: 'POST', body: JSON.stringify({ channel, value, clientRequestId }) },
+  );
+
+export interface ControllerDeleted {
+  deviceId: string;
+  controllerId: string;
+  sessionClosed: boolean;
+  mqttMode: string;
+  /** Revocation result (local broker) or the manual step still needed on an external broker. */
+  brokerNote: string;
+}
+
+/**
+ * DELETE /api/controllers/:id — admin / super_admin only. Revokes MQTT access (credential deleted,
+ * live local-broker session closed), cancels open commands and audits the deletion.
+ */
+export const deleteControllerApi = (id: string) =>
+  request<ControllerDeleted>(API_ENDPOINTS.CONTROLLER_DETAIL(id), { method: 'DELETE' });

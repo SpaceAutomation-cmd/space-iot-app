@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { logActivity } from '../utils/logActivity';
 import crypto from 'crypto';
 import speakeasy from 'speakeasy';
 import QRCode from 'qrcode';
@@ -135,6 +136,15 @@ const buildUserResponse = (user: any) => ({
   createdAt: user.createdAt,
 });
 
+// ─── Audit helpers (H2) ───────────────────────────────────────────────────────
+// Only the email, reason category and client IP are recorded — never passwords, codes or tokens.
+const clientIp = (req: Request) => String(req.ip || req.socket?.remoteAddress || '').slice(0, 64);
+const auditAuth = (req: Request, user: any, action: string, details: Record<string, unknown> = {}) =>
+  void logActivity(
+    user ? { _id: user._id, name: user.name, email: user.email, role: user.role } : { email: String(details.email ?? 'unknown').toLowerCase().slice(0, 254) },
+    action, 'auth', user?.email, user ? String(user._id) : undefined, { ip: clientIp(req), ...details },
+  );
+
 // ─── MAX_ATTEMPTS before lockout ──────────────────────────────────────────────
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCK_DURATION_MS = 15 * 60 * 1000; // 15 minutes
@@ -234,14 +244,17 @@ export const login = async (req: Request, res: Response) => {
 
     const user = await User.findOne({ email: email.toLowerCase() });
     if (!user) {
+      auditAuth(req, null, 'LOGIN_FAILED', { email, reason: 'unknown_email' });
       return res.status(401).json({ error: 'Invalid credentials', message: 'Email or password is incorrect' });
     }
 
     if (user.authProvider === 'google') {
+      auditAuth(req, user, 'LOGIN_FAILED', { reason: 'wrong_login_method' });
       return res.status(401).json({ error: 'Invalid login method', message: 'This account uses Google Sign-In. Please login with Google.' });
     }
 
     if (user.isActive === false) {
+      auditAuth(req, user, 'LOGIN_FAILED', { reason: 'account_disabled' });
       return res.status(403).json({ error: 'Account disabled', message: 'Your account has been disabled. Please contact the administrator.' });
     }
 
@@ -249,6 +262,7 @@ export const login = async (req: Request, res: Response) => {
     if (user.isLocked()) {
       const msLeft = user.lockUntil!.getTime() - Date.now();
       const minsLeft = Math.ceil(msLeft / 60000);
+      auditAuth(req, user, 'LOGIN_FAILED', { reason: 'account_locked' });
       return res.status(423).json({
         error: 'Account locked',
         message: `Too many failed attempts. Account locked for ${minsLeft} more minute${minsLeft === 1 ? '' : 's'}.`,
@@ -266,6 +280,7 @@ export const login = async (req: Request, res: Response) => {
         user.lockUntil = new Date(Date.now() + LOCK_DURATION_MS);
         user.loginAttempts = 0;
         await user.save();
+        auditAuth(req, user, 'ACCOUNT_LOCKED', { reason: 'too_many_failed_logins' });
         return res.status(423).json({
           error: 'Account locked',
           message: `Too many failed attempts. Account locked for ${LOCK_DURATION_MS / 60000} minutes.`,
@@ -273,6 +288,7 @@ export const login = async (req: Request, res: Response) => {
         });
       }
       await user.save();
+      auditAuth(req, user, 'LOGIN_FAILED', { reason: 'bad_password', attempt: user.loginAttempts });
       const remaining = MAX_LOGIN_ATTEMPTS - user.loginAttempts;
       return res.status(401).json({
         error: 'Invalid credentials',
@@ -310,6 +326,7 @@ export const login = async (req: Request, res: Response) => {
       await user.save();
       const tempToken = generateTempToken(user._id.toString());
       console.log(`2FA challenge issued: ${user.email}`);
+      auditAuth(req, user, 'LOGIN_2FA_CHALLENGE', { method: 'password' });
       return res.json({ success: true, require2FA: true, tempToken });
     }
 
@@ -319,6 +336,7 @@ export const login = async (req: Request, res: Response) => {
     await attachRefreshToken(user, rawRefresh);
 
     console.log(`User logged in: ${user.email} (role: ${user.role})`);
+    auditAuth(req, user, 'LOGIN_SUCCESS', { method: 'password' });
 
     res.json({
       success: true,
@@ -416,6 +434,7 @@ export const googleAuth = async (req: Request, res: Response) => {
         const rawRefresh = generateRefreshToken(user._id.toString());
         await attachRefreshToken(user, rawRefresh);
         console.log(`Google login (new): ${user.email}`);
+        auditAuth(req, user, 'LOGIN_SUCCESS', { method: 'google', newUser: true });
         return res.json({ success: true, token: accessToken, refreshToken: rawRefresh, isNewUser: true, user: buildUserResponse(user) });
       }
     } else {
@@ -435,6 +454,7 @@ export const googleAuth = async (req: Request, res: Response) => {
     await attachRefreshToken(user, rawRefresh);
     console.log(`Google login: ${user.email}`);
 
+    auditAuth(req, user, 'LOGIN_SUCCESS', { method: 'google' });
     res.json({ success: true, token: accessToken, refreshToken: rawRefresh, isNewUser: false, user: buildUserResponse(user) });
   } catch (error: any) {
     console.error('Google auth error:', error);
@@ -1079,6 +1099,7 @@ export const login2FA = async (req: Request, res: Response) => {
       const codeHash = hashToken(code);
       const backupIdx = user.twoFactorBackupCodes.findIndex(h => h === codeHash);
       if (backupIdx === -1) {
+        auditAuth(req, user, 'LOGIN_FAILED', { reason: 'bad_2fa_code' });
         return res.status(401).json({ error: 'Invalid code', message: 'Incorrect authenticator code. Please try again.' });
       }
       // Consume the backup code (one-time use)
@@ -1091,6 +1112,7 @@ export const login2FA = async (req: Request, res: Response) => {
     await attachRefreshToken(user, rawRefresh);
 
     console.log(`2FA verified, logged in: ${user.email}`);
+    auditAuth(req, user, 'LOGIN_SUCCESS', { method: 'password+2fa', backupCodeUsed: !valid });
     res.json({ success: true, token: accessToken, refreshToken: rawRefresh, user: buildUserResponse(user) });
   } catch (error) {
     console.error('Login 2FA error:', error);
@@ -1152,7 +1174,10 @@ export const updatePassword = async (req: Request, res: Response) => {
     }
 
     const isMatch = await user.comparePassword(currentPassword);
-    if (!isMatch) return res.status(401).json({ error: 'Wrong password', message: 'Current password is incorrect' });
+    if (!isMatch) {
+      auditAuth(req, user, 'PASSWORD_CHANGE_FAILED', { reason: 'bad_current_password' });
+      return res.status(401).json({ error: 'Wrong password', message: 'Current password is incorrect' });
+    }
 
     const pwdError = validatePassword(newPassword);
     if (pwdError) return res.status(400).json({ error: 'Weak password', message: pwdError });
@@ -1161,6 +1186,7 @@ export const updatePassword = async (req: Request, res: Response) => {
     // Revoke all refresh tokens on password change
     user.refreshTokens = [];
     await user.save();
+    auditAuth(req, user, 'PASSWORD_CHANGED', { sessionsRevoked: true });
 
     res.json({ success: true, message: 'Password updated successfully' });
   } catch (error) {
@@ -1183,6 +1209,7 @@ export const logout = async (req: Request, res: Response) => {
         await user.save();
       }
     }
+    auditAuth(req, req.user, 'LOGOUT');
     res.json({ success: true, message: 'Logged out successfully' });
   } catch (error) {
     res.status(500).json({ error: 'Logout failed', message: 'An error occurred while logging out' });

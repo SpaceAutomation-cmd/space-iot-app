@@ -3,15 +3,32 @@ import crypto from 'crypto';
 import mongoose from 'mongoose';
 import { Device } from '../models/Device';
 import { DeviceData } from '../models/DeviceData';
+import { logActivity } from '../utils/logActivity';
+import { generateApiKey, hashApiKey, verifyApiKey } from '../utils/apiKeys';
 
 // ─── Pair Code Store ──────────────────────────────────────────────────────────
 // In-memory map; single-use, 10-minute expiry. Survives restarts poorly —
 // acceptable for onboarding UX (user would just generate a new code).
 export const pairCodes = new Map<string, { userId: string; expiresAt: number }>();
 
+/** Unambiguous upper-case alphabet (no 0/O, 1/I/L). */
+export const PAIR_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export const PAIR_CODE_LENGTH = 6;
+
+/** Cryptographically random pair code (security Phase 1, M2: crypto.randomInt, not Math.random). */
+export function newPairCode(): string {
+  let code = '';
+  for (let i = 0; i < PAIR_CODE_LENGTH; i++) code += PAIR_CODE_ALPHABET[crypto.randomInt(PAIR_CODE_ALPHABET.length)];
+  return code;
+}
+
 export const generatePairCode = async (req: Request, res: Response) => {
   try {
-    const code = Math.random().toString(36).substring(2, 8).toUpperCase();
+    // Drop expired codes, then pick one that is not currently active.
+    const now = Date.now();
+    for (const [c, e] of pairCodes) if (e.expiresAt <= now) pairCodes.delete(c);
+    let code = newPairCode();
+    while (pairCodes.has(code)) code = newPairCode();
     pairCodes.set(code, {
       userId:    req.user._id.toString(),
       expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
@@ -77,12 +94,53 @@ export const getDevice = async (req: Request, res: Response) => {
   }
 };
 
+// ─── Editable-field allowlist (H1) ────────────────────────────────────────────
+// Only these fields can be changed through PUT /api/devices/:id. Everything else — owner,
+// apiKey, macAddress, mqttTopic, status, lastSeen, lastData, firmwareVersion, ipAddress, _id,
+// timestamps and any operator ($set, $unset …) — is ignored, never written.
+const DEVICE_TYPES = ['switch', 'slider', 'sensor', 'chart'] as const;
+const LABEL_MAX = 40;
+const LABELS_MAX = 64;
+
+export function buildDeviceUpdate(body: unknown): { $set: Record<string, unknown> } | { error: string } {
+  const b = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
+  const $set: Record<string, unknown> = {};
+  if (b.name !== undefined) {
+    if (typeof b.name !== 'string' || !b.name.trim() || b.name.trim().length > 80) return { error: 'name must be 1-80 characters' };
+    $set.name = b.name.trim();
+  }
+  if (b.type !== undefined) {
+    if (!(DEVICE_TYPES as readonly unknown[]).includes(b.type)) return { error: `type must be one of ${DEVICE_TYPES.join(', ')}` };
+    $set.type = b.type;
+  }
+  if (b.settings !== undefined) {
+    if (!b.settings || typeof b.settings !== 'object' || Array.isArray(b.settings)) return { error: 'settings must be an object' };
+    if (Object.keys(b.settings).some((k) => k.startsWith('$') || k.includes('.'))) return { error: 'settings keys may not start with $ or contain dots' };
+    $set.settings = b.settings;
+  }
+  for (const key of ['relayLabels', 'inputLabels'] as const) {
+    const v = b[key];
+    if (v === undefined) continue;
+    if (!Array.isArray(v) || v.length > LABELS_MAX || v.some((x) => typeof x !== 'string' || x.length > LABEL_MAX)) {
+      return { error: `${key} must be an array of up to ${LABELS_MAX} strings (max ${LABEL_MAX} characters each)` };
+    }
+    $set[key] = v.map((x: string) => x.trim());
+  }
+  return { $set };
+}
+
 export const updateDevice = async (req: Request, res: Response) => {
   try {
+    const update = buildDeviceUpdate(req.body);
+    if ('error' in update) return res.status(400).json({ error: update.error, code: 'VALIDATION_ERROR' });
+    if (!Object.keys(update.$set).length) {
+      const unchanged = await Device.findOne({ _id: req.params.id, owner: req.user._id });
+      return unchanged ? res.json(unchanged) : res.status(404).json({ error: 'Device not found' });
+    }
     const device = await Device.findOneAndUpdate(
       { _id: req.params.id, owner: req.user._id },
-      req.body,
-      { new: true }
+      update,
+      { new: true, runValidators: true }
     );
 
     if (!device) {
@@ -159,6 +217,7 @@ export const controlDevice = async (req: Request, res: Response) => {
       device.settings = { ...device.settings, value: Number(value) || 0 };
     }
     await device.save();
+    void logActivity(req.user, 'DEVICE_CONTROL_SENT', 'devices', device.name, String(device._id), { topic: controlTopic, payload });
 
     const io = req.app.get('io');
     if (io) {
@@ -171,147 +230,187 @@ export const controlDevice = async (req: Request, res: Response) => {
   }
 };
 
-// POST /api/devices/register — called by ESP32 on boot (no auth required)
+// ─── Hardware identity helpers ────────────────────────────────────────────────
+
+/** Canonical MAC "AA:BB:CC:DD:EE:FF", or null when the input is not exactly 12 hex digits. */
+export function normalizeMac(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const hex = raw.trim().toUpperCase().replace(/[:\-.\s]/g, '');
+  if (!/^[0-9A-F]{12}$/.test(hex)) return null;
+  return hex.match(/.{2}/g)!.join(':');
+}
+
+/** Stored MAC spellings that identify the same hardware (legacy records may use - or lower case). */
+const macVariants = (canonical: string): string[] => {
+  const plain = canonical.replace(/:/g, '');
+  return Array.from(new Set([canonical, canonical.toLowerCase(), canonical.replace(/:/g, '-'), canonical.replace(/:/g, '-').toLowerCase(), plain, plain.toLowerCase()]));
+};
+
+/**
+ * Constant-time check of a presented API key against the stored (hashed or legacy plaintext) one.
+ * A matching legacy plaintext key is upgraded to its hash (M4).
+ */
+async function keyMatches(deviceId: unknown, presented: unknown, stored: string | undefined): Promise<boolean> {
+  const verdict = verifyApiKey(presented, stored);
+  if (verdict === 'legacy') await Device.updateOne({ _id: deviceId }, { $set: { apiKey: hashApiKey(presented as string) } });
+  return verdict !== null;
+}
+
+/** Broker endpoint for the firmware. Never includes credentials. */
+function brokerEndpoint() {
+  const rawBrokerUrl = process.env.MQTT_BROKER_URL || '';
+  const mqttBroker = rawBrokerUrl.replace(/^mqtts?:\/\//, '')
+    || process.env.MQTT_BROKER_HOST
+    || process.env.BACKEND_HOST
+    || 'localhost';
+  return { mqttBroker, mqttPort: Number(process.env.MQTT_PORT) || 1883 };
+}
+
+/** Valid, unexpired pair code → its user id (does not consume it). */
+function pairCodeOwner(pairCode: unknown): string | null {
+  if (typeof pairCode !== 'string' || !pairCode) return null;
+  const entry = pairCodes.get(pairCode.toUpperCase());
+  return entry && entry.expiresAt > Date.now() ? entry.userId : null;
+}
+
+/**
+ * POST /api/devices/register — called by ESP32 firmware on first boot (no user auth, rate-limited).
+ *
+ * Security (C3):
+ *  - The platform's shared MQTT_USERNAME / MQTT_PASSWORD are NEVER returned. Devices log in to the
+ *    local broker with their own identity: client ID = username = deviceId, password = apiKey.
+ *  - A NEW device receives its apiKey exactly once (201).
+ *  - An EXISTING MAC never receives the stored apiKey. Updating it (firmware/IP, pairing) requires
+ *    proving the key with the X-API-Key header; otherwise 409 ALREADY_REGISTERED. Firmware that
+ *    already stores deviceId/apiKey does not call this endpoint again.
+ *  - A pair code assigns an owner only to a device that has none.
+ */
 export const registerDevice = async (req: Request, res: Response) => {
   try {
-    const { mac, firmwareVersion, ip, relayCount = 8, inputCount = 7, pairCode } = req.body;
+    const { mac, firmwareVersion, ip, relayCount = 8, inputCount = 7, pairCode } = req.body ?? {};
+    const canonical = normalizeMac(mac);
+    if (!canonical) {
+      return res.status(400).json({ error: 'A valid MAC address (12 hex digits) is required', code: 'VALIDATION_ERROR' });
+    }
+    const str = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : undefined);
+    const count = (v: unknown, dflt: number) => (Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 64 ? (v as number) : dflt);
+    const endpoint = brokerEndpoint();
 
-    if (!mac) {
-      return res.status(400).json({ error: 'MAC address is required' });
+    const existing = await Device.findOne({ macAddress: { $in: macVariants(canonical) } }).select('+apiKey');
+
+    if (existing) {
+      if (!(await keyMatches(existing._id, req.header('X-API-Key'), existing.apiKey))) {
+        // Unauthenticated caller: no user to attribute an ActivityLog entry to. Logged without the MAC.
+        console.warn(`[Devices] Registration refused for existing device ${existing._id}: credentials not proven`);
+        return res.status(409).json({
+          error: 'Device already registered',
+          message: 'This hardware is already registered. Its stored credentials are not returned. Use the device\'s saved API key, or ask the owner to delete and re-add it.',
+          code: 'ALREADY_REGISTERED',
+        });
+      }
+      const $set: Record<string, unknown> = { lastSeen: new Date(), mqttTopic: `devices/${existing._id}` };
+      const fw = str(firmwareVersion, 32);
+      const ipAddr = str(ip, 45);
+      if (fw) $set.firmwareVersion = fw;
+      if (ipAddr) $set.ipAddress = ipAddr;
+      await Device.updateOne({ _id: existing._id }, { $set });
+      // Pairing assigns an owner only while the device has none (atomic).
+      const newOwner = pairCodeOwner(pairCode);
+      if (newOwner && !existing.owner) {
+        const r: any = await Device.updateOne(
+          { _id: existing._id, owner: { $exists: false } },
+          { $set: { owner: new mongoose.Types.ObjectId(newOwner) } },
+        );
+        if (r?.matchedCount ?? r?.n) pairCodes.delete(String(pairCode).toUpperCase());
+      }
+      return res.json({ deviceId: existing._id, ...endpoint });
     }
 
-    // Strip protocol prefix from MQTT_BROKER_URL to get bare hostname for ESP32
-    const rawBrokerUrl = process.env.MQTT_BROKER_URL || '';
-    const mqttBroker = rawBrokerUrl.replace(/^mqtts?:\/\//, '')
-      || process.env.MQTT_BROKER_HOST
-      || process.env.BACKEND_HOST
-      || 'localhost';
-    const mqttPort     = Number(process.env.MQTT_PORT) || 1883;
-    const mqttUser     = process.env.MQTT_USERNAME || '';
-    const mqttPassword = process.env.MQTT_PASSWORD || '';
-
-    let device = await Device.findOne({ macAddress: mac }).select('+apiKey');
-
-    if (device) {
-      // Known device — update volatile fields
-      device.firmwareVersion = firmwareVersion || device.firmwareVersion;
-      device.ipAddress       = ip || device.ipAddress;
-      device.lastSeen        = new Date();
-      // Ensure mqttTopic uses _id format (migrate legacy MAC-based topics)
-      const expectedTopic = `devices/${device._id}`;
-      if (device.mqttTopic !== expectedTopic) {
-        device.mqttTopic = expectedTopic;
-      }
-
-      // Claim ownership if a valid pair code is provided and device has no real owner
-      if (pairCode) {
-        const entry = pairCodes.get(String(pairCode).toUpperCase());
-        if (entry && entry.expiresAt > Date.now()) {
-          device.owner = new mongoose.Types.ObjectId(entry.userId);
-          pairCodes.delete(String(pairCode).toUpperCase());
-        }
-      }
-
-      await device.save();
-
-      return res.json({
-        deviceId:    device._id,
-        apiKey:      device.apiKey,
-        mqttBroker,
-        mqttPort,
-        mqttUser,
-        mqttPassword,
-      });
-    }
-
-    // New device — resolve owner from pair code (single-use, 10-minute expiry)
-    let owner: mongoose.Types.ObjectId | undefined;
-    if (pairCode) {
-      const entry = pairCodes.get(String(pairCode).toUpperCase());
-      if (entry && entry.expiresAt > Date.now()) {
-        owner = new mongoose.Types.ObjectId(entry.userId);
-        pairCodes.delete(String(pairCode).toUpperCase()); // single-use
-      }
-    }
-
-    // New device — generate apiKey and create record
-    const plainApiKey = crypto.randomBytes(32).toString('hex');
+    // New device — owner from a valid pair code (single use).
+    const ownerId = pairCodeOwner(pairCode);
+    const { key: plainApiKey, stored: storedApiKey } = generateApiKey();   // only the hash is stored (M4)
     const newId = new mongoose.Types.ObjectId();
-
-    device = new Device({
+    const device = await Device.create({
       _id:             newId,
-      name:            `ESP32-${mac.replace(/:/g, '').slice(-6)}`,
+      name:            `ESP32-${canonical.replace(/:/g, '').slice(-6)}`,
       type:            'sensor',
-      mqttTopic:       `devices/${newId}`,   // matches firmware MQTT topic pattern
-      ...(owner ? { owner } : {}),           // only set if valid pair code provided
-      macAddress:      mac,
-      apiKey:          plainApiKey,
-      firmwareVersion: firmwareVersion || '',
-      ipAddress:       ip || '',
-      relayCount,
-      inputCount,
+      mqttTopic:       `devices/${newId}`,
+      ...(ownerId ? { owner: new mongoose.Types.ObjectId(ownerId) } : {}),
+      macAddress:      canonical,
+      apiKey:          storedApiKey,
+      firmwareVersion: str(firmwareVersion, 32) || '',
+      ipAddress:       str(ip, 45) || '',
+      relayCount:      count(relayCount, 8),
+      inputCount:      count(inputCount, 7),
       status:          'offline',
     });
-    await device.save();
+    if (ownerId) pairCodes.delete(String(pairCode).toUpperCase());
 
-    return res.status(201).json({
-      deviceId:    device._id,
-      apiKey:      plainApiKey,
-      mqttBroker,
-      mqttPort,
-      mqttUser,
-      mqttPassword,
-    });
+    // The apiKey is returned ONCE, here. It is the device's MQTT password on the local broker.
+    return res.status(201).json({ deviceId: device._id, apiKey: plainApiKey, ...endpoint });
   } catch (error) {
     console.error('Error registering device:', error);
     res.status(500).json({ error: 'Error registering device' });
   }
 };
 
-// POST /api/devices/claim — claim an already-registered unowned device
-// Accepts: { pairCode, mac? } OR { pairCode, name? }
+/**
+ * POST /api/devices/claim — claim an UNOWNED registered device (C1).
+ * Body: { pairCode, mac }. The pair code must belong to the caller and be unexpired; the device is
+ * matched only by its hardware MAC (never by name). Devices owned by someone else → 409.
+ * Every attempt is recorded in the ActivityLog.
+ */
 export const claimDevice = async (req: Request, res: Response) => {
+  const { mac, pairCode } = req.body ?? {};
+  const audit = (action: string, details: Record<string, unknown>, device?: any) =>
+    void logActivity(req.user, action, 'devices', device?.name, device ? String(device._id) : undefined, details);
   try {
-    const { mac, name, pairCode } = req.body;
-    if (!pairCode || (!mac && !name)) {
-      return res.status(400).json({ error: 'pairCode and either mac or name are required' });
+    const canonical = normalizeMac(mac);
+    if (!pairCode || !canonical) {
+      audit('DEVICE_CLAIM_REJECTED', { reason: 'invalid_request' });
+      return res.status(400).json({ error: 'pairCode and a valid MAC address are required', code: 'VALIDATION_ERROR' });
     }
 
-    const entry = pairCodes.get(String(pairCode).toUpperCase());
+    const code = String(pairCode).toUpperCase();
+    const entry = pairCodes.get(code);
     if (!entry || entry.expiresAt <= Date.now()) {
-      return res.status(400).json({ error: 'Invalid or expired pair code. Go back and generate a new one.' });
+      audit('DEVICE_CLAIM_REJECTED', { reason: 'invalid_pair_code' });
+      return res.status(400).json({ error: 'Invalid or expired pair code. Go back and generate a new one.', code: 'INVALID_PAIR_CODE' });
     }
     if (entry.userId !== req.user._id.toString()) {
-      return res.status(403).json({ error: 'Pair code does not belong to your account' });
+      audit('DEVICE_CLAIM_REJECTED', { reason: 'pair_code_not_owned' });
+      return res.status(403).json({ error: 'Pair code does not belong to your account', code: 'FORBIDDEN' });
     }
 
-    let device = null;
-
-    if (mac) {
-      const normalised = String(mac).trim().toUpperCase().replace(/[^0-9A-F]/g, '');
-      if (normalised.length === 12) {
-        device = await Device.findOne({
-          macAddress: { $regex: new RegExp(normalised.match(/.{1,2}/g)!.join('[:\\-]?'), 'i') },
-        });
-      }
-    }
-
-    if (!device && name) {
-      device = await Device.findOne({ name: String(name).trim() });
-    }
-
+    const device = await Device.findOne({ macAddress: { $in: macVariants(canonical) } });
     if (!device) {
-      return res.status(404).json({
-        error: 'Device not found. Make sure it has connected to WiFi and registered at least once.',
-      });
+      audit('DEVICE_CLAIM_REJECTED', { reason: 'not_found' });
+      return res.status(404).json({ error: 'Device not found. Make sure it has connected to WiFi and registered at least once.', code: 'NOT_FOUND' });
     }
 
-    device.owner = new mongoose.Types.ObjectId(entry.userId);
-    await device.save();
-    pairCodes.delete(String(pairCode).toUpperCase());
+    if (device.owner) {
+      if (String(device.owner) === req.user._id.toString()) {
+        return res.json(device); // already yours — idempotent, pair code kept
+      }
+      audit('DEVICE_CLAIM_REJECTED', { reason: 'already_owned' }, device);
+      return res.status(409).json({ error: 'This device is already owned by another account.', code: 'ALREADY_OWNED' });
+    }
 
-    res.json(device);
+    // Atomic: only succeeds while the device is still unowned.
+    const claimed = await Device.findOneAndUpdate(
+      { _id: device._id, owner: { $exists: false } },
+      { $set: { owner: new mongoose.Types.ObjectId(entry.userId) } },
+      { new: true },
+    );
+    if (!claimed) {
+      audit('DEVICE_CLAIM_REJECTED', { reason: 'already_owned' }, device);
+      return res.status(409).json({ error: 'This device is already owned by another account.', code: 'ALREADY_OWNED' });
+    }
+    pairCodes.delete(code);
+    audit('DEVICE_CLAIMED', { mac: canonical }, claimed);
+    res.json(claimed);
   } catch (error) {
+    console.error('Error claiming device:', error);
     res.status(500).json({ error: 'Error claiming device' });
   }
 };

@@ -184,3 +184,56 @@ export async function sendSMSOTP(phone: string, otp: string): Promise<void> {
 
   console.log(`[SMS-OTP] To: ${phone}  Code: ${otp}  (replace with real SMS provider)`);
 }
+
+// ─── Alarm notifications (Phase 2A) ───────────────────────────────────────────
+
+/** True only when real SMTP delivery is configured (alarm e-mails never use the Ethereal fallback). */
+export const isSmtpConfigured = (env: NodeJS.ProcessEnv = process.env): boolean =>
+  !!(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS);
+
+export const escapeHtml = (v: unknown): string =>
+  String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
+
+export interface AlarmEmailInput {
+  severity: string;
+  message: string;
+  controllerName: string | null;
+  channel: string | null;
+  tag: string | null;
+  value: number | null;
+  threshold: number | null;
+  unit: string | null;
+  raisedAt: string | null;
+  deviceId: string;
+}
+
+/** Subject + HTML for an alarm e-mail. Every user-configured string is HTML-escaped. */
+export function alarmEmailContent(a: AlarmEmailInput, appUrl = process.env.FRONTEND_URL): { subject: string; html: string } {
+  const where = a.controllerName ? `${a.controllerName} — ` : '';
+  const subject = `[${a.severity}] ${where}${a.message}`.replace(/[\r\n]+/g, ' ').slice(0, 180);
+  const row = (k: string, v: string) =>
+    `<tr><td style="padding:4px 12px 4px 0;font-size:12px;color:rgba(255,255,255,0.45);">${k}</td><td style="padding:4px 0;font-size:13px;color:#ffffff;">${v}</td></tr>`;
+  const unit = a.unit ? ` ${escapeHtml(a.unit)}` : '';
+  const base = (appUrl ?? '').replace(/\/+$/, '');
+  const link = /^https?:\/\//.test(base) ? `${base}/scada/controllers/${encodeURIComponent(a.deviceId)}` : null;
+  const html = baseTemplate(`
+    <p style="margin:0 0 6px;font-size:12px;letter-spacing:2px;color:${a.severity === 'CRITICAL' ? '#f87171' : '#fbbf24'};">${escapeHtml(a.severity)} ALARM</p>
+    <p style="margin:0 0 18px;font-size:16px;color:#ffffff;">${escapeHtml(a.message)}</p>
+    <table cellpadding="0" cellspacing="0">
+      ${a.controllerName ? row('Controller', escapeHtml(a.controllerName)) : ''}
+      ${a.channel ? row('Channel', escapeHtml(a.tag ? `${a.tag} (${a.channel})` : a.channel)) : ''}
+      ${a.value !== null ? row('Value', `${escapeHtml(a.value)}${unit}`) : ''}
+      ${a.threshold !== null ? row('Limit', `${escapeHtml(a.threshold)}${unit}`) : ''}
+      ${a.raisedAt ? row('Raised', escapeHtml(new Date(a.raisedAt).toUTCString())) : ''}
+    </table>
+    ${link ? `<p style="margin:22px 0 0;"><a href="${escapeHtml(link)}" style="color:#00e5ff;font-size:13px;">Open the controller and acknowledge</a></p>` : ''}
+    <p style="margin:18px 0 0;font-size:11px;color:rgba(255,255,255,0.3);">Further e-mails for this alarm are suppressed during the notification cooldown.</p>`);
+  return { subject, html };
+}
+
+/** Send one alarm notification. Throws on delivery failure (the caller logs it). */
+export async function sendAlarmEmail(to: string, alarm: AlarmEmailInput): Promise<void> {
+  const { subject, html } = alarmEmailContent(alarm);
+  const t = await getTransporter();
+  await t.sendMail({ from: FROM, to, subject, html });
+}

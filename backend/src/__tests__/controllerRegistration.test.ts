@@ -107,7 +107,7 @@ describe('registration', () => {
 
   test('missing required fields → 400 for each one', async () => {
     const u = await freshEngineer();
-    for (const field of ['name', 'assetId', 'model', 'communicationType', 'imei', 'project', 'siteName']) {
+    for (const field of ['name', 'assetId', 'model', 'communicationType', 'imei', 'siteName']) {
       const body: Record<string, unknown> = regBody();
       delete body[field];
       const r = await call('POST', '/api/controllers', u, body);
@@ -116,6 +116,36 @@ describe('registration', () => {
     }
     const blank = await register(u, { siteName: '   ' });
     assert.equal(blank.status, 400);
+  });
+
+  test('project is optional: omitted or blank → 201 with no project stored', async () => {
+    const u = await freshEngineer();
+    const omitted: Record<string, unknown> = regBody();
+    delete omitted.project;
+    const r1 = await call('POST', '/api/controllers', u, omitted);
+    assert.equal(r1.status, 201, r1.text);
+    assert.equal(stored(r1).controller.registration.project, undefined);
+    assert.equal(stored(r1).controller.registration.siteName, 'Village A', 'other fields unchanged');
+    const r2 = await register(u, { project: '   ' });
+    assert.equal(r2.status, 201, r2.text);
+    assert.equal(stored(r2).controller.registration.project, undefined);
+    const r3 = await register(u, { project: null });
+    assert.equal(r3.status, 201, r3.text);
+    assert.equal(stored(r3).controller.registration.project, undefined);
+    const log = logs.docs.filter((l) => l.action === 'CONTROLLER_REGISTERED' && l.targetId === String(stored(r1)._id));
+    assert.equal(log.length, 1);
+    assert.equal(log[0].details.project, undefined);
+  });
+
+  test('a user with no assigned project can register without one; naming a project still follows the rules', async () => {
+    const u = await mkUser('engineer');
+    const omitted: Record<string, unknown> = regBody();
+    delete omitted.project;
+    assert.equal((await call('POST', '/api/controllers', u, omitted)).status, 201);
+    const named = await register(u, { project: TEST_PROJECT });
+    assert.equal(named.status, 403);
+    assert.equal(named.json.code, 'NO_PROJECT_ASSIGNED');
+    assert.equal((await register(await freshEngineer(), { project: 'x'.repeat(81) })).status, 400, 'length limit still applies');
   });
 
   test('invalid Controller ID formats are rejected', async () => {
@@ -222,6 +252,23 @@ describe('list and detail', () => {
     assert.ok(!(await call('GET', '/api/controllers', engineer)).json.controllers.some((c: any) => c.device._id === id));
     assert.equal((await call('GET', `/api/controllers/${id}`, engineer)).status, 404);
   });
+
+  test('a controller without a project is listed and its detail loads normally', async () => {
+    const u = await freshEngineer();
+    const body: Record<string, unknown> = regBody({ assetId: 'NOPROJ-001' });
+    delete body.project;
+    const r = await call('POST', '/api/controllers', u, body);
+    const id = String(r.json.controller._id);
+    const list = await call('GET', '/api/controllers', u);
+    assert.equal(list.status, 200);
+    const entry = list.json.controllers.find((c: any) => c.device._id === id);
+    assert.ok(entry);
+    assert.equal(entry.device.controller.registration.project, undefined);
+    assert.equal(entry.device.controller.registration.siteName, 'Village A');
+    const detail = await call('GET', `/api/controllers/${id}`, u);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.json.controller.controller.assetId, 'NOPROJ-001');
+  });
 });
 
 describe('update (PATCH /:id)', () => {
@@ -243,6 +290,21 @@ describe('update (PATCH /:id)', () => {
     assert.deepEqual(ctrl.gsm.location, { lat: 19, lng: 74 });
     assert.deepEqual(ctrl.controller.io, { di: 4, do: 4, ai: 2, ao: 2 });
     assert.ok(logs.docs.some((l) => l.action === 'CONTROLLER_REGISTRATION_UPDATED'));
+  });
+
+  test('project on edit: omitted keeps it, a valid one sets it, blank or null removes it', async () => {
+    const proj = () => ctrl.controller.registration.project;
+    assert.equal(proj(), TEST_PROJECT);
+    assert.equal((await patch(owner, { siteName: 'Village Z' })).status, 200);
+    assert.equal(proj(), TEST_PROJECT, 'editing other fields leaves the project intact');
+    assert.equal((await patch(owner, { project: '' })).status, 200);
+    assert.equal(proj(), undefined, 'blank clears');
+    assert.equal((await patch(owner, { project: TEST_PROJECT })).status, 200);
+    assert.equal(proj(), TEST_PROJECT, 'set again');
+    assert.equal((await patch(owner, { project: null })).status, 200);
+    assert.equal(proj(), undefined, 'null clears');
+    assert.equal((await patch(owner, { project: TEST_PROJECT })).status, 200);
+    assert.equal(proj(), TEST_PROJECT);
   });
 
   test('validation: model/IO/identity immutable, empty body, bad values, duplicate ID', async () => {
@@ -287,5 +349,18 @@ describe('update (PATCH /:id)', () => {
     assert.deepEqual(legacy.controller.io, { di: 4, do: 4, ai: 2, ao: 2 });
     assert.equal(legacy.controller.controllerId, 'c4g-6666666666666666', 'MQTT identity unchanged');
     assert.equal(String(legacy.controller.registration.registeredBy), String(owner._id));
+  });
+
+  test('a pre-registration controller can be completed without a project', async () => {
+    const legacy = await seed(devices, {
+      owner: owner._id, name: 'legacy2', protocol: 'gsm', status: 'offline', tags: [],
+      controller: { controllerId: 'c4g-7777777777777777', model: 'io-4di4do-2ai2ao', rejectedTelemetryCount: 0 },
+    });
+    const full = await call('PATCH', `/api/controllers/${legacy._id}`, owner, {
+      assetId: 'LEG-002', imei: validImei(), communicationType: '4G', siteName: 'Village D',
+    });
+    assert.equal(full.status, 200, full.text);
+    assert.equal(legacy.controller.registration.siteName, 'Village D');
+    assert.equal(legacy.controller.registration.project, undefined);
   });
 });

@@ -1,6 +1,14 @@
 import { Request, Response } from 'express';
 import { User, UserRole, PagePermission, ALL_ROLES, ROLE_DEFAULT_PERMISSIONS, ALL_PAGES, SUBPAGE_DEFINITIONS, ADMIN_EMAIL_CONST } from '../models/User';
 import { AdminAccessMode, SystemConfig, SystemMode, invalidateSystemModeCache } from '../models/SystemConfig';
+import { logActivity } from '../utils/logActivity';
+import { auditSnapshot } from '../utils/auditSanitize';
+
+// H2: every admin user action is audited with sanitized before/after (never passwords or tokens).
+const USER_AUDIT_FIELDS = ['role', 'permissions', 'subpagePermissions', 'isActive', 'name', 'phone', 'department', 'village', 'project'] as const;
+const auditUser = (req: Request, action: string, target: any, before?: Record<string, unknown>, after?: Record<string, unknown>, details?: Record<string, unknown>) =>
+  void logActivity(req.user, action, 'users', target?.email, target?._id ? String(target._id) : undefined, details, { before, after });
+
 
 /**
  * GET /api/admin/users
@@ -141,6 +149,7 @@ export const createUser = async (req: Request, res: Response) => {
 
     await newUser.save();
     console.log(`Admin ${req.user.email} created user ${newUser.email} with role ${role}`);
+    auditUser(req, 'CREATE_USER', newUser, undefined, auditSnapshot(newUser, [...USER_AUDIT_FIELDS, 'email']));
 
     res.status(201).json({
       success: true,
@@ -200,6 +209,7 @@ export const updateUserRole = async (req: Request, res: Response) => {
       });
     }
 
+    const roleBefore = auditSnapshot(targetUser, ['role', 'permissions']);
     targetUser.role = role as UserRole;
     if (resetPermissions) {
       targetUser.permissions = ROLE_DEFAULT_PERMISSIONS[role as UserRole] || ['dashboard'];
@@ -209,6 +219,7 @@ export const updateUserRole = async (req: Request, res: Response) => {
     await targetUser.save();
 
     console.log(`Admin ${req.user.email} changed role of ${targetUser.email} to ${role}`);
+    auditUser(req, 'UPDATE_USER_ROLE', targetUser, roleBefore, auditSnapshot(targetUser, ['role', 'permissions']));
 
     res.json({
       success: true,
@@ -265,11 +276,13 @@ export const updateUserPermissions = async (req: Request, res: Response) => {
       if (!validPermissions.includes('admin')) validPermissions.push('admin');
     }
 
+    const permsBefore = auditSnapshot(targetUser, ['permissions', 'subpagePermissions']);
     targetUser.permissions = validPermissions;
     targetUser.subpagePermissions = validSubpagePerms;
     await targetUser.save();
 
     console.log(`Admin ${req.user.email} updated permissions of ${targetUser.email}`);
+    auditUser(req, 'UPDATE_USER_PERMISSIONS', targetUser, permsBefore, auditSnapshot(targetUser, ['permissions', 'subpagePermissions']));
 
     res.json({
       success: true,
@@ -304,6 +317,8 @@ export const updateUserProfile = async (req: Request, res: Response) => {
       });
     }
 
+    const PROFILE_FIELDS = ['name', 'phone', 'department', 'village', 'project'];
+    const profileBefore = auditSnapshot(targetUser, PROFILE_FIELDS);
     if (name) targetUser.name = name.trim();
     if (phone !== undefined) targetUser.phone = phone?.trim() || undefined;
     if (department !== undefined) targetUser.department = department?.trim() || undefined;
@@ -311,6 +326,7 @@ export const updateUserProfile = async (req: Request, res: Response) => {
     if (project !== undefined) targetUser.project = project?.trim() || undefined;
 
     await targetUser.save();
+    auditUser(req, 'UPDATE_USER_PROFILE', targetUser, profileBefore, auditSnapshot(targetUser, PROFILE_FIELDS));
 
     res.json({
       success: true,
@@ -363,10 +379,12 @@ export const toggleUserActive = async (req: Request, res: Response) => {
       });
     }
 
+    const activeBefore = auditSnapshot(targetUser, ['isActive']);
     targetUser.isActive = isActive;
     await targetUser.save();
 
     console.log(`Admin ${req.user.email} ${isActive ? 'enabled' : 'disabled'} user ${targetUser.email}`);
+    auditUser(req, isActive ? 'ENABLE_USER' : 'DISABLE_USER', targetUser, activeBefore, auditSnapshot(targetUser, ['isActive']));
 
     res.json({
       success: true,
@@ -414,8 +432,10 @@ export const deleteUser = async (req: Request, res: Response) => {
       });
     }
 
+    const deletedSnapshot = auditSnapshot(targetUser, [...USER_AUDIT_FIELDS, 'email']);
     await User.deleteOne({ _id: id });
     console.log(`Admin ${req.user.email} deleted user ${targetUser.email}`);
+    auditUser(req, 'DELETE_USER', targetUser, deletedSnapshot, undefined);
 
     res.json({
       success: true,
@@ -502,6 +522,8 @@ export const updateSystemConfig = async (req: Request, res: Response) => {
 
     let cfg = await SystemConfig.findOne();
     if (!cfg) cfg = new SystemConfig({ mode: 'team' });
+    const CONFIG_FIELDS = ['mode', 'adminAccessMode', 'companyName'];
+    const configBefore = auditSnapshot(cfg, CONFIG_FIELDS);
 
     if (mode) cfg.mode = mode as SystemMode;
     if (adminAccessMode) cfg.adminAccessMode = adminAccessMode as AdminAccessMode;
@@ -510,6 +532,8 @@ export const updateSystemConfig = async (req: Request, res: Response) => {
     await cfg.save();
 
     invalidateSystemModeCache();
+    void logActivity(req.user, 'UPDATE_SYSTEM_CONFIG', 'system', 'System configuration', String(cfg._id), undefined,
+      { before: configBefore, after: auditSnapshot(cfg, CONFIG_FIELDS) });
 
     console.log(
       `Admin ${req.user.email} changed system config: mode=${cfg.mode}, adminAccessMode=${cfg.adminAccessMode ?? 'super'}`

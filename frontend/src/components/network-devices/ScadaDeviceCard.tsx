@@ -7,6 +7,7 @@ import { Cpu, Wifi, RotateCcw, ExternalLink, X, Loader2, AlertCircle, Eye, EyeOf
 import { CardShell, RSSIBar, KvRow, formatRelative } from './DeviceShared';
 import { API_ENDPOINTS } from '@/lib/config';
 import { createAuthenticatedSocket } from '@/lib/socket';
+import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -37,6 +38,7 @@ const isDeviceOnline = (lastSeen?: string) =>
 
 export function ScadaDeviceCard({ device, onChangeWifi, onReboot }: Props) {
   const router = useRouter();
+  const canControl = useCanControlEquipment();   // WiFi change and reboot are device commands
   const [liveRssi, setLiveRssi] = useState<number | undefined>();
 
   const online = isDeviceOnline(device.lastSeen);
@@ -76,17 +78,19 @@ export function ScadaDeviceCard({ device, onChangeWifi, onReboot }: Props) {
           icon: <ExternalLink className="w-3.5 h-3.5 text-muted-foreground" />,
           onClick: () => router.push(`/devices/${device._id}`),
         },
-        {
-          label: 'Change WiFi',
-          icon: <Wifi className="w-3.5 h-3.5 text-muted-foreground" />,
-          onClick: () => onChangeWifi(device),
-        },
-        {
-          label: 'Reboot',
-          icon: <RotateCcw className="w-3.5 h-3.5" />,
-          onClick: () => onReboot(device),
-          destructive: true,
-        },
+        ...(canControl ? [
+          {
+            label: 'Change WiFi',
+            icon: <Wifi className="w-3.5 h-3.5 text-muted-foreground" />,
+            onClick: () => onChangeWifi(device),
+          },
+          {
+            label: 'Reboot',
+            icon: <RotateCcw className="w-3.5 h-3.5" />,
+            onClick: () => onReboot(device),
+            destructive: true,
+          },
+        ] : []),
       ]}
     >
       {/* Live RSSI bar — hidden until first data arrives */}
@@ -114,20 +118,20 @@ export function ScadaDeviceCard({ device, onChangeWifi, onReboot }: Props) {
           <ExternalLink className="w-3 h-3" />
           View
         </button>
-        <button
+        {canControl && <button
           onClick={() => onChangeWifi(device)}
           className="flex-1 flex items-center justify-center gap-1.5 text-xs py-1.5 rounded-lg bg-muted/40 border border-border/40 hover:bg-muted/60 transition-colors font-medium"
         >
           <Wifi className="w-3 h-3" />
           WiFi
-        </button>
-        <button
+        </button>}
+        {canControl && <button
           onClick={() => onReboot(device)}
           className="flex-1 flex items-center justify-center gap-1.5 text-xs py-1.5 rounded-lg bg-muted/40 border border-border/40 hover:bg-red-500/10 hover:text-red-400 hover:border-red-500/20 transition-colors font-medium"
         >
           <RotateCcw className="w-3 h-3" />
           Reboot
-        </button>
+        </button>}
       </div>
     </CardShell>
   );

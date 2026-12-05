@@ -6,7 +6,8 @@
   MQTT (per-controller identity, see docs/controllers-4g.md):
     client ID = username = CTRL_ID, password = one-time password issued by SpaceIoT
     publish   controllers/<CTRL_ID>/state  {"di":[..4],"do":[..4],"ai_v":[..2],"ao_v":[..2],
-                                            "uptime_s":N,"fw":"..","proto":2,"csq":N,"rssi_dbm":N}
+                                            "uptime_s":N,"fw":"..","proto":2,"csq":N,"rssi_dbm":N,
+                                            "op":"<operator>","vbat_mv":N}   (op/vbat_mv when known)
     publish   controllers/<CTRL_ID>/ack    {"id":"<commandId>","st":"ok"|"rejected","code":"..."}
     subscribe controllers/<CTRL_ID>/cmd    {"id":"<commandId>","ch":"DO1".."AO2","v":<number>}
 
@@ -29,7 +30,7 @@
 #error "Copy config.example.h to config.h and fill in this controller's values (see docs/controllers-4g.md)."
 #endif
 
-#define FW_VERSION "spaceiot-4gio-2.0.0"
+#define FW_VERSION "spaceiot-4gio-2.1.0"
 #define PROTO_VERSION 2
 
 constexpr bool hasPlaceholder(const char *s) {
@@ -67,6 +68,8 @@ HardwareSerial Modem(2);
 static bool diState[4], doState[4];
 static float aiVoltage[2], aoSetpoint[2];
 static int csq = 99;
+static String operatorName;          // from AT+COPS?; empty = not reported
+static int supplyMv = 0;             // from AT+CBC; 0 = not reported
 static bool mqttReady = false;
 static bool telemetryDirty = true;
 static uint16_t msgId = 1;
@@ -271,6 +274,8 @@ static String buildTelemetry() {
   j += "],\"uptime_s\":" + String((unsigned long)uptimeSeconds());
   j += ",\"fw\":\"" FW_VERSION "\",\"proto\":" + String(PROTO_VERSION);
   if (csq >= 0 && csq <= 31) j += ",\"csq\":" + String(csq) + ",\"rssi_dbm\":" + String(-113 + 2 * csq);
+  if (operatorName.length()) j += ",\"op\":\"" + operatorName + "\"";
+  if (supplyMv) j += ",\"vbat_mv\":" + String(supplyMv);
   j += "}";
   return j;
 }
@@ -284,10 +289,48 @@ static bool publish(const char *topic, const String &payload) {
   return sendAndWait("", "+QMTPUBEX: " + String(MQTT_IDX) + "," + String(id) + ",0", 20000);
 }
 
+// Keeps only characters the backend accepts for "op" (letters, digits, space . & + ( ) ' - _),
+// max 32, starting with a letter or digit. Anything else (including quotes) is dropped, so the
+// value can never break the JSON payload. Empty result = operator not reported.
+static String cleanOperator(const String &raw) {
+  String out;
+  for (size_t i = 0; i < raw.length() && out.length() < 32; ++i) {
+    char c = raw[i];
+    bool ok = isalnum((unsigned char)c) || c == ' ' || c == '.' || c == '&' || c == '+' || c == '(' || c == ')' || c == '\'' || c == '-' || c == '_';
+    if (ok && (out.length() > 0 || isalnum((unsigned char)c))) out += c;
+  }
+  out.trim();
+  return out;
+}
+
+// Value after the last comma of a "+TAG: a,b,c" line, or -1.
+static long lastFieldOf(const String &r, const char *tag) {
+  int at = r.indexOf(tag);
+  if (at < 0) return -1;
+  int eol = r.indexOf('\n', at);
+  String line = eol >= 0 ? r.substring(at, eol) : r.substring(at);
+  int comma = line.lastIndexOf(',');
+  return comma >= 0 ? line.substring(comma + 1).toInt() : -1;
+}
+
 static void readSignal() {
   String r = query("AT+CSQ", 3000);
   int at = r.indexOf("+CSQ: ");
   if (at >= 0) csq = r.substring(at + 6).toInt();
+
+  // Operator name. AT+COPS=3,0 only selects the long alphanumeric FORMAT for the read below;
+  // it does not trigger network selection.
+  static bool copsFormatSet = false;
+  if (!copsFormatSet) copsFormatSet = sendAndWait("AT+COPS=3,0", "OK", 3000);
+  String o = query("AT+COPS?", 5000);          // +COPS: 0,0,"Vi India",7
+  int q1 = o.indexOf("+COPS: ");
+  q1 = q1 >= 0 ? o.indexOf('"', q1) : -1;
+  int q2 = q1 >= 0 ? o.indexOf('"', q1 + 1) : -1;
+  operatorName = (q1 >= 0 && q2 > q1 + 1) ? cleanOperator(o.substring(q1 + 1, q2)) : String();
+
+  // Modem supply voltage in mV: +CBC: <bcs>,<bcl>,<voltage>. Out-of-range = not reported.
+  long mv = lastFieldOf(query("AT+CBC", 3000), "+CBC: ");
+  supplyMv = (mv >= 2500 && mv <= 30000) ? (int)mv : 0;
 }
 
 // ── Connection sequence ─────────────────────────────────────────────────────

@@ -1286,11 +1286,12 @@ function AddEspWizard({
     try {
       const token = localStorage.getItem('token');
       const val = claimMac.trim();
-      // Looks like a MAC if it contains colons/dashes or is 12 hex chars
-      const isMac = /^[0-9a-f]{12}$/i.test(val.replace(/[:\-]/g, ''));
-      const body = isMac
-        ? { mac: val, pairCode }
-        : { name: val, pairCode };
+      // Devices are claimed by hardware MAC only (claiming by name was removed for security).
+      if (!/^[0-9a-f]{12}$/i.test(val.replace(/[:\-.\s]/g, ''))) {
+        setClaimError("Enter the device's full MAC address, e.g. A4:CF:12:34:56:78.");
+        return;
+      }
+      const body = { mac: val, pairCode };
       const res = await fetch(API_ENDPOINTS.DEVICE_CLAIM, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
@@ -1400,11 +1401,11 @@ function AddEspWizard({
                 {claimMode && (
                   <div className="space-y-3 pt-1 border-t border-border/40">
                     <p className="text-xs text-muted-foreground leading-relaxed">
-                      Enter the device name (shown in the ESP32 tab, e.g. <span className="font-mono text-foreground/70">ESP32-F48588</span>) or full MAC address from your router&apos;s device list.
+                      Enter the device&apos;s full MAC address (from your router&apos;s device list or the ESP32 setup page). Only devices that are not yet owned can be claimed.
                     </p>
                     <input
                       className="w-full px-3 py-2 text-sm font-mono bg-background/60 border border-border/50 rounded-xl focus:border-cyan-500/40 focus:ring-1 focus:ring-cyan-500/20 outline-none transition-colors"
-                      placeholder="ESP32-F48588 or A4:CF:12:34:56:78"
+                      placeholder="A4:CF:12:34:56:78"
                       value={claimMac}
                       onChange={e => { setClaimMac(e.target.value); setClaimError(''); }}
                     />

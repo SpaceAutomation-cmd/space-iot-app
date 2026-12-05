@@ -21,7 +21,7 @@ import { NetworkDevice } from '../models/NetworkDevice';
 import { ControllerCommand, IControllerCommand, OPEN_COMMAND_STATUSES, CommandFailureReason } from '../models/ControllerCommand';
 import { ControllerTelemetry } from '../models/ControllerTelemetry';
 import {
-  ControllerLinkState, ControllerState,
+  ControllerCellular, ControllerChannels, ControllerLinkState, ControllerState, cellularFrom,
   COMMAND_TIMEOUT_MS, SNAPSHOT_PERSIST_INTERVAL_MS, HISTORY_MIN_CHANGE_GAP_MS,
   commandTopic, computeLinkState, controllerRoom, detectReboot, genericStatusFor,
   historySampleReason, observedValue, parseControllerTopic, parseTelemetry, stateChanged,
@@ -36,6 +36,7 @@ import {
 } from './controllerPresence';
 import type { ControllerAuthFailure, ControllerVerification } from './mqttAcl';
 import { verifySecret } from './controllerCredentials';
+import type { AlarmSourceContext } from './controllerAlarmEngine';
 
 /**
  * Local-broker credential check for a controller login. Returns a reason category only (for
@@ -80,6 +81,11 @@ export interface ControllerServiceDeps {
   /** Emit to a Socket.io room (never a global broadcast). */
   emit: (room: string, event: string, data: unknown) => void;
   now?: () => number;
+  /** Phase 2A alarm engine (services/controllerAlarmEngine.ts). Absent = no alarm evaluation. */
+  alarms?: {
+    evaluate: (ctx: AlarmSourceContext, state: ControllerState) => Promise<void>;
+    reconcile: (ctx: AlarmSourceContext) => Promise<void>;
+  };
 }
 
 export class ControllerServiceError extends Error {
@@ -92,10 +98,16 @@ export class ControllerServiceError extends Error {
 interface LiveEntry {
   deviceId: string;
   controllerId: string;
+  /** Owner, name and channel configuration for alarm evaluation (refreshed on channel updates). */
+  owner?: string;
+  name?: string;
+  channels?: ControllerChannels;
   lastTelemetryAt?: number;
   lastUptimeS?: number;
   state?: ControllerState;
   firmwareVersion?: string;
+  /** Latest signal / operator / supply values reported in telemetry (memory only). */
+  cellular?: ControllerCellular;
   rebootedAt?: number;
   link: ControllerLinkState;
   lastSampleAt?: number;
@@ -163,7 +175,7 @@ export class ControllerService implements PresenceSink {
   async start(): Promise<void> {
     const docs = await NetworkDevice.find(
       { 'controller.controllerId': { $exists: true }, status: 'online' },
-      { _id: 1, controller: 1 }
+      { _id: 1, controller: 1, owner: 1, name: 1 }
     );
     for (const d of docs as any[]) {
       const c = d.controller;
@@ -226,6 +238,9 @@ export class ControllerService implements PresenceSink {
     return {
       deviceId: String(doc._id),
       controllerId: c.controllerId,
+      ...(doc.owner ? { owner: String(doc.owner) } : {}),
+      ...(typeof doc.name === 'string' ? { name: doc.name } : {}),
+      ...(c.channels ? { channels: JSON.parse(JSON.stringify(c.channels)) } : {}),
       lastTelemetryAt,
       lastUptimeS: c.lastUptimeS,
       state: c.state?.di ? { di: [...c.state.di], do: [...c.state.do], aiV: [...c.state.aiV], aoV: [...c.state.aoV], uptimeS: c.state.uptimeS } : undefined,
@@ -263,7 +278,7 @@ export class ControllerService implements PresenceSink {
     if (cached) return cached;
     const blockedUntil = this.unknownUntil.get(controllerId);
     if (blockedUntil && blockedUntil > this.now()) return null;
-    const doc = await NetworkDevice.findOne({ 'controller.controllerId': controllerId }, { _id: 1, controller: 1 });
+    const doc = await NetworkDevice.findOne({ 'controller.controllerId': controllerId }, { _id: 1, controller: 1, owner: 1, name: 1 });
     if (!doc) {
       this.unknownUntil.set(controllerId, this.now() + UNKNOWN_CACHE_MS);
       if (this.now() - this.lastUnknownLogAt > 60_000) {
@@ -316,6 +331,8 @@ export class ControllerService implements PresenceSink {
     entry.state = state;
     entry.link = 'live';
     if (t.firmwareVersion) entry.firmwareVersion = t.firmwareVersion;
+    const cellular = cellularFrom(t);
+    if (cellular) entry.cellular = { ...entry.cellular, ...cellular };
     // Latest telemetry is authoritative: a reflashed prototype (no `proto`) goes back to text commands.
     const protocolChanged = (entry.protocolVersion ?? 1) !== (t.protocolVersion ?? 1);
     entry.protocolVersion = t.protocolVersion ?? 1;
@@ -329,6 +346,8 @@ export class ControllerService implements PresenceSink {
       ...(t.firmwareVersion ? { firmwareVersion: t.firmwareVersion } : {}),
       ...(t.rssiDbm !== undefined ? { rssiDbm: t.rssiDbm } : {}),
       ...(t.csq !== undefined ? { csq: t.csq } : {}),
+      ...(t.operator !== undefined ? { operator: t.operator } : {}),
+      ...(t.supplyMv !== undefined ? { supplyMv: t.supplyMv } : {}),
       protocolVersion: entry.protocolVersion,
     });
     if (prevLink !== 'live') this.emitStatus(entry);
@@ -340,8 +359,38 @@ export class ControllerService implements PresenceSink {
       await this.confirmCommands(entry, state, now);
     }
 
+    await this.evaluateAlarms(entry, state);
     await this.sampleHistory(entry, state, rebooted, now);
     await this.persistSnapshot(entry, state, rebooted, prevLink !== 'live' || protocolChanged, now);
+  }
+
+  private alarmContext(entry: LiveEntry): AlarmSourceContext | null {
+    if (!entry.owner) return null;
+    return { deviceId: entry.deviceId, owner: entry.owner, name: entry.name, controllerId: entry.controllerId, channels: entry.channels ?? null };
+  }
+
+  /** Alarm evaluation never blocks or breaks ingestion (the engine logs its own errors). */
+  private async evaluateAlarms(entry: LiveEntry, state: ControllerState): Promise<void> {
+    const ctx = this.alarmContext(entry);
+    if (!ctx || !this.deps?.alarms) return;
+    try { await this.deps.alarms.evaluate(ctx, state); } catch (e) { console.error('[Controllers] alarm evaluation error:', e); }
+  }
+
+  /**
+   * Channel configuration changed (PUT /channels): refresh the cached rules and let the alarm
+   * engine clear conditions whose rule was removed. Serialized with this controller's telemetry.
+   */
+  channelsUpdated(device: any): Promise<void> {
+    const controllerId: string | undefined = device?.controller?.controllerId;
+    if (!controllerId) return Promise.resolve();
+    const channels = device.controller.channels ? JSON.parse(JSON.stringify(device.controller.channels)) : undefined;
+    return this.enqueue(controllerId, async () => {
+      const entry = this.live.get(controllerId);
+      if (entry) entry.channels = channels;
+      const owner = device.owner ? String(device.owner) : entry?.owner;
+      if (!owner || !this.deps?.alarms) return;
+      await this.deps.alarms.reconcile({ deviceId: String(device._id), owner, name: device.name, controllerId, channels: channels ?? null });
+    }).catch((e) => console.error('[Controllers] channel refresh error:', e));
   }
 
   /**
@@ -537,6 +586,8 @@ export class ControllerService implements PresenceSink {
       commandsEnabled: commandsEnabled(),
       /** Firmware wire protocol (1 = text commands without ACK, 2 = command IDs + ACK). */
       protocolVersion: entry?.protocolVersion ?? (typeof c.protocolVersion === 'number' ? c.protocolVersion : 1),
+      /** Latest signal / operator / supply seen since this backend started; null = none reported. */
+      cellular: entry?.cellular ? { ...entry.cellular } : null,
       presence: this.presenceSnapshot(device),
     };
   }
@@ -854,9 +905,21 @@ export class ControllerService implements PresenceSink {
   }
 
   /** Cancel open commands for a device being deleted. */
-  async cancelForDeletedDevice(deviceId: string, controllerId: string): Promise<void> {
+  /**
+   * After the device document is deleted: cancel open commands, drop live state, and close the
+   * controller's current broker session (local Aedes only — elsewhere presence is not tracked).
+   * The session object is taken before forget() so its close is not recorded as a disconnect.
+   * Reconnects are refused because the credential hash was deleted with the document.
+   */
+  async cancelForDeletedDevice(deviceId: string, controllerId: string): Promise<{ sessionClosed: boolean }> {
     await this.resolveOpenCommands(deviceId, 'CANCELLED', 'device_deleted');
+    const client: any = this.presence.get(controllerId)?.current?.client;
     this.forget(controllerId);
+    let sessionClosed = false;
+    if (client && typeof client.close === 'function') {
+      try { client.close(); sessionClosed = true; } catch (err) { console.error('[Controllers] could not close deleted controller session:', err); }
+    }
+    return { sessionClosed };
   }
 }
 

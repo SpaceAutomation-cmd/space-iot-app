@@ -39,8 +39,11 @@ import {
   Clock,
   Hash,
   MapPin,
+  Info,
 } from 'lucide-react';
 import { useRole } from '@/hooks/useRole';
+import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
+import { AUTOMATION_DISABLED_NOTICE, CONTROL_DENIED_HINT } from '@/lib/equipmentControl';
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
@@ -317,8 +320,9 @@ function ValveControlCard({
       {/* Mode toggle */}
       <button
         onClick={handleModeToggle}
-        disabled={pendingAction !== null || !canWrite}
-        title={!canWrite ? 'Insufficient permissions' : undefined}
+        // H3: switching TO AUTO is refused until schedule execution exists; back to MANUAL is allowed.
+        disabled={pendingAction !== null || !canWrite || mode !== 'AUTO'}
+        title={!canWrite ? CONTROL_DENIED_HINT : mode !== 'AUTO' ? AUTOMATION_DISABLED_NOTICE : undefined}
         className="w-full py-1.5 rounded-lg text-[11px] font-semibold bg-muted/30 text-muted-foreground border border-border/40 hover:bg-muted/50 transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
       >
         {pendingAction === 'MODE' ? (
@@ -326,7 +330,7 @@ function ValveControlCard({
         ) : (
           <>
             {mode === 'AUTO' ? <ToggleLeft className="h-3.5 w-3.5" /> : <ToggleRight className="h-3.5 w-3.5" />}
-            Switch to {mode === 'AUTO' ? 'MANUAL' : 'AUTO'}
+            {mode === 'AUTO' ? 'Switch to MANUAL' : 'AUTO not available'}
           </>
         )}
       </button>
@@ -483,7 +487,8 @@ export default function ScadaPage() {
   const [activeTab, setActiveTab] = useState<ScadaTab>('scada');
   const [selectedManifoldId, setSelectedManifoldId] = useState<string | null>(null);
   const [batchPending, setBatchPending] = useState<string | null>(null);
-  const { canWrite } = useRole();
+  // Same roles the backend accepts for valve commands / mode changes (requireEquipmentControlRole).
+  const canWrite = useCanControlEquipment();
 
   const { manifolds, valves, sensorData, loading } = useSelector((s: RootState) => s.manifolds);
 
@@ -688,7 +693,6 @@ export default function ScadaPage() {
                   {[
                     { label: 'All ON', action: () => handleBatchCommand('ON'), key: 'ON', cls: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/20' },
                     { label: 'All OFF', action: () => handleBatchCommand('OFF'), key: 'OFF', cls: 'bg-slate-500/10 text-slate-400 border-slate-500/20 hover:bg-slate-500/20' },
-                    { label: 'All AUTO', action: () => handleBatchMode('AUTO'), key: 'MODE_AUTO', cls: 'bg-blue-500/10 text-blue-400 border-blue-500/20 hover:bg-blue-500/20' },
                     { label: 'All MANUAL', action: () => handleBatchMode('MANUAL'), key: 'MODE_MANUAL', cls: 'bg-amber-500/10 text-amber-400 border-amber-500/20 hover:bg-amber-500/20' },
                   ].map((btn) => (
                     <button
@@ -735,6 +739,10 @@ export default function ScadaPage() {
                       View-only mode — your role does not have write access to valve controls.
                     </div>
                   )}
+                  <div role="note" className="mb-3 flex items-start gap-2 px-4 py-2.5 rounded-xl border border-sky-500/25 bg-sky-500/5 text-xs text-sky-700 dark:text-sky-300">
+                    <Info className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>{AUTOMATION_DISABLED_NOTICE}</span>
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                     {manifoldValves.map((valve) => (
                       <ValveControlCard

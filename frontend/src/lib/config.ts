@@ -46,6 +46,8 @@ export const API_ENDPOINTS = {
   WIFI_CONFIG: `${API_BASE_URL}/api/device/wifi`,
   WIFI_CONFIG_LIST: `${API_BASE_URL}/api/device/wifi/list`,
   WIFI_CONFIG_DELETE: (deviceId: string) => `${API_BASE_URL}/api/device/wifi/${deviceId}`,
+  // Regenerate a device API key (owner only). The new key is returned once; the old one stops working.
+  WIFI_CONFIG_ROTATE_KEY: (deviceId: string) => `${API_BASE_URL}/api/device/wifi/${encodeURIComponent(deviceId)}/rotate-key`,
   WIFI_CONFIG_GET: (deviceId: string) => `${API_BASE_URL}/api/device/${deviceId}/wifi`,
 
   // Manifolds
@@ -88,8 +90,18 @@ export const API_ENDPOINTS = {
   // Read-only detail + sampled history (Stage D2). GET only.
   CONTROLLER_DETAIL: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}`,
   CONTROLLER_TELEMETRY: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/telemetry`,
-  // Read-only command audit (GET only). The UI never issues commands.
+  // Dashboard activity feed: recent events for the caller's own controllers (GET only).
+  CONTROLLER_ACTIVITY: `${API_BASE_URL}/api/controllers/activity`,
+  // GET: command audit. POST: issue a DO command (control roles; backend-gated by
+  // CONTROLLER_COMMANDS_ENABLED and a live link; confirmed only by later telemetry).
   CONTROLLER_COMMANDS: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/commands`,
+  // PUT: channel configuration (tags, DI text, DO feedback DI, AI unit/scaling, alarm rules).
+  CONTROLLER_CHANNELS: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/channels`,
+  // Phase 2A process alarms: GET list (own controllers; ?deviceId&severity&status&from&to&limit),
+  // POST acknowledge / resolve (control roles; resolve refused while the condition is active).
+  CONTROLLER_ALARMS: `${API_BASE_URL}/api/controllers/alarms`,
+  CONTROLLER_ALARM_ACK: (alarmId: string) => `${API_BASE_URL}/api/controllers/alarms/${encodeURIComponent(alarmId)}/acknowledge`,
+  CONTROLLER_ALARM_RESOLVE: (alarmId: string) => `${API_BASE_URL}/api/controllers/alarms/${encodeURIComponent(alarmId)}/resolve`,
   // Registration (D3.1): POST CONTROLLERS registers, PATCH CONTROLLER_DETAIL edits metadata,
   // unregister uses DELETE NETWORK_DEVICE_DETAIL. No credentials are ever returned.
   CONTROLLER_CATALOG: `${API_BASE_URL}/api/controllers/catalog`,
