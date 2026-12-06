@@ -328,6 +328,37 @@ immutable. Status `inactive` keeps a node visible but refuses new controllers.
 - **Filters:** `GET /api/controllers` and `GET /api/controllers/alarms` accept `projectId` (or
   `none` for unlinked controllers), `plantId` and `siteId`.
 
+## 5b. DO interlocks & permissives (Phase 2C)
+
+`PUT /api/controllers/:id/interlocks` (owner + super_admin / admin / engineer; audited as
+`CONTROLLER_INTERLOCKS_CHANGED` with the rules before and after) replaces the rule list stored in
+`controller.interlocks` (max 32). Each rule:
+
+| Field | Values |
+|---|---|
+| `target` / `action` | `DO1`…`DO4` / `ON`, `OFF`, `BOTH` |
+| `type` | `INTERLOCK` (block while the condition is true, default) or `PERMISSIVE` (allow only while it is true) |
+| `condition` | `{ source: "DI", channel: "DI1", state: "HIGH" \| "LOW" }`, `{ source: "AI", channel: "AI1", operator: "<" \| "<=" \| ">" \| ">=", value }` (scaled engineering value; volts when unscaled) or `{ source: "CRITICAL_ALARM" }` (an active CRITICAL alarm on this controller) |
+| `reason` / `enabled` | text shown to operators (≤ 160) / on-off switch |
+
+Every DO command is evaluated **inside the controller's command queue, immediately before
+publishing**, against the in-memory telemetry state — only while it is fresh (≤ 6 s). A rule whose
+input is unknown (no fresh telemetry, channel not reported, alarm state unreadable) **blocks**
+(fail-safe). Blocked → `409 INTERLOCK_BLOCKED` with `interlocks: [{ id, reason, condition, observed,
+failSafe, … }]`, nothing is published or stored as a command, and `CONTROLLER_COMMAND_BLOCKED` is
+logged with the reasons. The command body is strict: there is no bypass parameter.
+
+## 5c. Reports (Phase 2C, `GET /api/reports/controllers/:type`)
+
+`:type` = `telemetry` (historian in engineering units with tag names), `alarms` (alarm history) or
+`health` (status, last seen, uptime, alarms, command counts). Query: `format=csv|xlsx|pdf|json`
+(json = 100-row preview), `projectId` (or `none`), `plantId`, `siteId`, `controllerId` (device id
+or `c4g-…`), `from`, `to`, `utcOffset` (minutes east of UTC for displayed times). Owner-scoped like
+every controller API, 120 requests per user per hour, every export audited as `REPORT_EXPORTED`.
+Limits: telemetry ≤ 31 days per report, alarms / health ≤ 366 days; 20,000 rows (PDF 2,000) — a
+capped report says so in its notes. CSV is UTF-8 with BOM and neutralises formula-like text;
+Excel has the data sheet plus an Info sheet (filters, legend, notes); PDF is A4 landscape.
+
 ## 6. Socket.io
 
 - `joinController(deviceId, ack)` — joins `controller:{deviceId}` only if the user is

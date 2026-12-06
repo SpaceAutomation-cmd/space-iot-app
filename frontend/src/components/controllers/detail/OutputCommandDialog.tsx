@@ -2,12 +2,14 @@
 
 /**
  * Confirmation step for one digital-output command. Nothing is sent until the user confirms.
- * The backend re-checks role, ownership, CONTROLLER_COMMANDS_ENABLED and a live link; a 202 means
- * only "handed to the broker" — the tile changes when the controller REPORTS the new state.
+ * The backend re-checks role, ownership, CONTROLLER_COMMANDS_ENABLED, a live link and (Phase 2C)
+ * every enabled interlock / permissive; a 202 means only "handed to the broker" — the tile changes
+ * when the controller REPORTS the new state. A 409 INTERLOCK_BLOCKED lists the rules that blocked.
  */
 import { useEffect, useId, useRef, useState } from 'react';
-import { AlertTriangle, Loader2, Power, X } from 'lucide-react';
+import { AlertTriangle, Loader2, Power, ShieldAlert, X } from 'lucide-react';
 import { issueControllerCommandApi } from '@/lib/controllerRegistryApi';
+import { InterlockHit, hitsFromError } from '@/lib/controllerInterlocks';
 
 export interface OutputCommandTarget {
   deviceId: string;
@@ -16,6 +18,8 @@ export interface OutputCommandTarget {
   tag: string | null;
   turnOn: boolean;
   feedbackDi?: number;
+  /** Enabled interlock / permissive rules guarding this output for this action (count). */
+  guardedBy?: number;
 }
 
 interface Props {
@@ -36,6 +40,7 @@ export function OutputCommandDialog({ target, onSent, onClose }: Props) {
   const titleId = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [blockedBy, setBlockedBy] = useState<InterlockHit[]>([]);
   const cancelRef = useRef<HTMLButtonElement>(null);
   // One request ID per dialog: a double-click or retry can never issue a second command.
   const rid = useRef(requestId());
@@ -53,9 +58,18 @@ export function OutputCommandDialog({ target, onSent, onClose }: Props) {
   const send = async () => {
     setBusy(true);
     setError(null);
+    setBlockedBy([]);
     const r = await issueControllerCommandApi(target.deviceId, code, target.turnOn ? 1 : 0, rid.current);
     setBusy(false);
-    if (!r.ok) { setError(r.message); return; }
+    if (!r.ok) {
+      if (r.code === 'INTERLOCK_BLOCKED') {
+        const hits = hitsFromError(r.body);
+        setBlockedBy(hits);
+        if (hits.length) { setError(null); return; }
+      }
+      setError(r.message);
+      return;
+    }
     onSent(r.data.command);
     onClose();
   };
@@ -88,6 +102,25 @@ export function OutputCommandDialog({ target, onSent, onClose }: Props) {
           </p>
         </div>
 
+        {!!target.guardedBy && blockedBy.length === 0 && (
+          <p className="flex items-start gap-2 text-xs text-muted-foreground">
+            <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+            {target.guardedBy} interlock rule{target.guardedBy === 1 ? '' : 's'} guard{target.guardedBy === 1 ? 's' : ''} this action. The server checks {target.guardedBy === 1 ? 'it' : 'them'} again against live data before sending.
+          </p>
+        )}
+        {blockedBy.length > 0 && (
+          <div role="alert" className="rounded-xl border border-red-500/30 bg-red-500/5 px-3 py-2.5 text-sm text-red-800 dark:text-red-300">
+            <p className="flex items-center gap-2 font-semibold"><ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" /> Not sent — blocked by {blockedBy.length === 1 ? 'an interlock' : `${blockedBy.length} interlocks`}</p>
+            <ul className="mt-1.5 space-y-1 text-xs">
+              {blockedBy.map((h) => (
+                <li key={h.id} className="break-words">
+                  <span className="font-medium">{h.reason}</span>
+                  <span className="block text-muted-foreground">{h.failSafe ? `${h.observed} — blocked for safety until live data is available` : `${h.condition} (now ${h.observed})`}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {error && <p role="alert" className="text-sm text-red-700 dark:text-red-400">{error}</p>}
 
         <div className="flex justify-end gap-2">
@@ -96,7 +129,7 @@ export function OutputCommandDialog({ target, onSent, onClose }: Props) {
           <button
             type="button"
             onClick={send}
-            disabled={busy}
+            disabled={busy || blockedBy.length > 0}
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white disabled:opacity-50"
           >
             {busy && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />} Turn {action}

@@ -12,6 +12,7 @@ import { ControllerChannels, pickChannels } from '@/lib/controllerChannels';
 import { ControllerPresence, pickPresence } from '@/lib/controllerPresence';
 import { ControllerCommandView, pickCommand, upsertCommand } from '@/lib/controllerCommands';
 import { ControllerAlarm, compareAlarms, pickAlarm, upsertOpenAlarm } from '@/lib/controllerAlarms';
+import { InterlockRule, pickInterlocks } from '@/lib/controllerInterlocks';
 import {
   ActivityItem, activityFromCommand, activityFromLink, activityFromLog, activityFromPresence, mergeActivity,
 } from '@/lib/dashboard';
@@ -96,6 +97,7 @@ export interface ControllerDevice {
     io?: ControllerIoConfig;
     registration?: ControllerRegistrationInfo;
     channels?: ControllerChannels;      // tags / units / scaling / DO feedback (display only)
+    interlocks?: InterlockRule[];       // Phase 2C DO interlocks & permissives (enforced by the backend)
   };
   createdAt: string;
   updatedAt: string;
@@ -251,6 +253,7 @@ function pickDevice(d: ControllerDevice): ControllerDevice {
       ...(io && typeof io === 'object' ? { io: { di: nonNeg(io.di), do: nonNeg(io.do), ai: nonNeg(io.ai), ao: nonNeg(io.ao) } } : {}),
       ...(d.controller?.registration ? { registration: pickRegistration(d.controller.registration) } : {}),
       ...(d.controller?.channels ? { channels: pickChannels(d.controller.channels) } : {}),
+      ...(Array.isArray(d.controller?.interlocks) ? { interlocks: pickInterlocks(d.controller.interlocks) } : {}),
     },
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,

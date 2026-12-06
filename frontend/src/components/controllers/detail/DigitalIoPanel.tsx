@@ -1,7 +1,8 @@
 'use client';
 
 import { memo } from 'react';
-import { Loader2, Lock, Power, ToggleLeft, CircleDot } from 'lucide-react';
+import { Loader2, Lock, Power, ShieldAlert, ToggleLeft, CircleDot } from 'lucide-react';
+import type { InterlockHit } from '@/lib/controllerInterlocks';
 import { DetailCard, LastKnownTag } from './DetailCard';
 import {
   DiChannel, DoChannel, FEEDBACK_LABELS, channelName, doFeedback,
@@ -28,6 +29,27 @@ interface Props {
   diValues?: boolean[] | null;
   /** Present only for users with a control role. Absent = monitoring only. */
   control?: OutputControl;
+  /**
+   * Phase 2C: per DO index, how many enabled interlock rules guard it and which rules would block
+   * turning it ON / OFF right now (client-side preview; the server decides on every command).
+   */
+  interlocks?: Array<{ configured: number; on: InterlockHit[]; off: InterlockHit[] }>;
+}
+
+function InterlockNote({ hits, action }: { hits: InterlockHit[]; action: 'ON' | 'OFF' }) {
+  return (
+    <div role="note" className="mt-1.5 rounded-md border border-red-500/30 bg-red-500/5 px-2 py-1 text-[11px] leading-snug text-red-800 dark:text-red-300">
+      <p className="flex items-center gap-1 font-semibold"><ShieldAlert className="w-3 h-3 shrink-0" aria-hidden="true" /> {action} blocked by interlock</p>
+      <ul className="mt-0.5 space-y-0.5">
+        {hits.map((h) => (
+          <li key={h.id} className="break-words">
+            {h.reason}
+            <span className="text-muted-foreground"> ({h.failSafe ? `${h.observed} — blocked for safety` : `${h.condition}; now ${h.observed}`})</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 const TONE: Record<string, string> = {
@@ -42,7 +64,7 @@ const TONE: Record<string, string> = {
  * below each tile and only REQUEST a change — the page asks for confirmation, and the tile keeps
  * showing what the controller reports. Equipment is shown as running only from its feedback DI.
  */
-function DigitalIoPanelImpl({ kind, values, muted, count = 4, diChannels, doChannels, diValues, control }: Props) {
+function DigitalIoPanelImpl({ kind, values, muted, count = 4, diChannels, doChannels, diValues, control, interlocks }: Props) {
   const isOutput = kind === 'do';
   const prefix = isOutput ? 'DO' : 'DI';
   const onTone = isOutput
@@ -79,6 +101,9 @@ function DigitalIoPanelImpl({ kind, values, muted, count = 4, diChannels, doChan
           const stateText = known ? (v ? onLabel : offLabel) : '—';
           const feedback = isOutput ? FEEDBACK_LABELS[doFeedback(known ? v : undefined, diValues, out)] : null;
           const pending = control?.pending[i] ?? null;
+          const lock = isOutput ? interlocks?.[i] : undefined;
+          const nextOn = !(known && v);
+          const blockingNext = lock ? (nextOn ? lock.on : lock.off) : [];
           return (
             <li
               key={i}
@@ -91,12 +116,18 @@ function DigitalIoPanelImpl({ kind, values, muted, count = 4, diChannels, doChan
                 </div>
                 {tag && <p className="mt-1 text-xs font-medium text-foreground break-words">{tag}</p>}
                 <p className={`mt-1 text-lg font-bold tabular-nums ${known && v ? onTone.text : 'text-foreground/70'}`}>{stateText}</p>
+                {lock && lock.configured > 0 && (
+                  <p className="mt-1 inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                    <ShieldAlert className="w-3 h-3" aria-hidden="true" /> {lock.configured} interlock{lock.configured === 1 ? '' : 's'}
+                  </p>
+                )}
                 {feedback && out?.feedbackDi && (
                   <p className={`mt-1 text-[11px] leading-snug ${TONE[feedback.tone]}`}>
                     {feedback.label}<span className="text-muted-foreground"> · DI{out.feedbackDi}</span>
                   </p>
                 )}
               </div>
+              {isOutput && !control && known && blockingNext.length > 0 && <InterlockNote hits={blockingNext} action={nextOn ? 'ON' : 'OFF'} />}
               {isOutput && control && (
                 <div className="mt-auto pt-2">
                   {pending ? (
@@ -106,14 +137,15 @@ function DigitalIoPanelImpl({ kind, values, muted, count = 4, diChannels, doChan
                   ) : (
                     <button
                       type="button"
-                      disabled={!!control.blockedReason || !known}
-                      title={control.blockedReason ?? undefined}
+                      disabled={!!control.blockedReason || !known || blockingNext.length > 0}
+                      title={control.blockedReason ?? (blockingNext.length ? `Blocked by interlock: ${blockingNext.map((h) => h.reason).join('; ')}` : undefined)}
                       onClick={() => control.onRequest(i, !v)}
                       className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-semibold rounded-lg border border-border/60 bg-card/80 hover:border-brand-500/50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                     >
                       <Power className="w-3.5 h-3.5" aria-hidden="true" /> {known && v ? 'Turn OFF' : 'Turn ON'}
                     </button>
                   )}
+                  {!pending && known && blockingNext.length > 0 && <InterlockNote hits={blockingNext} action={nextOn ? 'ON' : 'OFF'} />}
                 </div>
               )}
             </li>

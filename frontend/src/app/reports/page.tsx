@@ -32,12 +32,14 @@ import {
   CheckCircle,
   Filter,
   Shield,
+  Cpu,
 } from 'lucide-react';
 import { useRole } from '@/hooks/useRole';
+import { ControllerReportsPanel } from '@/components/reports/ControllerReportsPanel';
 
 // ─── Types ───────────────────────────────────────────────────────────────
 
-type ReportTab = 'pump' | 'electrical' | 'oms' | 'rssi';
+type ReportTab = 'controllers' | 'pump' | 'electrical' | 'oms' | 'rssi';
 type DateRange = '7d' | '30d' | '90d' | 'all';
 
 // ─── Tab config ──────────────────────────────────────────────────────────
@@ -48,6 +50,7 @@ const REPORT_TABS: {
   icon: React.ElementType;
   activeColor: string;
 }[] = [
+  { id: 'controllers', label: '4G Controllers',    icon: Cpu,      activeColor: 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border-cyan-500/30' },
   { id: 'pump',       label: 'Pump Reports',      icon: Droplets, activeColor: 'bg-blue-500/20 text-blue-400 border-blue-500/30' },
   { id: 'electrical', label: 'Electrical Reports', icon: Zap,      activeColor: 'bg-amber-500/20 text-amber-400 border-amber-500/30' },
   { id: 'oms',        label: 'OMS Reports',        icon: BarChart3,activeColor: 'bg-purple-500/20 text-purple-400 border-purple-500/30' },
@@ -330,7 +333,7 @@ export default function ReportsPage() {
                   Reports
                 </h1>
                 <p className="text-muted-foreground text-sm ml-0.5">
-                  Pump, Electrical, OMS & RSSI reports — real device data
+                  4G controller exports (CSV, Excel, PDF), Pump, Electrical, OMS & RSSI reports — real device data
                 </p>
               </div>
             </div>
@@ -373,6 +376,13 @@ export default function ReportsPage() {
                 <p className="mt-1 text-sm text-muted-foreground">You don&apos;t have access to any report sections. Contact your administrator.</p>
               </div>
             </div>
+          )}
+
+          {/* ─── 4G Controller reports (Phase 2C) ─────────────────────── */}
+          {activeTab === 'controllers' && (
+            <motion.div key="controllers" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }}>
+              <ControllerReportsPanel />
+            </motion.div>
           )}
 
           {/* ─── Pump Reports ────────────────────────────────────────── */}

@@ -6,6 +6,9 @@ import {
 import {
   AUTH_FAILURE_REASONS, DISCONNECT_REASONS, STORED_PRESENCE_STATES, StoredPresence,
 } from '../services/controllerPresence';
+import {
+  AI_OPERATORS, INTERLOCK_ACTIONS, INTERLOCK_REASON_MAX, INTERLOCK_SOURCES, INTERLOCK_TARGETS, INTERLOCK_TYPES, InterlockRule,
+} from '../services/controllerInterlocks';
 
 /** Registration metadata entered by an authorized user (D3.1). Declared, not reported. */
 export interface IControllerRegistration {
@@ -43,6 +46,8 @@ export interface INetworkDeviceController {
   registration?: IControllerRegistration;
   /** Per-channel configuration: tags, units, scaling, DO feedback (display) and AI/DI alarm rules (Phase 2A). */
   channels?: ControllerChannels;
+  /** DO interlocks & permissives (Phase 2C), evaluated before every DO command is published. */
+  interlocks?: InterlockRule[];
   mqttPasswordHash?: string;           // select:false; absent in AWS (certificate) mode
   credentialsIssuedAt?: Date;           // absent until credentials are issued (registration issues none)
   credentialsRotatedAt?: Date;
@@ -168,6 +173,30 @@ const aiChannelSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const interlockConditionSchema = new mongoose.Schema(
+  {
+    source: { type: String, enum: INTERLOCK_SOURCES, required: true },
+    channel: { type: String, match: /^(DI|AI)([1-9]|[1-5][0-9]|6[0-4])$/ },
+    state: { type: String, enum: ['HIGH', 'LOW'] },
+    operator: { type: String, enum: AI_OPERATORS },
+    value: { type: Number },
+  },
+  { _id: false }
+);
+
+const interlockSchema = new mongoose.Schema(
+  {
+    id: { type: String, required: true, maxlength: 64 },
+    target: { type: String, enum: INTERLOCK_TARGETS, required: true },
+    action: { type: String, enum: INTERLOCK_ACTIONS, required: true },
+    type: { type: String, enum: INTERLOCK_TYPES, default: 'INTERLOCK' },
+    condition: { type: interlockConditionSchema, required: true },
+    reason: { type: String, trim: true, required: true, maxlength: INTERLOCK_REASON_MAX },
+    enabled: { type: Boolean, default: true },
+  },
+  { _id: false }
+);
+
 const controllerChannelsSchema = new mongoose.Schema(
   {
     di: { type: [diChannelSchema], default: undefined },
@@ -223,6 +252,7 @@ const controllerSchema = new mongoose.Schema<INetworkDeviceController>(
     io: { type: controllerIoSchema },
     registration: { type: controllerRegistrationSchema },
     channels: { type: controllerChannelsSchema },
+    interlocks: { type: [interlockSchema], default: undefined },
     mqttPasswordHash: { type: String, select: false },
     credentialsIssuedAt: { type: Date },
     credentialsRotatedAt: { type: Date },

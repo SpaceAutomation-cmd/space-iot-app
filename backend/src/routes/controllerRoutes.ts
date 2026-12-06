@@ -1,13 +1,13 @@
 import { Router } from 'express';
 import { auth } from '../middleware/auth';
-import { loadControllerForAdmin, loadOwnedController, requireControlRole, requireControllerAdmin } from '../middleware/controllerAccess';
+import { loadControllerForAdmin, loadOwnedController, requireControlRole, requireControllerAdmin, requireEngineeringRole } from '../middleware/controllerAccess';
 import {
   controllerCommandLimiter, controllerCredentialLimiter, controllerProvisionLimiter, controllerUpdateLimiter,
 } from '../middleware/rateLimiter';
 import {
   listControllers, registerController, updateControllerRegistration, getControllerCatalog, getAssignableProjects, getController, issueControllerCommand,
   listControllerCommands, getControllerTelemetry, rotateControllerCredentials, listControllerActivity, updateControllerChannels,
-  deleteController,
+  deleteController, updateControllerInterlocks,
 } from '../controllers/controllerDeviceController';
 import { acknowledgeControllerAlarm, listControllerAlarms, resolveControllerAlarm } from '../controllers/controllerAlarmController';
 
@@ -37,6 +37,8 @@ router.get('/:id', loadOwnedController, getController);
 router.delete('/:id', requireControllerAdmin('delete'), controllerUpdateLimiter, loadControllerForAdmin, deleteController);
 router.patch('/:id', loadOwnedController, requireControlRole('update_registration'), controllerUpdateLimiter, updateControllerRegistration);
 router.put('/:id/channels', loadOwnedController, requireControlRole('update_channels'), controllerUpdateLimiter, updateControllerChannels);
+// Phase 2C: DO interlocks & permissives (engineer / admin / super_admin). Enforced on every DO command.
+router.put('/:id/interlocks', loadOwnedController, requireEngineeringRole('update_interlocks'), controllerUpdateLimiter, updateControllerInterlocks);
 router.get('/:id/commands', loadOwnedController, listControllerCommands);
 router.get('/:id/telemetry', loadOwnedController, getControllerTelemetry);
 router.post('/:id/commands', loadOwnedController, requireControlRole('command'), controllerCommandLimiter, issueControllerCommand);

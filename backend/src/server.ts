@@ -25,7 +25,7 @@ import teamRoutes from './routes/teamRoutes';
 import activityLogRoutes from './routes/activityLogRoutes';
 import consoleDashboardRoutes from './routes/consoleDashboardRoutes';
 import { Device } from './models/Device';
-import { DeviceData } from './models/DeviceData';
+import { DeviceData, deviceDataRetentionDays, syncDeviceDataRetention } from './models/DeviceData';
 import { NetworkDevice } from './models/NetworkDevice';
 import { Manifold } from './models/Manifold';
 import { Valve } from './models/Valve';
@@ -46,6 +46,7 @@ import { socketAuth } from './middleware/socketAuth';
 import crypto from 'crypto';
 import controllerRoutes from './routes/controllerRoutes';
 import hierarchyRoutes from './routes/hierarchyRoutes';
+import reportRoutes from './routes/reportRoutes';
 import { controllerService, commandsEnabled, verifyControllerLogin } from './services/controllerService';
 import { controllerAlarmEngine } from './services/controllerAlarmEngine';
 import { isSmtpConfigured, sendAlarmEmail } from './services/emailService';
@@ -96,7 +97,9 @@ const corsOptions = {
   origin: createCorsOriginCheck(process.env, isProduction),
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-API-Key']
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-API-Key'],
+  // Report downloads (Phase 2C) read the file name and row count across origins (dev / previews).
+  exposedHeaders: ['Content-Disposition', 'X-Report-Rows'],
 };
 
 // ── ESP32 device registration BEFORE CORS ────────────────────────────────────
@@ -794,6 +797,7 @@ app.use('/api/activity-logs', activityLogRoutes);
 app.use('/api/console/dashboards', consoleDashboardRoutes);
 app.use('/api/controllers', controllerRoutes);
 app.use('/api/hierarchy', hierarchyRoutes);
+app.use('/api/reports', reportRoutes);
 
 // ============================================================
 // ===== SERVER STARTUP =====
@@ -804,6 +808,14 @@ async function startServer() {
   try {
     console.log('Connecting to MongoDB...');
     await mongoose.connect(config.mongodbUri);
+    // Phase 2C: keep the legacy DeviceData TTL in line with DEVICE_DATA_RETENTION_DAYS (metadata only).
+    try {
+      const retention = await syncDeviceDataRetention(DeviceData.collection as any, mongoose.connection.db as any);
+      const days = deviceDataRetentionDays();
+      console.log(`[DeviceData] Retention: ${days > 0 ? `${days} days` : 'disabled (kept forever)'} (${retention})`);
+    } catch (err) {
+      console.error('[DeviceData] Could not check the retention index:', err);
+    }
     console.log('Connected to MongoDB');
     await seedDefaultRoles();
   } catch (mongoErr) {

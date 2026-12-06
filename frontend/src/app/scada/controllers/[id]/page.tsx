@@ -15,7 +15,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useDispatch, useSelector } from 'react-redux';
-import { AlertTriangle, ArrowLeft, Clock, RefreshCw, RotateCcw, SearchX, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Clock, RefreshCw, RotateCcw, SearchX, ShieldAlert, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { canConfigureInterlocks, evaluateInterlocks } from '@/lib/controllerInterlocks';
+import { InterlockConfigDialog } from '@/components/controllers/detail/InterlockConfigDialog';
+import { ControllerExportPanel } from '@/components/controllers/detail/ControllerExportPanel';
 import { MainLayout } from '@/components/MainLayout';
 import { RoleGuard } from '@/components/RoleGuard';
 import { AppDispatch, RootState } from '@/store/store';
@@ -37,7 +40,7 @@ import { useControllerListSocket } from '@/hooks/useControllerListSocket';
 import { useMonotonicNow } from '@/hooks/useMonotonicNow';
 import {
   appendLivePoint, currentAgeMs, formatAge, formatSignal, formatUptime,
-  HistoryRangeKey, linkStateFromAge, RESTART_BANNER_WINDOW_MS,
+  HISTORY_RANGES, HistoryRangeKey, linkStateFromAge, RESTART_BANNER_WINDOW_MS,
 } from '@/lib/controllerStatus';
 import { ControllerDetailHeader } from '@/components/controllers/detail/ControllerDetailHeader';
 import { DigitalIoPanel } from '@/components/controllers/detail/DigitalIoPanel';
@@ -92,6 +95,8 @@ function ControllerDetail({ id }: { id: string }) {
   const canControl = canManageControllers(role);   // UI hint only; the backend enforces roles
   const canAckAlarms = canAcknowledgeAlarms(role);
   const canEditAlarms = canConfigureAlarms(role);
+  const canEditInterlocks = canConfigureInterlocks(role);   // engineer / admin / super_admin (backend-enforced)
+  const [interlocksOpen, setInterlocksOpen] = useState(false);
   const [channelsOpen, setChannelsOpen] = useState(false);
   const [commandTarget, setCommandTarget] = useState<OutputCommandTarget | null>(null);
   const canDelete = canDeleteControllers(role);   // admin / super_admin; the backend enforces it
@@ -233,6 +238,22 @@ function ControllerDetail({ id }: { id: string }) {
   const blockedReason = outputControlBlock({
     canControl, commandsEnabled: live.commandsEnabled, brokerConnected: live.brokerConnected, link, hasState: !!state,
   });
+  // Phase 2C interlocks: preview which rules would block each DO right now (the server decides).
+  // Same fail-safe as the backend: without LIVE telemetry, sensor rules show as blocking.
+  const interlockRules = entry.device.controller.interlocks ?? [];
+  const interlockCtx = {
+    state: link === 'live' && state ? state : null,
+    channels: channels ?? null,
+    hasActiveCriticalAlarm: alarmState.loaded ? deviceAlarms.some((a) => a.active && a.severity === 'CRITICAL') : null,
+  };
+  const interlockViews = Array.from({ length: io.do }, (_, i) => ({
+    configured: interlockRules.filter((r) => r.enabled && r.target === `DO${i + 1}`).length,
+    on: evaluateInterlocks(interlockRules, `DO${i + 1}`, true, interlockCtx),
+    off: evaluateInterlocks(interlockRules, `DO${i + 1}`, false, interlockCtx),
+  }));
+  const guardCount = (index: number, turnOn: boolean) =>
+    interlockRules.filter((r) => r.enabled && r.target === `DO${index + 1}` && (r.action === 'BOTH' || r.action === (turnOn ? 'ON' : 'OFF'))).length;
+
   const outputControl = canControl ? {
     blockedReason,
     pending: Array.from({ length: io.do }, (_, i) => {
@@ -242,6 +263,7 @@ function ControllerDetail({ id }: { id: string }) {
     onRequest: (index: number, turnOn: boolean) => setCommandTarget({
       deviceId: id, controllerName: entry.device.name, index, turnOn,
       tag: channels?.do[index]?.tag ?? null, feedbackDi: channels?.do[index]?.feedbackDi,
+      guardedBy: guardCount(index, turnOn),
     }),
   } : undefined;
 
@@ -260,6 +282,15 @@ function ControllerDetail({ id }: { id: string }) {
               className="flex items-center gap-2 px-3 py-1.5 text-sm font-medium rounded-xl border border-border/50 bg-card/80 hover:border-brand-500/40 transition-colors"
             >
               <SlidersHorizontal className="w-4 h-4" aria-hidden="true" /> Channels
+            </button>
+          )}
+          {canEditInterlocks && (
+            <button
+              type="button"
+              onClick={() => setInterlocksOpen(true)}
+              className="flex items-center gap-2 px-3 py-1.5 text-sm font-medium rounded-xl border border-border/50 bg-card/80 hover:border-brand-500/40 transition-colors"
+            >
+              <ShieldAlert className="w-4 h-4" aria-hidden="true" /> Interlocks{interlockRules.length ? ` (${interlockRules.filter((r) => r.enabled).length})` : ''}
             </button>
           )}
           {canDelete && (
@@ -343,6 +374,7 @@ function ControllerDetail({ id }: { id: string }) {
         <DigitalIoPanel
           kind="do" values={state?.do ?? null} muted={muted} count={io.do}
           doChannels={channels?.do} diValues={state?.di ?? null} control={outputControl}
+          interlocks={interlockViews}
         />
         <AnalogPanel kind="ai" values={state?.aiV ?? null} muted={muted} aoMinV={thresholds.aoMinV} aoMaxV={thresholds.aoMaxV} aiChannels={channels?.ai} />
         <AnalogPanel kind="ao" values={state?.aoV ?? null} muted={muted} aoMinV={thresholds.aoMinV} aoMaxV={thresholds.aoMaxV} />
@@ -399,12 +431,17 @@ function ControllerDetail({ id }: { id: string }) {
         />
       </div>
 
-      <CommandHistoryPanel
-        items={commands?.items ?? []}
-        loading={!!commands?.loading}
-        error={commands?.error?.message ?? null}
-        protocolVersion={live.protocolVersion}
-      />
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+        <div className="xl:col-span-2 min-w-0">
+          <CommandHistoryPanel
+            items={commands?.items ?? []}
+            loading={!!commands?.loading}
+            error={commands?.error?.message ?? null}
+            protocolVersion={live.protocolVersion}
+          />
+        </div>
+        <ControllerExportPanel deviceId={id} historyMs={HISTORY_RANGES[rangeKey].ms} historyLabel={`last ${HISTORY_RANGES[rangeKey].label}`} />
+      </div>
 
       {channelsOpen && canControl && (
         <ChannelConfigDialog
@@ -415,6 +452,17 @@ function ControllerDetail({ id }: { id: string }) {
           canConfigureAlarms={canEditAlarms}
           onSaved={loadDetail}
           onClose={() => setChannelsOpen(false)}
+        />
+      )}
+      {interlocksOpen && canEditInterlocks && (
+        <InterlockConfigDialog
+          deviceId={id}
+          controllerName={entry.device.name}
+          rules={interlockRules}
+          channels={channels}
+          io={{ di: io.di, do: io.do, ai: io.ai }}
+          onSaved={loadDetail}
+          onClose={() => setInterlocksOpen(false)}
         />
       )}
       {deleteOpen && canDelete && (

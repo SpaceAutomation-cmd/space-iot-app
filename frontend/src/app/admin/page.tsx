@@ -235,6 +235,7 @@ const SUBPAGE_LABELS: Record<string, string> = {
   'admin.system':         'System',
   'admin.infrastructure': 'Infrastructure',
   'admin.activity':       'Activity Log',
+  'reports.controllers':  '4G Controller Reports',
   'reports.pump':         'Pump Reports',
   'reports.electrical':   'Electrical',
   'reports.oms':          'OMS Maintenance',

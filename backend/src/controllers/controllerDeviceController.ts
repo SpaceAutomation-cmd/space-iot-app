@@ -23,6 +23,11 @@ import {
   controllerRoom,
 } from '../services/controllerProtocol';
 import { controllerAlarmEngine } from '../services/controllerAlarmEngine';
+import crypto from 'crypto';
+import {
+  AI_OPERATORS, INTERLOCK_ACTIONS, INTERLOCK_ID_REGEX, INTERLOCK_REASON_MAX, INTERLOCK_TARGETS, INTERLOCK_TYPES, MAX_INTERLOCKS,
+  describeCondition, normalizeRules,
+} from '../services/controllerInterlocks';
 import {
   AssignmentRejection, AssignmentRequest, ResolvedAssignment, controllerHierarchyFilter, resolveAssignment,
 } from '../services/hierarchyScope';
@@ -198,6 +203,27 @@ const channelsSchema = z.object({
       message: 'Enable alarms only with at least one limit (LL, L, H or HH)',
     })
   ).max(64),
+}).strict();
+
+// Interlocks & permissives (Phase 2C). Replace-all; ids are kept when valid, otherwise generated.
+const interlockConditionBody = z.discriminatedUnion('source', [
+  z.object({ source: z.literal('DI'), channel: z.string().regex(/^DI[1-9][0-9]?$/, 'DI channel like DI1'), state: z.enum(['HIGH', 'LOW']) }).strict(),
+  z.object({
+    source: z.literal('AI'), channel: z.string().regex(/^AI[1-9][0-9]?$/, 'AI channel like AI1'),
+    operator: z.enum(AI_OPERATORS), value: z.number().min(-SCALE_LIMIT).max(SCALE_LIMIT),
+  }).strict(),
+  z.object({ source: z.literal('CRITICAL_ALARM') }).strict(),
+]);
+const interlocksSchema = z.object({
+  interlocks: z.array(z.object({
+    id: z.string().optional(),
+    target: z.enum(INTERLOCK_TARGETS),
+    action: z.enum(INTERLOCK_ACTIONS),
+    type: z.enum(INTERLOCK_TYPES).optional(),
+    condition: interlockConditionBody,
+    reason: z.string().trim().min(1, 'A reason is required (shown to operators when the rule blocks)').max(INTERLOCK_REASON_MAX),
+    enabled: z.boolean().optional(),
+  }).strict()).max(MAX_INTERLOCKS),
 }).strict();
 
 const commandSchema = z.object({
@@ -748,6 +774,57 @@ export const updateControllerChannels = async (req: Request, res: Response) => {
   }
 };
 
+/** Roles that may change DO interlocks & permissives. Mirrored in frontend lib/controllerInterlocks.ts. */
+export const INTERLOCK_CONFIG_ROLES: readonly string[] = ['super_admin', 'admin', 'engineer'];
+
+const ruleAudit = (rules: ReturnType<typeof normalizeRules>, channels: any) =>
+  rules.map((r) => ({ id: r.id, target: r.target, action: r.action, type: r.type, enabled: r.enabled, reason: r.reason, condition: describeCondition(r.condition, channels) }));
+
+/**
+ * PUT /api/controllers/:id/interlocks — owner + engineer / admin / super_admin (route-level).
+ * Replaces the DO interlock & permissive rules. Channels are checked against the model's I/O.
+ * Audited as CONTROLLER_INTERLOCKS_CHANGED with the rules before and after.
+ */
+export const updateControllerInterlocks = async (req: Request, res: Response) => {
+  try {
+    const parsed = interlocksSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return validationError(res, parsed.error);
+    const device = req.controllerDevice;
+    const io = device.controller?.io ?? ioConfigForModel(device.controller.model);
+    const seen = new Set<string>();
+    const rules = [];
+    for (const [i, r] of parsed.data.interlocks.entries()) {
+      if (Number(r.target.slice(2)) > io.do) {
+        return reject(res, { status: 400, code: 'VALIDATION_ERROR', message: `interlocks.${i}.target: this controller has only ${io.do} digital outputs.` });
+      }
+      if (r.condition.source !== 'CRITICAL_ALARM') {
+        const n = Number(r.condition.channel.slice(2));
+        const max = r.condition.source === 'DI' ? io.di : io.ai;
+        if (n < 1 || n > max) {
+          return reject(res, { status: 400, code: 'VALIDATION_ERROR', message: `interlocks.${i}.condition.channel: this controller has ${max} ${r.condition.source} channels.` });
+        }
+      }
+      let id = r.id && INTERLOCK_ID_REGEX.test(r.id) && !seen.has(r.id) ? r.id : crypto.randomUUID();
+      while (seen.has(id)) id = crypto.randomUUID();
+      seen.add(id);
+      rules.push({ id, target: r.target, action: r.action, type: r.type ?? 'INTERLOCK', condition: r.condition, reason: r.reason, enabled: r.enabled ?? true });
+    }
+
+    const channels = device.controller?.channels ? JSON.parse(JSON.stringify(device.controller.channels)) : null;
+    const before = ruleAudit(normalizeRules(device.controller?.interlocks), channels);
+    await NetworkDevice.updateOne({ _id: device._id, owner: req.user._id }, { $set: { 'controller.interlocks': rules } });
+    const updated = await NetworkDevice.findOne({ _id: device._id, owner: req.user._id });
+    const after = ruleAudit(normalizeRules(rules), channels);
+    void logActivity(req.user, 'CONTROLLER_INTERLOCKS_CHANGED', 'controllers', updated?.name ?? device.name, String(device._id), {
+      rules: rules.length, enabled: rules.filter((r) => r.enabled).length,
+    }, { before: { interlocks: before }, after: { interlocks: after } });
+    res.json({ controller: publicDevice(updated) });
+  } catch (error) {
+    console.error('updateControllerInterlocks error:', error);
+    res.status(500).json({ error: 'Failed to update interlocks' });
+  }
+};
+
 // ─── Deletion ─────────────────────────────────────────────────────────────────
 
 export interface ControllerRemoval {
@@ -866,10 +943,13 @@ export const issueControllerCommand = async (req: Request, res: Response) => {
     });
   } catch (error) {
     if (error instanceof ControllerServiceError) {
+      const interlocks = Array.isArray(error.details?.interlocks) ? error.details.interlocks as Array<Record<string, unknown>> : null;
       void logActivity(req.user, 'CONTROLLER_COMMAND_BLOCKED', 'controllers', device.name, String(device._id), {
         code: error.code, channel: parsed.data.channel,
+        ...(typeof parsed.data.value === 'number' || typeof parsed.data.value === 'boolean' ? { requestedValue: Number(parsed.data.value) } : {}),
+        ...(interlocks ? { interlocks: interlocks.map((h) => ({ id: h.id, reason: h.reason, condition: h.condition, observed: h.observed, failSafe: h.failSafe })) } : {}),
       });
-      return res.status(error.status).json({ error: error.message, code: error.code });
+      return res.status(error.status).json({ error: error.message, message: error.message, code: error.code, ...(error.details ?? {}) });
     }
     console.error('issueControllerCommand error:', error);
     res.status(500).json({ error: 'Failed to issue command' });

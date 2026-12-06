@@ -15,6 +15,9 @@
  *   - Commands are published once, at QoS 0, and never re-published or replayed. A lost
  *     command surfaces as TIMEOUT, never as a late physical action.
  *   - CONFIRMED is set only when later telemetry reports the requested state.
+ *   - Phase 2C: every DO command is checked against the controller's enabled interlocks and
+ *     permissives immediately before publishing (409 INTERLOCK_BLOCKED). Missing or stale sensor
+ *     data blocks (fail-safe). There is no bypass parameter.
  */
 import crypto from 'crypto';
 import { NetworkDevice } from '../models/NetworkDevice';
@@ -36,6 +39,8 @@ import {
 } from './controllerPresence';
 import type { ControllerAuthFailure, ControllerVerification } from './mqttAcl';
 import { verifySecret } from './controllerCredentials';
+import { InterlockHit, evaluateInterlocks, needsAlarmState, normalizeRules } from './controllerInterlocks';
+import { Alarm } from '../models/Alarm';
 import type { AlarmSourceContext } from './controllerAlarmEngine';
 
 /**
@@ -89,7 +94,13 @@ export interface ControllerServiceDeps {
 }
 
 export class ControllerServiceError extends Error {
-  constructor(public readonly status: number, public readonly code: string, message: string) {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+    /** Extra machine-readable context returned to the client (e.g. the triggered interlocks). */
+    public readonly details?: Record<string, unknown>,
+  ) {
     super(message);
     this.name = 'ControllerServiceError';
   }
@@ -848,6 +859,18 @@ export class ControllerService implements PresenceSink {
         throw new ControllerServiceError(409, 'CONTROLLER_NOT_LIVE', 'Controller is not live; commands require telemetry within the last 6 seconds');
       }
 
+      // Interlocks & permissives (Phase 2C): mandatory, evaluated on fresh live state only.
+      if (cmd.kind === 'digital') {
+        const hits = await this.interlockHits(device, entry, cmd.channel, cmd.requestedValue === 1, now);
+        if (hits.length) {
+          throw new ControllerServiceError(
+            409, 'INTERLOCK_BLOCKED',
+            `${cmd.channel} ${cmd.requestedValue === 1 ? 'ON' : 'OFF'} blocked by ${hits.length === 1 ? 'an interlock' : `${hits.length} interlocks`}: ${hits.map((h) => h.reason).join('; ')}`,
+            { interlocks: hits },
+          );
+        }
+      }
+
       // Payload format follows the firmware's reported protocol: v1 prototype text, v2 JSON with ID.
       const commandId = crypto.randomUUID();
       const protocolVersion = entry?.protocolVersion
@@ -901,6 +924,31 @@ export class ControllerService implements PresenceSink {
       }
       this.emitTo(deviceId, 'controllerCommandUpdate', { deviceId, command: publicCommand(result) });
       return { command: publicCommand(result), duplicate: false };
+    });
+  }
+
+  /**
+   * Interlocks that block this DO request. Uses only the in-memory telemetry state, and only while
+   * it is fresh (≤ LIVE window); otherwise sensor rules fail safe. Rules come from the device
+   * document loaded for this request (never cached), so an edit applies to the next command.
+   */
+  private async interlockHits(device: any, entry: LiveEntry | undefined, channel: string, turnOn: boolean, now: number): Promise<InterlockHit[]> {
+    const rules = normalizeRules(device.controller?.interlocks);
+    if (!rules.length) return [];
+    const fresh = entry?.state && computeLinkState(entry.lastTelemetryAt, now) === 'live' ? entry.state : null;
+    let critical: boolean | null = false;
+    if (needsAlarmState(rules)) {
+      try {
+        critical = !!(await Alarm.findOne({
+          sourceType: 'controller', sourceId: String(device._id), open: true, active: true, severity: 'CRITICAL',
+        }));
+      } catch (e) {
+        console.error('[Controllers] interlock alarm lookup failed (blocking fail-safe):', e);
+        critical = null;
+      }
+    }
+    return evaluateInterlocks(rules, channel, turnOn, {
+      state: fresh, channels: device.controller?.channels ?? null, hasActiveCriticalAlarm: critical,
     });
   }
 

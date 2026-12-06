@@ -97,6 +97,10 @@ export const API_ENDPOINTS = {
   CONTROLLER_COMMANDS: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/commands`,
   // PUT: channel configuration (tags, DI text, DO feedback DI, AI unit/scaling, alarm rules).
   CONTROLLER_CHANNELS: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/channels`,
+  // PUT: DO interlocks & permissives (engineer / admin / super_admin). Enforced on every DO command.
+  CONTROLLER_INTERLOCKS: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/interlocks`,
+  // Phase 2C report exports: GET ?format=csv|xlsx|pdf|json&projectId&plantId&siteId&controllerId&from&to&utcOffset
+  REPORT_CONTROLLERS: (type: 'telemetry' | 'alarms' | 'health') => `${API_BASE_URL}/api/reports/controllers/${type}`,
   // Phase 2A process alarms: GET list (own controllers; ?deviceId&severity&status&from&to&limit),
   // POST acknowledge / resolve (control roles; resolve refused while the condition is active).
   CONTROLLER_ALARMS: `${API_BASE_URL}/api/controllers/alarms`,

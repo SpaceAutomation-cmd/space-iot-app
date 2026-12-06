@@ -45,6 +45,19 @@ export const hierarchyWriteLimiter = rateLimit({
   },
 });
 
+/** Report exports and previews (Phase 2C): 120 per hour per user (each export queries history). */
+export const reportLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 120,
+  keyGenerator: perUserKey,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    if (req.user) void logActivity(req.user, 'REPORT_RATE_LIMITED', 'reports', undefined, undefined, { path: req.path });
+    res.status(429).json({ error: 'Too many requests', message: 'Too many report requests. Try again later.', code: 'RATE_LIMITED' });
+  },
+});
+
 /** 4G controller credential rotation: 5 per hour per user. */
 export const controllerCredentialLimiter = controllerLimiter(
   60 * 60 * 1000, 5, 'rotate_credentials', 'Too many credential rotation requests. Try again later.'

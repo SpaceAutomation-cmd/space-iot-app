@@ -98,3 +98,17 @@ export const requireControlRole = (action: string) => (req: Request, res: Respon
     code: 'FORBIDDEN',
   });
 };
+
+/** Engineering configuration (DO interlocks & permissives): super_admin, admin, engineer. Denials are logged. */
+export const ENGINEERING_ROLES: readonly UserRole[] = ['super_admin', 'admin', 'engineer'] as UserRole[];
+export const requireEngineeringRole = (action: string) => (req: Request, res: Response, next: NextFunction) => {
+  if (req.user && req.user.isActive !== false && ENGINEERING_ROLES.includes(req.user.role as UserRole)) return next();
+  if (req.user) {
+    void logActivity(req.user, 'CONTROLLER_ACCESS_DENIED', 'controllers', undefined, req.params?.id, { action, reason: 'role_not_permitted' });
+  }
+  return res.status(403).json({
+    error: 'Insufficient permissions',
+    message: 'Only engineers and administrators can change interlocks',
+    code: 'FORBIDDEN',
+  });
+};
