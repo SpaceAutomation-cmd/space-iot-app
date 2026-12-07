@@ -43,16 +43,37 @@ const nextConfig = {
             value: 'unsafe-none',
           },
           {
-            key: 'X-Frame-Options',
-            value: 'DENY',
-          },
-          {
             key: 'X-Content-Type-Options',
             value: 'nosniff',
           },
           {
             key: 'Referrer-Policy',
             value: 'strict-origin-when-cross-origin',
+          },
+        ],
+      },
+      // Nothing may frame the app — except the static Ground Monitoring dashboard below.
+      {
+        source: '/:path((?!ground-monitoring/).*)',
+        headers: [
+          {
+            key: 'X-Frame-Options',
+            value: 'DENY',
+          },
+        ],
+      },
+      // public/ground-monitoring/ is embedded by /scada/ground-monitoring (same-origin iframe
+      // only). Keep in sync with vercel.json.
+      {
+        source: '/ground-monitoring/:path*',
+        headers: [
+          {
+            key: 'X-Frame-Options',
+            value: 'SAMEORIGIN',
+          },
+          {
+            key: 'Content-Security-Policy',
+            value: "frame-ancestors 'self'",
           },
         ],
       },
