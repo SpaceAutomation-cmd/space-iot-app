@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { TTNDevice, TTNUplink } from '@/store/slices/ttnSlice';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 import { formatRelative, MiniTag, KvRow } from './DeviceShared';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -271,10 +272,7 @@ export function LoRaWANDevicePanel({ device, applicationId, manifolds, onClose, 
     setUplinkLoading(true);
     setShowEditForm(false);
 
-    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
-    const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-
-    fetch(`${API_ENDPOINTS.TTN_DEVICE_UPLINKS(applicationId, device.deviceId)}?limit=10`, { headers })
+    apiFetch(`${API_ENDPOINTS.TTN_DEVICE_UPLINKS(applicationId, device.deviceId)}?limit=10`)
       .then((r) => r.ok ? r.json() : { uplinks: [] })
       .then((d) => setUplinks(d.uplinks || []))
       .catch(() => setUplinks([]))

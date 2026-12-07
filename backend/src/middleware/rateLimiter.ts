@@ -160,6 +160,21 @@ export const refreshLimiter = rateLimit({
 });
 
 /**
+ * Logout: public (an expired session must still be able to revoke its refresh token), so it gets
+ * its own counter with the refresh budget instead of sharing the refresh or login counters.
+ */
+export const logoutLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: rateLimitMax(process.env, 'REFRESH_RATE_LIMIT_MAX'),
+  message: {
+    error: 'Too many attempts',
+    message: 'Too many logout requests. Please try again after 15 minutes.',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+/**
  * Stricter rate limiter for password-related endpoints
  * Prevents password reset abuse
  */

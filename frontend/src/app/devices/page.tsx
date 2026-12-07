@@ -39,6 +39,7 @@ import {
 } from '@/store/slices/ttnSlice';
 import { fetchManifolds } from '@/store/slices/manifoldSlice';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch, getAccessToken } from '@/lib/apiFetch';
 import { DeviceSection } from '@/components/network-devices/DeviceSection';
 import { AddDeviceModal } from '@/components/network-devices/AddDeviceModal';
 import { LoRaWANCard } from '@/components/network-devices/LoRaWANCard';
@@ -609,10 +610,9 @@ function ExportModal({
     if (!application || effectiveIds.length === 0) return;
     setExporting(true);
     try {
-      const token = localStorage.getItem('token');
       const ids = allSelected ? '' : effectiveIds.join(',');
       const url = `${API_ENDPOINTS.TTN_DEVICES_EXPORT(application.applicationId)}?format=${format}${ids ? `&ids=${ids}` : ''}`;
-      const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      const res = await apiFetch(url);
       if (!res.ok) throw new Error('Export failed');
       const blob = await res.blob();
       const href = URL.createObjectURL(blob);
@@ -1234,10 +1234,9 @@ function AddEspWizard({
     setClaimMac('');
     setClaimError('');
     // Generate pair code
-    const token = localStorage.getItem('token');
-    fetch(API_ENDPOINTS.DEVICE_PAIR_GENERATE, {
+    apiFetch(API_ENDPOINTS.DEVICE_PAIR_GENERATE, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      headers: { 'Content-Type': 'application/json' },
     })
       .then(r => r.json())
       .then(data => { if (data.code) { setPairCode(data.code); setCountdown(data.expiresIn ?? 600); } })
@@ -1256,11 +1255,10 @@ function AddEspWizard({
   useEffect(() => {
     if (step !== 3) { if (pollRef.current) clearInterval(pollRef.current); return; }
     setPolling(true);
-    const token = localStorage.getItem('token');
     const start = Date.now();
     pollRef.current = setInterval(() => {
       if (Date.now() - start > 5 * 60 * 1000) { clearInterval(pollRef.current!); setPolling(false); return; }
-      fetch(API_ENDPOINTS.DEVICES, { headers: { Authorization: `Bearer ${token}` } })
+      apiFetch(API_ENDPOINTS.DEVICES)
         .then(r => r.json())
         .then((data: ScadaDevice[]) => {
           if (!Array.isArray(data)) return;
@@ -1284,7 +1282,6 @@ function AddEspWizard({
     setClaiming(true);
     setClaimError('');
     try {
-      const token = localStorage.getItem('token');
       const val = claimMac.trim();
       // Devices are claimed by hardware MAC only (claiming by name was removed for security).
       if (!/^[0-9a-f]{12}$/i.test(val.replace(/[:\-.\s]/g, ''))) {
@@ -1292,9 +1289,9 @@ function AddEspWizard({
         return;
       }
       const body = { mac: val, pairCode };
-      const res = await fetch(API_ENDPOINTS.DEVICE_CLAIM, {
+      const res = await apiFetch(API_ENDPOINTS.DEVICE_CLAIM, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
       const data = await res.json();
@@ -1314,10 +1311,9 @@ function AddEspWizard({
     if (!foundDevice) return;
     setSaving(true);
     try {
-      const token = localStorage.getItem('token');
-      await fetch(API_ENDPOINTS.DEVICE_DETAIL(foundDevice._id), {
+      await apiFetch(API_ENDPOINTS.DEVICE_DETAIL(foundDevice._id), {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: deviceName.trim() || foundDevice.name }),
       });
     } finally {
@@ -1586,9 +1582,8 @@ export default function DevicesPage() {
   const [addEspModalOpen, setAddEspModalOpen] = useState(false);
 
   const fetchScadaDevices = useCallback(() => {
-    const token = localStorage.getItem('token');
-    if (!token) return;
-    fetch(API_ENDPOINTS.DEVICES, { headers: { Authorization: `Bearer ${token}` } })
+    if (!getAccessToken()) return;
+    apiFetch(API_ENDPOINTS.DEVICES)
       .then(r => r.json())
       .then(data => {
         const scada = Array.isArray(data) ? data.filter((d: ScadaDevice) => d.macAddress) : [];
@@ -1616,10 +1611,9 @@ export default function DevicesPage() {
   };
 
   const handleScadaReboot = async (device: ScadaDevice) => {
-    const token = localStorage.getItem('token');
-    await fetch(API_ENDPOINTS.DEVICE_CONTROL(device._id), {
+    await apiFetch(API_ENDPOINTS.DEVICE_CONTROL(device._id), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ cmd: 'reboot' }),
     });
   };

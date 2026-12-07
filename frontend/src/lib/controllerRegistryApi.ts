@@ -3,8 +3,9 @@
  * enforces authentication, control roles, ownership and project rules.
  */
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 import { describeApiError } from '@/lib/controllerStatus';
-import { authHeaders } from '@/store/slices/controllerSlice';
+import { jsonHeaders } from '@/store/slices/controllerSlice';
 import type { ControllerModelOption } from '@/lib/controllerRegistry';
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number | null; message: string; code?: string; body?: unknown };
@@ -12,7 +13,7 @@ export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number |
 export async function request<T>(url: string, init: RequestInit = {}): Promise<ApiResult<T>> {
   let res: Response;
   try {
-    res = await fetch(url, { ...init, headers: authHeaders(), cache: 'no-store' });
+    res = await apiFetch(url, { ...init, headers: jsonHeaders(), cache: 'no-store' });
   } catch {
     return { ok: false, status: null, message: describeApiError(null) };
   }

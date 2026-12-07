@@ -1,9 +1,8 @@
 'use client';
 
 import { useState } from 'react';
-import { useSelector } from 'react-redux';
-import { RootState } from '@/store/store';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 import type { ConsoleWidget } from '@/store/slices/consoleSlice';
 import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
 import { CONTROL_DENIED_HINT } from '@/lib/equipmentControl';
@@ -17,7 +16,6 @@ interface Props {
 
 export function RelayGridWidget({ widget, liveValue, isEditMode }: Props) {
   const viewOnly = !useCanControlEquipment();   // non-control roles cannot operate equipment
-  const token = useSelector((s: RootState) => s.auth.token);
   const cfg = widget as ConsoleWidget & {
     relayCount?: number;
     relayLabels?: string[];
@@ -43,12 +41,9 @@ export function RelayGridWidget({ widget, liveValue, isEditMode }: Props) {
   const sendControl = async (relay: number | 'all', state: boolean) => {
     if (!deviceId || isEditMode || viewOnly) return;
     try {
-      await fetch(API_ENDPOINTS.DEVICE_CONTROL(deviceId), {
+      await apiFetch(API_ENDPOINTS.DEVICE_CONTROL(deviceId), {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ relay, state }),
       });
       if (relay === 'all') {

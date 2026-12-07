@@ -5,13 +5,14 @@ import { useRouter, usePathname } from 'next/navigation';
 import { useSelector, useDispatch } from 'react-redux';
 import { RootState, AppDispatch } from '@/store/store';
 import { getCurrentUser, setAuthFromStorage } from '@/store/slices/authSlice';
+import { getAccessToken } from '@/lib/apiFetch';
 
 interface AuthGuardProps {
   children: React.ReactNode;
 }
 
-// Routes that require authentication
-const protectedRoutes = ['/dashboard', '/devices', '/manifolds', '/device', '/ttn', '/scada', '/oms', '/reports', '/sld', '/command-area-map', '/admin', '/tickets', '/documents', '/settings', '/onboarding'];
+// Routes that require authentication (logged-out visitors are sent to /login?redirect=…)
+const protectedRoutes = ['/dashboard', '/devices', '/manifolds', '/device', '/ttn', '/scada', '/oms', '/reports', '/sld', '/command-area-map', '/admin', '/tickets', '/documents', '/settings', '/onboarding', '/console'];
 
 // Routes that are only accessible to admins
 const adminOnlyRoutes = ['/admin'];
@@ -22,11 +23,8 @@ const authRoutes = ['/login', '/register'];
 // Routes that bypass all auth redirects (OTP flow pages)
 const bypassRoutes = ['/verify-otp', '/forgot-password', '/reset-password'];
 
-// Helper to check localStorage directly
-const getStoredToken = (): string | null => {
-  if (typeof window === 'undefined') return null;
-  return localStorage.getItem('token');
-};
+// Check localStorage directly (same reader as lib/apiFetch.ts; ignores "null" / "undefined")
+const getStoredToken = (): string | null => (typeof window === 'undefined' ? null : getAccessToken());
 
 export function AuthGuard({ children }: AuthGuardProps) {
   const router = useRouter();

@@ -3,8 +3,9 @@
  * scope and the "not empty → 409" rule; error messages from the server are shown as-is.
  */
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 import { describeApiError } from '@/lib/controllerStatus';
-import { authHeaders } from '@/store/slices/controllerSlice';
+import { jsonHeaders } from '@/store/slices/controllerSlice';
 import type { NodeKind } from '@/lib/hierarchy';
 
 export type HierarchyResult = { ok: true; data: Record<string, unknown> } | { ok: false; status: number | null; message: string; code?: string };
@@ -12,7 +13,7 @@ export type HierarchyResult = { ok: true; data: Record<string, unknown> } | { ok
 async function send(url: string, method: 'POST' | 'PATCH' | 'DELETE', body?: unknown): Promise<HierarchyResult> {
   let res: Response;
   try {
-    res = await fetch(url, { method, headers: authHeaders(), cache: 'no-store', body: body === undefined ? undefined : JSON.stringify(body) });
+    res = await apiFetch(url, { method, headers: jsonHeaders(), cache: 'no-store', body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
     return { ok: false, status: null, message: describeApiError(null) };
   }

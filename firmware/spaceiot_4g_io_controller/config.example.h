@@ -44,7 +44,7 @@
 // SIM ICCID (AT+QCCID), calls the bootstrap API while its record is ARMED, and stores its own
 // CTRL_ID + MQTT password in NVS. Create the token in SCADA › Provisioning › Batch tokens.
 #define PROVISIONING_MODE     PROVISIONING_ZERO_TOUCH
-#define PROVISIONING_TOKEN    "REPLACE_WITH_PROVISIONING_TOKEN"
+#define PROVISIONING_TOKEN    "spt_eMfduja3MX_YxSeZU78ph0rDZOilo5qIO66bZS0mj0E"
 #define BOOTSTRAP_HOST        "api.spaceautotech.com"   // the SpaceIoT API host (HTTPS)
 #define BOOTSTRAP_PORT        443
 #define BOOTSTRAP_PATH        "/api/controllers/bootstrap"
@@ -54,7 +54,7 @@
 // "Issue credentials" (shown once).
 // #define PROVISIONING_MODE     PROVISIONING_MANUAL
 // #define CTRL_ID               "c4g-REPLACE0000000000"
-// #define CTRL_MQTT_PASSWORD    "REPLACE_WITH_ONE_TIME_PASSWORD"
+// #define CTRL_MQTT_PASSWORD    "gd91rKAHfPOTTh4PWfYu2a5EQem1OhAMbGUbaz4h2Nc"
 
 // ── Broker (in zero-touch mode the bootstrap response overrides host / port / APN) ──
 // local mode : the SpaceIoT backend host with the MQTT TLS listener (MQTT_TLS_PORT), e.g. 8883

@@ -9,6 +9,7 @@ import { createDashboard, fetchTemplates } from '@/store/slices/consoleSlice';
 import type { DeviceType, ConsoleTemplate } from '@/store/slices/consoleSlice';
 import { Button } from '@/components/ui/button';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 
 interface Props { onClose: () => void; }
 
@@ -45,22 +46,18 @@ export function CreateDashboardModal({ onClose }: Props) {
   useEffect(() => { if (templates.length === 0) dispatch(fetchTemplates()); }, [dispatch, templates.length]);
 
   useEffect(() => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
-    const h: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
     if (deviceType === 'wifi') {
-      fetch(`${API_ENDPOINTS.NETWORK_DEVICES}?protocol=wifi`, { headers: h }).then(r => r.json()).then(d => setWifiDevices(d.devices ?? []));
+      apiFetch(`${API_ENDPOINTS.NETWORK_DEVICES}?protocol=wifi`).then(r => r.json()).then(d => setWifiDevices(d.devices ?? []));
     } else if (deviceType === 'mqtt') {
-      fetch(API_ENDPOINTS.DEVICES, { headers: h }).then(r => r.json()).then(d => setMqttDevices(d.devices ?? []));
+      apiFetch(API_ENDPOINTS.DEVICES).then(r => r.json()).then(d => setMqttDevices(d.devices ?? []));
     } else if (deviceType === 'ttn') {
-      fetch(API_ENDPOINTS.TTN_APPLICATIONS, { headers: h }).then(r => r.json()).then(d => setTtnApps(d.applications ?? []));
+      apiFetch(API_ENDPOINTS.TTN_APPLICATIONS).then(r => r.json()).then(d => setTtnApps(d.applications ?? []));
     }
   }, [deviceType]);
 
   useEffect(() => {
     if (deviceType !== 'ttn' || !ttnAppId) return;
-    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
-    const h: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-    fetch(API_ENDPOINTS.TTN_DEVICES(ttnAppId), { headers: h }).then(r => r.json()).then(d => setTtnDevices(d.devices ?? []));
+    apiFetch(API_ENDPOINTS.TTN_DEVICES(ttnAppId)).then(r => r.json()).then(d => setTtnDevices(d.devices ?? []));
   }, [ttnAppId, deviceType]);
 
   const filteredTemplates = templates.filter(t => !deviceType || t.deviceType === deviceType);

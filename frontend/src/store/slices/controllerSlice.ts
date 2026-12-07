@@ -7,6 +7,7 @@
  */
 import { createSlice, createAsyncThunk, PayloadAction } from '@reduxjs/toolkit';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 import type { ControllerIoConfig } from '@/lib/controllerRegistry';
 import { ControllerChannels, pickChannels } from '@/lib/controllerChannels';
 import { ControllerPresence, pickPresence } from '@/lib/controllerPresence';
@@ -351,14 +352,11 @@ function pickSample(s: unknown): HistorySample | null {
 
 // ─── Thunks ──────────────────────────────────────────────────────────────────
 
-export const authHeaders = (): Record<string, string> => {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (typeof window !== 'undefined') {
-    const token = localStorage.getItem('token');
-    if (token) headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
-};
+/**
+ * JSON request headers for the controller / hierarchy / report calls. The Authorization header is
+ * added by lib/apiFetch.ts (current token, one shared refresh on an expired session).
+ */
+export const jsonHeaders = (): Record<string, string> => ({ 'Content-Type': 'application/json' });
 
 interface ListResponse {
   controllers: Array<{ device: ControllerDevice; live: ControllerLiveSnapshot }>;
@@ -372,7 +370,7 @@ export const fetchControllers = createAsyncThunk<
 >('controllers/fetchAll', async (_, { rejectWithValue }) => {
   let res: Response;
   try {
-    res = await fetch(API_ENDPOINTS.CONTROLLERS, { headers: authHeaders(), cache: 'no-store' });
+    res = await apiFetch(API_ENDPOINTS.CONTROLLERS, { headers: jsonHeaders(), cache: 'no-store' });
   } catch {
     return rejectWithValue({ status: null, message: describeApiError(null) });
   }
@@ -401,7 +399,7 @@ export const fetchControllerDetail = createAsyncThunk<
 >('controllers/fetchDetail', async (id, { rejectWithValue }) => {
   let res: Response;
   try {
-    res = await fetch(API_ENDPOINTS.CONTROLLER_DETAIL(id), { headers: authHeaders(), cache: 'no-store' });
+    res = await apiFetch(API_ENDPOINTS.CONTROLLER_DETAIL(id), { headers: jsonHeaders(), cache: 'no-store' });
   } catch {
     return rejectWithValue({ status: null, message: describeApiError(null) });
   }
@@ -427,7 +425,7 @@ export const fetchControllerHistory = createAsyncThunk<
   const qs = new URLSearchParams({ from: new Date(rangeStart).toISOString(), to: new Date(rangeEnd).toISOString(), limit: '2000' });
   let res: Response;
   try {
-    res = await fetch(`${API_ENDPOINTS.CONTROLLER_TELEMETRY(id)}?${qs}`, { headers: authHeaders(), cache: 'no-store' });
+    res = await apiFetch(`${API_ENDPOINTS.CONTROLLER_TELEMETRY(id)}?${qs}`, { headers: jsonHeaders(), cache: 'no-store' });
   } catch {
     return rejectWithValue({ status: null, message: describeApiError(null) });
   }
@@ -452,7 +450,7 @@ export const fetchControllerCommands = createAsyncThunk<
 >('controllers/fetchCommands', async (id, { rejectWithValue }) => {
   let res: Response;
   try {
-    res = await fetch(`${API_ENDPOINTS.CONTROLLER_COMMANDS(id)}?limit=20`, { headers: authHeaders(), cache: 'no-store' });
+    res = await apiFetch(`${API_ENDPOINTS.CONTROLLER_COMMANDS(id)}?limit=20`, { headers: jsonHeaders(), cache: 'no-store' });
   } catch {
     return rejectWithValue({ status: null, message: describeApiError(null) });
   }
@@ -476,7 +474,7 @@ export const fetchControllerActivity = createAsyncThunk<
 >('controllers/fetchActivity', async (_, { rejectWithValue }) => {
   let res: Response;
   try {
-    res = await fetch(`${API_ENDPOINTS.CONTROLLER_ACTIVITY}?limit=${ACTIVITY_MAX}`, { headers: authHeaders(), cache: 'no-store' });
+    res = await apiFetch(`${API_ENDPOINTS.CONTROLLER_ACTIVITY}?limit=${ACTIVITY_MAX}`, { headers: jsonHeaders(), cache: 'no-store' });
   } catch {
     return rejectWithValue({ status: null, message: describeApiError(null) });
   }
@@ -498,7 +496,7 @@ export const fetchControllerAlarms = createAsyncThunk<
 >('controllers/fetchAlarms', async (_, { rejectWithValue }) => {
   let res: Response;
   try {
-    res = await fetch(`${API_ENDPOINTS.CONTROLLER_ALARMS}?status=open&limit=${ALARMS_MAX}`, { headers: authHeaders(), cache: 'no-store' });
+    res = await apiFetch(`${API_ENDPOINTS.CONTROLLER_ALARMS}?status=open&limit=${ALARMS_MAX}`, { headers: jsonHeaders(), cache: 'no-store' });
   } catch {
     return rejectWithValue({ status: null, message: describeApiError(null) });
   }

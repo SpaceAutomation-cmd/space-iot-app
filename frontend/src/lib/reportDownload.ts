@@ -4,8 +4,8 @@
  * rate limit). Exports are audited by the backend.
  */
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 import { describeApiError } from '@/lib/controllerStatus';
-import { authHeaders } from '@/store/slices/controllerSlice';
 import { FORMAT_LABELS, ReportRequest, filenameFromDisposition, reportQuery } from '@/lib/reportExport';
 
 export interface ReportPreview {
@@ -21,8 +21,8 @@ type Result<T> = { ok: true; data: T } | { ok: false; message: string };
 
 async function get(r: ReportRequest): Promise<Response | { error: string }> {
   try {
-    const { 'Content-Type': _ignored, ...headers } = authHeaders();
-    return await fetch(`${API_ENDPOINTS.REPORT_CONTROLLERS(r.type)}?${reportQuery(r)}`, { headers, cache: 'no-store' });
+    // GET without a body: no Content-Type. apiFetch adds the Authorization header.
+    return await apiFetch(`${API_ENDPOINTS.REPORT_CONTROLLERS(r.type)}?${reportQuery(r)}`, { cache: 'no-store' });
   } catch {
     return { error: describeApiError(null) };
   }

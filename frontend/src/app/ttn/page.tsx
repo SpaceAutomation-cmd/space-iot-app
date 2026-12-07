@@ -40,6 +40,7 @@ import {
   TTNLogEntry,
 } from '@/store/slices/ttnSlice';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 import { createAuthenticatedSocket } from '@/lib/socket';
 import {
   Radio,
@@ -348,20 +349,16 @@ export default function TTNPage() {
     setDevicePanelUplinks([]);
     setDevicePanelDownlinks([]);
     try {
-      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
-      const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-      const uplinksRes = await fetch(
+      const uplinksRes = await apiFetch(
         `${API_ENDPOINTS.TTN_DEVICE_UPLINKS(selectedApplication.applicationId, deviceId)}?limit=20`,
-        { headers }
       );
       if (uplinksRes.ok) {
         const data = await uplinksRes.json();
         setDevicePanelUplinks(data.uplinks || []);
       }
       if (mode === 'control') {
-        const downlinksRes = await fetch(
+        const downlinksRes = await apiFetch(
           `${API_ENDPOINTS.TTN_DEVICE_DOWNLINKS(selectedApplication.applicationId, deviceId)}?limit=20`,
-          { headers }
         );
         if (downlinksRes.ok) {
           const data = await downlinksRes.json();
@@ -435,11 +432,9 @@ export default function TTNPage() {
     setDeviceExportError('');
     setExportingDevices(true);
     try {
-      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
       const params = new URLSearchParams({ format: fmt });
-      const resp = await fetch(
+      const resp = await apiFetch(
         `${API_ENDPOINTS.TTN_DEVICES_EXPORT(selectedApplication.applicationId)}?${params.toString()}`,
-        { headers: token ? { Authorization: `Bearer ${token}` } : {} }
       );
 
       if (!resp.ok) {
@@ -649,10 +644,8 @@ export default function TTNPage() {
 
     setDownloading(true);
     try {
-      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
-      const resp = await fetch(
+      const resp = await apiFetch(
         `${API_ENDPOINTS.TTN_LOGS_EXPORT(selectedApplication.applicationId)}?${params.toString()}`,
-        { headers: token ? { Authorization: `Bearer ${token}` } : {} }
       );
       if (!resp.ok) {
         const data = await resp.json().catch(() => null);
@@ -698,15 +691,12 @@ export default function TTNPage() {
     setInlineLogsLoading(true);
     setInlineLogsData([]);
     try {
-      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
-      const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
       const params = new URLSearchParams();
       params.set('deviceId', device.deviceId);
       params.set('limit', '50');
       params.set('startDate', new Date(Date.now() - 7 * 86400000).toISOString());
-      const res = await fetch(
+      const res = await apiFetch(
         `${API_ENDPOINTS.TTN_LOGS(selectedApplication.applicationId)}?${params.toString()}`,
-        { headers }
       );
       if (res.ok) {
         const data = await res.json();

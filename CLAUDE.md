@@ -74,6 +74,13 @@ docs/       Architecture and deployment docs
 1. `AuthGuard.tsx` (inside `Providers.tsx`) reads `localStorage` token directly to avoid race conditions.
 2. Protected routes redirect to `/login?redirect=<path>`.
 3. New Google SSO users are redirected to `/onboarding`.
+4. Authenticated requests use `apiFetch()` from `src/lib/apiFetch.ts`. It:
+   - adds the Bearer token from localStorage;
+   - shares one `/api/auth/refresh` across concurrent session 401s;
+   - retries once;
+   - logs out if the refresh is refused.
+
+   Never hand-build `Authorization: Bearer ${token}`; `tests/sessionAuth.test.mjs` fails if you do. Create sockets with `createAuthenticatedSocket()` from `lib/socket.ts`, which keeps `socket.auth` in step with refreshed tokens.
 
 **Socket hooks:** `useSocketTTN.ts`, `useConsoleSocket.ts` — connect to backend Socket.io rooms.
 

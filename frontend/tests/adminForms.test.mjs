@@ -67,7 +67,8 @@ describe('inputs keep their identity and their value while typing', () => {
     const fetchData = code.match(/const fetchData = useCallback\(async \(\) => \{([\s\S]*?)\n  \}, \[([^\]]*)\]\);/);
     assert.ok(fetchData, 'fetchData found');
     const deps = fetchData[2].split(',').map((d) => d.trim()).filter(Boolean);
-    assert.deepEqual(deps.sort(), ['authHeaders', 'showToast'], 'reloads only when the session changes, never per keystroke');
+    // The token is no longer a dependency: apiFetch reads the current token per request (audit P1-1).
+    assert.deepEqual(deps.sort(), ['showToast'], 'loads once on mount, never per keystroke');
     assert.doesNotMatch(fetchData[1], /setRoleFormData|setIsRoleFormOpen|setEditingRole|setTeamFormData|setIsTeamFormOpen|setEditingTeam|setSearch/, 'loading data leaves form state alone');
     assert.match(code, /useEffect\(\(\) => \{ fetchData\(\); \}, \[fetchData\]\);/);
   });

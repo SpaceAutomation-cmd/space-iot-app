@@ -1,5 +1,6 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -76,14 +77,8 @@ interface NetworkDeviceState {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-const getAuthHeaders = (): Record<string, string> => {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (typeof window !== 'undefined') {
-    const token = localStorage.getItem('token');
-    if (token) headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
-};
+// JSON request headers; lib/apiFetch.ts adds the Authorization header (and refreshes on 401).
+const jsonHeaders = (): Record<string, string> => ({ 'Content-Type': 'application/json' });
 
 // ─── Thunks ──────────────────────────────────────────────────────────────────
 
@@ -94,7 +89,7 @@ export const fetchNetworkDevices = createAsyncThunk(
       const url = protocol
         ? `${API_ENDPOINTS.NETWORK_DEVICES}?protocol=${protocol}`
         : API_ENDPOINTS.NETWORK_DEVICES;
-      const res = await fetch(url, { headers: getAuthHeaders() });
+      const res = await apiFetch(url, { headers: jsonHeaders() });
       if (!res.ok) throw new Error('Failed to fetch network devices');
       return (await res.json()) as NetworkDevice[];
     } catch (error) {
@@ -107,7 +102,7 @@ export const fetchNetworkDeviceStats = createAsyncThunk(
   'networkDevices/fetchStats',
   async (_, { rejectWithValue }) => {
     try {
-      const res = await fetch(API_ENDPOINTS.NETWORK_DEVICE_STATS, { headers: getAuthHeaders() });
+      const res = await apiFetch(API_ENDPOINTS.NETWORK_DEVICE_STATS, { headers: jsonHeaders() });
       if (!res.ok) throw new Error('Failed to fetch stats');
       return (await res.json()) as NetworkDeviceStats;
     } catch (error) {
@@ -120,9 +115,9 @@ export const createNetworkDevice = createAsyncThunk(
   'networkDevices/create',
   async (data: Omit<NetworkDevice, '_id' | 'owner' | 'createdAt' | 'updatedAt'>, { rejectWithValue }) => {
     try {
-      const res = await fetch(API_ENDPOINTS.NETWORK_DEVICES, {
+      const res = await apiFetch(API_ENDPOINTS.NETWORK_DEVICES, {
         method: 'POST',
-        headers: getAuthHeaders(),
+        headers: jsonHeaders(),
         body: JSON.stringify(data),
       });
       if (!res.ok) {
@@ -140,9 +135,9 @@ export const updateNetworkDevice = createAsyncThunk(
   'networkDevices/update',
   async ({ id, data }: { id: string; data: Partial<NetworkDevice> }, { rejectWithValue }) => {
     try {
-      const res = await fetch(API_ENDPOINTS.NETWORK_DEVICE_DETAIL(id), {
+      const res = await apiFetch(API_ENDPOINTS.NETWORK_DEVICE_DETAIL(id), {
         method: 'PUT',
-        headers: getAuthHeaders(),
+        headers: jsonHeaders(),
         body: JSON.stringify(data),
       });
       if (!res.ok) {
@@ -160,9 +155,9 @@ export const deleteNetworkDevice = createAsyncThunk(
   'networkDevices/delete',
   async (id: string, { rejectWithValue }) => {
     try {
-      const res = await fetch(API_ENDPOINTS.NETWORK_DEVICE_DETAIL(id), {
+      const res = await apiFetch(API_ENDPOINTS.NETWORK_DEVICE_DETAIL(id), {
         method: 'DELETE',
-        headers: getAuthHeaders(),
+        headers: jsonHeaders(),
       });
       if (!res.ok) throw new Error('Failed to delete device');
       return id;
@@ -176,9 +171,9 @@ export const updateNetworkDeviceStatus = createAsyncThunk(
   'networkDevices/updateStatus',
   async ({ id, status }: { id: string; status: NetworkDeviceStatus }, { rejectWithValue }) => {
     try {
-      const res = await fetch(API_ENDPOINTS.NETWORK_DEVICE_STATUS(id), {
+      const res = await apiFetch(API_ENDPOINTS.NETWORK_DEVICE_STATUS(id), {
         method: 'PATCH',
-        headers: getAuthHeaders(),
+        headers: jsonHeaders(),
         body: JSON.stringify({ status }),
       });
       if (!res.ok) throw new Error('Failed to update status');

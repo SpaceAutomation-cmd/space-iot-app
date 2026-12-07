@@ -20,6 +20,7 @@ import { fetchControllerActivity, fetchControllerAlarms, fetchControllers } from
 import { fetchHierarchyTree } from '@/store/slices/hierarchySlice';
 import dynamic from 'next/dynamic';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 import { DashboardLiveSection, type DashboardInputs } from '@/components/dashboard/DashboardLiveSection';
 import {
   FleetPanel, ManifoldsPanel, PROTOCOL_ICONS, QuickAccessPanel, TicketsPanel,
@@ -60,10 +61,9 @@ export default function DashboardPage() {
     setTicketsLoading(true);
     setTicketError(null);
     try {
-      const headers = { Authorization: `Bearer ${localStorage.getItem('token') ?? ''}` };
       const [statsRes, listRes] = await Promise.all([
-        fetch(API_ENDPOINTS.TICKET_STATS, { headers }),
-        fetch(`${API_ENDPOINTS.TICKETS}?limit=5&sort=-updatedAt`, { headers }),
+        apiFetch(API_ENDPOINTS.TICKET_STATS),
+        apiFetch(`${API_ENDPOINTS.TICKETS}?limit=5&sort=-updatedAt`),
       ]);
       if (!statsRes.ok || !listRes.ok) throw new Error('bad status');
       setTicketStats(await statsRes.json());

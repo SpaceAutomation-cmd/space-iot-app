@@ -4,8 +4,9 @@
  */
 import { createAsyncThunk, createSlice, PayloadAction } from '@reduxjs/toolkit';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 import { describeApiError } from '@/lib/controllerStatus';
-import { authHeaders } from '@/store/slices/controllerSlice';
+import { jsonHeaders } from '@/store/slices/controllerSlice';
 import {
   EMPTY_SCOPE, HierarchyScope, HierarchyTree, changeScope, pickTree, reconcileScope,
 } from '@/lib/hierarchy';
@@ -26,7 +27,7 @@ export const fetchHierarchyTree = createAsyncThunk<HierarchyTree, void, { reject
   async (_, { rejectWithValue }) => {
     let res: Response;
     try {
-      res = await fetch(API_ENDPOINTS.HIERARCHY_TREE, { headers: authHeaders(), cache: 'no-store' });
+      res = await apiFetch(API_ENDPOINTS.HIERARCHY_TREE, { headers: jsonHeaders(), cache: 'no-store' });
     } catch {
       return rejectWithValue({ status: null, message: describeApiError(null) });
     }

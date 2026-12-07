@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Cpu, Wifi, RotateCcw, ExternalLink, X, Loader2, AlertCircle, Eye, EyeOff } from 'lucide-react';
 import { CardShell, RSSIBar, KvRow, formatRelative } from './DeviceShared';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 import { createAuthenticatedSocket } from '@/lib/socket';
 import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
 
@@ -174,13 +175,9 @@ export function ChangeWifiModal({ device, open, onClose }: ChangeWifiModalProps)
     }
     setSending(true);
     try {
-      const token = localStorage.getItem('token');
-      await fetch(API_ENDPOINTS.DEVICE_CONTROL(device._id), {
+      await apiFetch(API_ENDPOINTS.DEVICE_CONTROL(device._id), {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cmd: 'change_wifi', ssid: ssid.trim(), pass }),
       });
       setSent(true);

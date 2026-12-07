@@ -1,14 +1,13 @@
 'use client';
 
 import { useEffect, useState, useCallback, useMemo } from 'react';
-import { useSelector } from 'react-redux';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import { MainLayout } from '@/components/MainLayout';
 import { RoleBadge } from '@/components/RoleBadge';
 import { useRole, ROLE_LABELS } from '@/hooks/useRole';
-import { RootState } from '@/store/store';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 import {
   ClipboardList, Plus, X, Search, AlertTriangle, CheckCircle,
   Loader2, RefreshCw, Calendar, MapPin,
@@ -18,6 +17,9 @@ import {
 import { Button } from '@/components/ui/button';
 import type { WorkflowStage, TicketPriority, TicketCategory, TicketSummary } from './shared';
 import { STAGE_CONFIG, PRIORITY_CONFIG } from './shared';
+
+/** JSON request headers. apiFetch adds the Authorization header (current token, shared refresh on 401). */
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 interface TicketStats {
   total: number;
@@ -106,10 +108,9 @@ function StagePipeline({ stats }: { stats: TicketStats | null }) {
 
 // ─── Create Ticket Modal ──────────────────────────────────────────────────────
 
-function CreateTicketModal({ onClose, onCreated, token }: {
+function CreateTicketModal({ onClose, onCreated }: {
   onClose: () => void;
   onCreated: (t: TicketSummary) => void;
-  token: string | null;
 }) {
   const [form, setForm] = useState<CreateForm>(EMPTY_FORM);
   const [loading, setLoading] = useState(false);
@@ -127,9 +128,9 @@ function CreateTicketModal({ onClose, onCreated, token }: {
       (Object.keys(form) as (keyof CreateForm)[]).forEach(k => {
         if (form[k]) body[k] = form[k];
       });
-      const res = await fetch(API_ENDPOINTS.TICKETS, {
+      const res = await apiFetch(API_ENDPOINTS.TICKETS, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: JSON_HEADERS,
         body: JSON.stringify(body),
       });
       const d = await res.json();
@@ -390,7 +391,6 @@ type TabId = 'all' | 'mine' | WorkflowStage;
 export default function TicketsPage() {
   const router = useRouter();
   const { role, hasPermission, isAdminRole, isSuperAdmin, canWrite } = useRole();
-  const token = useSelector((s: RootState) => s.auth.token);
 
   const [tickets, setTickets] = useState<TicketSummary[]>([]);
   const [stats, setStats] = useState<TicketStats | null>(null);
@@ -400,11 +400,6 @@ export default function TicketsPage() {
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
-
-  const authHeaders = useMemo(() => ({
-    Authorization: `Bearer ${token}`,
-    'Content-Type': 'application/json',
-  }), [token]);
 
   const showToast = useCallback((msg: string, type: 'success' | 'error' = 'success') => {
     setToast({ msg, type });
@@ -416,8 +411,8 @@ export default function TicketsPage() {
     try {
       const mineParam = mine ? '&mine=true' : '';
       const [ticketsRes, statsRes] = await Promise.all([
-        fetch(`${API_ENDPOINTS.TICKETS}?limit=200${mineParam}`, { headers: authHeaders }),
-        fetch(API_ENDPOINTS.TICKET_STATS, { headers: authHeaders }),
+        apiFetch(`${API_ENDPOINTS.TICKETS}?limit=200${mineParam}`, { headers: JSON_HEADERS }),
+        apiFetch(API_ENDPOINTS.TICKET_STATS, { headers: JSON_HEADERS }),
       ]);
       if (ticketsRes.ok) { const d = await ticketsRes.json(); setTickets(d.tickets ?? []); }
       if (statsRes.ok) { const d = await statsRes.json(); setStats(d.stats ?? null); }
@@ -426,7 +421,7 @@ export default function TicketsPage() {
     } finally {
       setLoading(false);
     }
-  }, [authHeaders, showToast]);
+  }, [showToast]);
 
   useEffect(() => { fetchData(activeTab === 'mine'); }, [fetchData, activeTab]);
 
@@ -626,7 +621,6 @@ export default function TicketsPage() {
       <AnimatePresence>
         {isCreateOpen && (
           <CreateTicketModal
-            token={token}
             onClose={() => setIsCreateOpen(false)}
             onCreated={ticket => {
               setTickets(prev => [ticket, ...prev]);

@@ -16,6 +16,7 @@ import {
 import { RootState, AppDispatch } from '@/store/store';
 import { fetchSystemConfig, setMode, setAdminAccessMode, SystemMode, AdminAccessMode } from '@/store/slices/configSlice';
 import { API_BASE_URL, API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 import {
   Users, Crown, RefreshCw, Shield, ToggleLeft, ToggleRight,
   Search, AlertTriangle, CheckCircle, Loader2, Plus, X,
@@ -402,16 +403,17 @@ function CategorizedPermissionGrid({
   );
 }
 
+/** JSON request headers. apiFetch adds the Authorization header (current token, shared refresh on 401). */
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
 // ─── Create User Modal ────────────────────────────────────────────────────────
 
 function CreateUserModal({
   onClose,
   onCreated,
-  token,
 }: {
   onClose: () => void;
   onCreated: (user: AdminUser) => void;
-  token: string | null;
 }) {
   const [form, setForm] = useState<CreateForm>({
     name: '', email: '', password: '', confirmPassword: '',
@@ -460,9 +462,9 @@ function CreateUserModal({
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(`${API_BASE_URL}/api/admin/users`, {
+      const res = await apiFetch(`${API_BASE_URL}/api/admin/users`, {
         method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: JSON_HEADERS,
         body: JSON.stringify({
           name: form.name.trim(),
           email: form.email.trim(),
@@ -689,7 +691,6 @@ function EditUserDrawer({
   user: targetUser,
   currentUserId,
   isSuperAdmin,
-  token,
   onClose,
   onUpdated,
   showToast,
@@ -698,7 +699,6 @@ function EditUserDrawer({
   user: AdminUser;
   currentUserId: string | undefined;
   isSuperAdmin: boolean;
-  token: string | null;
   onClose: () => void;
   onUpdated: (updated: AdminUser) => void;
   showToast: (msg: string, type?: 'success' | 'error') => void;
@@ -723,7 +723,6 @@ function EditUserDrawer({
 
   const isProtected = !isSuperAdmin && (targetUser.role === 'admin' || targetUser.role === 'super_admin');
   const isSelf = targetUser._id === currentUserId;
-  const authHdr = { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' };
 
   const handleRoleChange = (role: UserRole) => {
     const preset = roleDefaultSelection(role);
@@ -738,9 +737,9 @@ function EditUserDrawer({
   const saveProfile = async () => {
     setSaving(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/admin/users/${targetUser._id}/profile`, {
+      const res = await apiFetch(`${API_BASE_URL}/api/admin/users/${targetUser._id}/profile`, {
         method: 'PATCH',
-        headers: authHdr,
+        headers: JSON_HEADERS,
         body: JSON.stringify({
           name: form.name.trim(),
           phone: form.phone.trim() || undefined,
@@ -763,9 +762,9 @@ function EditUserDrawer({
   const saveRole = async () => {
     setSaving(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/admin/users/${targetUser._id}/role`, {
+      const res = await apiFetch(`${API_BASE_URL}/api/admin/users/${targetUser._id}/role`, {
         method: 'PATCH',
-        headers: authHdr,
+        headers: JSON_HEADERS,
         body: JSON.stringify({ role: form.role, resetPermissions: true }),
       });
       const data = await res.json();
@@ -786,9 +785,9 @@ function EditUserDrawer({
   const saveCustomRole = async () => {
     setSaving(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/admin/users/${targetUser._id}/custom-role`, {
+      const res = await apiFetch(`${API_BASE_URL}/api/admin/users/${targetUser._id}/custom-role`, {
         method: 'PATCH',
-        headers: authHdr,
+        headers: JSON_HEADERS,
         body: JSON.stringify({ customRole: customRoleSel || null }),
       });
       const data = await res.json();
@@ -807,9 +806,9 @@ function EditUserDrawer({
   const savePermissions = async () => {
     setSaving(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/admin/users/${targetUser._id}/permissions`, {
+      const res = await apiFetch(`${API_BASE_URL}/api/admin/users/${targetUser._id}/permissions`, {
         method: 'PATCH',
-        headers: authHdr,
+        headers: JSON_HEADERS,
         body: JSON.stringify({ permissions: form.permissions, subpagePermissions: form.subpagePermissions }),
       });
       const data = await res.json();
@@ -1057,7 +1056,6 @@ function EditUserDrawer({
 export default function AdminPage() {
   const { isSuperAdmin, userType } = useRole();
   const dispatch = useDispatch<AppDispatch>();
-  const token = useSelector((s: RootState) => s.auth.token);
   const currentUser = useSelector((s: RootState) => s.auth.user);
   const systemMode = useSelector((s: RootState) => s.config.mode);
   const adminAccessMode = useSelector((s: RootState) => s.config.adminAccessMode);
@@ -1112,19 +1110,14 @@ export default function AdminPage() {
     setTimeout(() => setToast(null), 3500);
   }, []);
 
-  const authHeaders = useMemo(() => ({
-    'Authorization': `Bearer ${token}`,
-    'Content-Type': 'application/json'
-  }), [token]);
-
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
       const [usersRes, statsRes, rolesRes, teamsRes] = await Promise.all([
-        fetch(`${API_BASE_URL}/api/admin/users?limit=200`, { headers: authHeaders }),
-        fetch(`${API_BASE_URL}/api/admin/stats`, { headers: authHeaders }),
-        fetch(API_ENDPOINTS.ROLES, { headers: authHeaders }),
-        fetch(API_ENDPOINTS.TEAMS, { headers: authHeaders }),
+        apiFetch(`${API_BASE_URL}/api/admin/users?limit=200`, { headers: JSON_HEADERS }),
+        apiFetch(`${API_BASE_URL}/api/admin/stats`, { headers: JSON_HEADERS }),
+        apiFetch(API_ENDPOINTS.ROLES, { headers: JSON_HEADERS }),
+        apiFetch(API_ENDPOINTS.TEAMS, { headers: JSON_HEADERS }),
       ]);
       if (usersRes.ok) { const d = await usersRes.json(); setUsers(d.users ?? []); }
       if (statsRes.ok) { const d = await statsRes.json(); setStats(d.stats ?? null); }
@@ -1135,29 +1128,29 @@ export default function AdminPage() {
     } finally {
       setLoading(false);
     }
-  }, [authHeaders, showToast]);
+  }, [showToast]);
 
   const fetchLogs = useCallback(async (page = 1, module = '') => {
     setLogsLoading(true);
     try {
       const params = new URLSearchParams({ page: String(page), limit: '30' });
       if (module) params.set('module', module);
-      const res = await fetch(`${API_ENDPOINTS.ACTIVITY_LOGS}?${params}`, { headers: authHeaders });
+      const res = await apiFetch(`${API_ENDPOINTS.ACTIVITY_LOGS}?${params}`, { headers: JSON_HEADERS });
       if (res.ok) { const d = await res.json(); setActivityLogs(d.logs ?? []); }
     } catch {
       showToast('Failed to load activity logs', 'error');
     } finally {
       setLogsLoading(false);
     }
-  }, [authHeaders, showToast]);
+  }, [showToast]);
 
   const fetchInfrastructure = useCallback(async () => {
     setInfraLoading(true);
     try {
       const [devRes, netRes, appsRes] = await Promise.all([
-        fetch(API_ENDPOINTS.DEVICES, { headers: authHeaders }),
-        fetch(API_ENDPOINTS.NETWORK_DEVICES, { headers: authHeaders }),
-        fetch(API_ENDPOINTS.TTN_APPLICATIONS, { headers: authHeaders }),
+        apiFetch(API_ENDPOINTS.DEVICES, { headers: JSON_HEADERS }),
+        apiFetch(API_ENDPOINTS.NETWORK_DEVICES, { headers: JSON_HEADERS }),
+        apiFetch(API_ENDPOINTS.TTN_APPLICATIONS, { headers: JSON_HEADERS }),
       ]);
       if (devRes.ok)  { const d = await devRes.json();  setAdminDevices(d.devices ?? d ?? []); }
       if (netRes.ok)  { const d = await netRes.json();  setAdminNetDevices(d.devices ?? d ?? []); }
@@ -1168,7 +1161,7 @@ export default function AdminPage() {
         // Fetch gateway stats for every app in parallel
         const gwResults = await Promise.allSettled(
           apps.map(app =>
-            fetch(API_ENDPOINTS.TTN_GATEWAY_STATS(app.applicationId), { headers: authHeaders }).then(r => r.json())
+            apiFetch(API_ENDPOINTS.TTN_GATEWAY_STATS(app.applicationId), { headers: JSON_HEADERS }).then(r => r.json())
           )
         );
         const allGateways: AdminTTNGateway[] = [];
@@ -1182,7 +1175,7 @@ export default function AdminPage() {
     } finally {
       setInfraLoading(false);
     }
-  }, [authHeaders, showToast]);
+  }, [showToast]);
 
   // Role CRUD
   const saveRole = useCallback(async () => {
@@ -1191,9 +1184,9 @@ export default function AdminPage() {
     try {
       const isEdit = !!editingRole;
       const url = isEdit ? API_ENDPOINTS.ROLE_DETAIL(editingRole.slug) : API_ENDPOINTS.ROLES;
-      const res = await fetch(url, {
+      const res = await apiFetch(url, {
         method: isEdit ? 'PATCH' : 'POST',
-        headers: authHeaders,
+        headers: JSON_HEADERS,
         body: JSON.stringify(roleFormData),
       });
       const d = await res.json();
@@ -1216,19 +1209,19 @@ export default function AdminPage() {
     } finally {
       setRoleLoading(false);
     }
-  }, [authHeaders, editingRole, roleFormData, showToast, fetchData]);
+  }, [editingRole, roleFormData, showToast, fetchData]);
 
   const deleteRole = useCallback(async (role: DynamicRole) => {
     if (!confirm(`Delete role "${role.name}"? This cannot be undone.`)) return;
     try {
-      const res = await fetch(API_ENDPOINTS.ROLE_DETAIL(role.slug), { method: 'DELETE', headers: authHeaders });
+      const res = await apiFetch(API_ENDPOINTS.ROLE_DETAIL(role.slug), { method: 'DELETE', headers: JSON_HEADERS });
       if (!res.ok) { const d = await res.json(); throw new Error(d.message || 'Failed'); }
       setDynamicRoles(prev => prev.filter(r => r._id !== role._id));
       showToast('Role deleted');
     } catch (e: unknown) {
       showToast(e instanceof Error ? e.message : 'Failed', 'error');
     }
-  }, [authHeaders, showToast]);
+  }, [showToast]);
 
   // Team CRUD
   const saveTeam = useCallback(async () => {
@@ -1237,9 +1230,9 @@ export default function AdminPage() {
     try {
       const isEdit = !!editingTeam;
       const url = isEdit ? API_ENDPOINTS.TEAM_DETAIL(editingTeam._id) : API_ENDPOINTS.TEAMS;
-      const res = await fetch(url, {
+      const res = await apiFetch(url, {
         method: isEdit ? 'PATCH' : 'POST',
-        headers: authHeaders,
+        headers: JSON_HEADERS,
         body: JSON.stringify(teamFormData),
       });
       const d = await res.json();
@@ -1258,25 +1251,25 @@ export default function AdminPage() {
     } finally {
       setTeamLoading(false);
     }
-  }, [authHeaders, editingTeam, teamFormData, showToast]);
+  }, [editingTeam, teamFormData, showToast]);
 
   const deleteTeam = useCallback(async (team: Team) => {
     if (!confirm(`Delete team "${team.name}"?`)) return;
     try {
-      const res = await fetch(API_ENDPOINTS.TEAM_DETAIL(team._id), { method: 'DELETE', headers: authHeaders });
+      const res = await apiFetch(API_ENDPOINTS.TEAM_DETAIL(team._id), { method: 'DELETE', headers: JSON_HEADERS });
       if (!res.ok) { const d = await res.json(); throw new Error(d.message || 'Failed'); }
       setTeams(prev => prev.filter(t => t._id !== team._id));
       showToast('Team deleted');
     } catch (e: unknown) {
       showToast(e instanceof Error ? e.message : 'Failed', 'error');
     }
-  }, [authHeaders, showToast]);
+  }, [showToast]);
 
   const addTeamMember = useCallback(async (teamId: string, userId: string) => {
     if (!userId) return;
     try {
-      const res = await fetch(API_ENDPOINTS.TEAM_MEMBERS(teamId), {
-        method: 'POST', headers: authHeaders,
+      const res = await apiFetch(API_ENDPOINTS.TEAM_MEMBERS(teamId), {
+        method: 'POST', headers: JSON_HEADERS,
         body: JSON.stringify({ userId }),
       });
       const d = await res.json();
@@ -1287,11 +1280,11 @@ export default function AdminPage() {
     } catch (e: unknown) {
       showToast(e instanceof Error ? e.message : 'Failed', 'error');
     }
-  }, [authHeaders, showToast]);
+  }, [showToast]);
 
   const removeTeamMember = useCallback(async (teamId: string, userId: string) => {
     try {
-      const res = await fetch(API_ENDPOINTS.TEAM_MEMBER(teamId, userId), { method: 'DELETE', headers: authHeaders });
+      const res = await apiFetch(API_ENDPOINTS.TEAM_MEMBER(teamId, userId), { method: 'DELETE', headers: JSON_HEADERS });
       const d = await res.json();
       if (!res.ok) throw new Error(d.message || 'Failed');
       setTeams(prev => prev.map(t => t._id === teamId ? { ...t, members: d.team.members } : t));
@@ -1299,14 +1292,14 @@ export default function AdminPage() {
     } catch (e: unknown) {
       showToast(e instanceof Error ? e.message : 'Failed', 'error');
     }
-  }, [authHeaders, showToast]);
+  }, [showToast]);
 
   // System config save
   const saveSystemConfig = useCallback(async () => {
     setSystemSaving(true);
     try {
-      const res = await fetch(API_ENDPOINTS.SYSTEM_CONFIG, {
-        method: 'PATCH', headers: authHeaders,
+      const res = await apiFetch(API_ENDPOINTS.SYSTEM_CONFIG, {
+        method: 'PATCH', headers: JSON_HEADERS,
         body: JSON.stringify({ mode: systemMode, adminAccessMode, companyName: companyNameInput }),
       });
       const d = await res.json();
@@ -1318,7 +1311,7 @@ export default function AdminPage() {
     } finally {
       setSystemSaving(false);
     }
-  }, [authHeaders, systemMode, adminAccessMode, companyNameInput, dispatch, showToast]);
+  }, [systemMode, adminAccessMode, companyNameInput, dispatch, showToast]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
   useEffect(() => { setCompanyNameInput(configCompanyName); }, [configCompanyName]);
@@ -1328,9 +1321,9 @@ export default function AdminPage() {
   const handleToggleActive = async (userId: string, current: boolean) => {
     setUpdating(userId);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/admin/users/${userId}/active`, {
+      const res = await apiFetch(`${API_BASE_URL}/api/admin/users/${userId}/active`, {
         method: 'PATCH',
-        headers: authHeaders,
+        headers: JSON_HEADERS,
         body: JSON.stringify({ isActive: !current })
       });
       const data = await res.json();
@@ -1348,9 +1341,9 @@ export default function AdminPage() {
     if (!confirm(`Delete ${user.name}? This cannot be undone.`)) return;
     setUpdating(user._id);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/admin/users/${user._id}`, {
+      const res = await apiFetch(`${API_BASE_URL}/api/admin/users/${user._id}`, {
         method: 'DELETE',
-        headers: authHeaders,
+        headers: JSON_HEADERS,
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || data.error);
@@ -2797,7 +2790,6 @@ export default function AdminPage() {
         <AnimatePresence>
           {isCreateOpen && (
             <CreateUserModal
-              token={token}
               onClose={() => setIsCreateOpen(false)}
               onCreated={(user) => {
                 setUsers(prev => [user, ...prev]);
@@ -2816,7 +2808,6 @@ export default function AdminPage() {
               user={editingUser}
               currentUserId={currentUser?._id}
               isSuperAdmin={isSuperAdmin}
-              token={token}
               onClose={() => setEditingUser(null)}
               onUpdated={(updated) => {
                 setUsers(prev => prev.map(u => u._id === updated._id ? updated : u));

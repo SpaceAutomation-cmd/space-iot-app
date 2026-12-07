@@ -1,5 +1,6 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 
 interface Device {
   _id: string;
@@ -56,28 +57,10 @@ const initialState: DeviceState = {
   wifiSuccess: null,
 };
 
-// Helper to get token from localStorage or Redux state
-const getToken = (state: { auth: { token: string } }): string | null => {
-  // First try localStorage (more reliable on page load)
-  if (typeof window !== 'undefined') {
-    const token = localStorage.getItem('token');
-    if (token) return token;
-  }
-  // Fallback to Redux state
-  return state.auth.token;
-};
-
 export const fetchDevices = createAsyncThunk(
   'devices/fetchDevices',
-  async (_, { getState }) => {
-    const state = getState() as { auth: { token: string } };
-    const token = getToken(state);
-
-    const response = await fetch(API_ENDPOINTS.DEVICES, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
+  async () => {
+    const response = await apiFetch(API_ENDPOINTS.DEVICES);
 
     if (!response.ok) {
       throw new Error('Failed to fetch devices');
@@ -89,14 +72,11 @@ export const fetchDevices = createAsyncThunk(
 
 export const createDevice = createAsyncThunk(
   'devices/createDevice',
-  async (deviceData: { name: string; type: string; mqttTopic: string }, { getState }) => {
-    const state = getState() as { auth: { token: string } };
-    const token = getToken(state);
-    const response = await fetch(API_ENDPOINTS.DEVICES, {
+  async (deviceData: { name: string; type: string; mqttTopic: string }) => {
+    const response = await apiFetch(API_ENDPOINTS.DEVICES, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify(deviceData),
     });
@@ -111,14 +91,11 @@ export const createDevice = createAsyncThunk(
 
 export const controlDevice = createAsyncThunk(
   'devices/controlDevice',
-  async ({ deviceId, value }: { deviceId: string; value: number }, { getState }) => {
-    const state = getState() as { auth: { token: string } };
-    const token = getToken(state);
-    const response = await fetch(API_ENDPOINTS.DEVICE_CONTROL(deviceId), {
+  async ({ deviceId, value }: { deviceId: string; value: number }) => {
+    const response = await apiFetch(API_ENDPOINTS.DEVICE_CONTROL(deviceId), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ value }),
     });
@@ -134,16 +111,12 @@ export const controlDevice = createAsyncThunk(
 export const updateDevice = createAsyncThunk(
   'devices/updateDevice',
   async (
-    { deviceId, data }: { deviceId: string; data: { name?: string; type?: string; mqttTopic?: string } },
-    { getState }
+    { deviceId, data }: { deviceId: string; data: { name?: string; type?: string; mqttTopic?: string } }
   ) => {
-    const state = getState() as { auth: { token: string } };
-    const token = getToken(state);
-    const response = await fetch(API_ENDPOINTS.DEVICE_DETAIL(deviceId), {
+    const response = await apiFetch(API_ENDPOINTS.DEVICE_DETAIL(deviceId), {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify(data),
     });
@@ -158,14 +131,9 @@ export const updateDevice = createAsyncThunk(
 
 export const deleteDevice = createAsyncThunk(
   'devices/deleteDevice',
-  async (deviceId: string, { getState }) => {
-    const state = getState() as { auth: { token: string } };
-    const token = getToken(state);
-    const response = await fetch(API_ENDPOINTS.DEVICE_DETAIL(deviceId), {
+  async (deviceId: string) => {
+    const response = await apiFetch(API_ENDPOINTS.DEVICE_DETAIL(deviceId), {
       method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
     });
 
     if (!response.ok) {
@@ -179,14 +147,8 @@ export const deleteDevice = createAsyncThunk(
 // WiFi Configuration Actions
 export const fetchWiFiConfigs = createAsyncThunk(
   'devices/fetchWiFiConfigs',
-  async (_, { getState }) => {
-    const state = getState() as { auth: { token: string } };
-    const token = getToken(state);
-    const response = await fetch(API_ENDPOINTS.WIFI_CONFIG_LIST, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
+  async () => {
+    const response = await apiFetch(API_ENDPOINTS.WIFI_CONFIG_LIST);
 
     if (!response.ok) {
       throw new Error('Failed to fetch WiFi configurations');
@@ -202,15 +164,12 @@ export const saveWiFiConfig = createAsyncThunk(
   'devices/saveWiFiConfig',
   async (
     wifiData: { deviceId: string; ssid: string; password: string },
-    { getState, rejectWithValue }
+    { rejectWithValue }
   ) => {
-    const state = getState() as { auth: { token: string } };
-    const token = getToken(state);
-    const response = await fetch(API_ENDPOINTS.WIFI_CONFIG, {
+    const response = await apiFetch(API_ENDPOINTS.WIFI_CONFIG, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify(wifiData),
     });
@@ -235,14 +194,9 @@ export const saveWiFiConfig = createAsyncThunk(
 
 export const deleteWiFiConfig = createAsyncThunk(
   'devices/deleteWiFiConfig',
-  async (deviceId: string, { getState }) => {
-    const state = getState() as { auth: { token: string } };
-    const token = getToken(state);
-    const response = await fetch(API_ENDPOINTS.WIFI_CONFIG_DELETE(deviceId), {
+  async (deviceId: string) => {
+    const response = await apiFetch(API_ENDPOINTS.WIFI_CONFIG_DELETE(deviceId), {
       method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
     });
 
     if (!response.ok) {

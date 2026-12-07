@@ -1,5 +1,6 @@
-import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
+import { createSlice, createAsyncThunk, type PayloadAction } from '@reduxjs/toolkit';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch, clearStoredSession, getAccessToken, getRefreshToken, getStoredUser, storeSession } from '@/lib/apiFetch';
 
 interface User {
   _id: string;
@@ -38,34 +39,24 @@ interface AuthState {
   isAuthenticated: boolean;
 }
 
-// Safe localStorage access
+// Stored session (localStorage) — shared with lib/apiFetch.ts, which reads the same keys on every
+// request. A missing user is never written as the string "undefined".
 const isBrowser = typeof window !== 'undefined';
 
-const getStoredToken = (): string | null => {
-  if (!isBrowser) return null;
-  return localStorage.getItem('token');
+const getStoredToken = (): string | null => getAccessToken();
+
+const saveAuthData = (token: string, user?: User | null, refreshToken?: string | null) => {
+  storeSession({ token, user, refreshToken });
 };
 
-const getStoredUser = (): User | null => {
-  if (!isBrowser) return null;
-  const userStr = localStorage.getItem('user');
-  if (!userStr) return null;
-  try { return JSON.parse(userStr); } catch { return null; }
-};
+const clearAuthData = () => clearStoredSession();
 
-const saveAuthData = (token: string, user: User, refreshToken?: string) => {
-  if (!isBrowser) return;
-  localStorage.setItem('token', token);
-  localStorage.setItem('user', JSON.stringify(user));
-  if (refreshToken) localStorage.setItem('refreshToken', refreshToken);
-};
+/** getCurrentUser rejection reasons that mean the session is gone (state is cleared). */
+const SESSION_GONE = ['SESSION_EXPIRED', 'No token found'];
 
-const clearAuthData = () => {
-  if (!isBrowser) return;
-  localStorage.removeItem('token');
-  localStorage.removeItem('user');
-  localStorage.removeItem('refreshToken');
-};
+/** There is a session to send: the Redux token, or the stored one (before hydration). */
+const hasSession = (getState: () => unknown): boolean =>
+  !!((getState() as { auth: AuthState }).auth.token || getStoredToken());
 
 // Initialize with null to avoid hydration mismatches
 // Auth will be restored from localStorage after client-side mount
@@ -201,59 +192,37 @@ export const googleLogin = createAsyncThunk(
 );
 
 /**
- * Get current user (for session persistence)
+ * Get current user (session validation on load; AuthGuard dispatches it once per token).
+ *
+ * The token comes from Redux or, if Redux has not been hydrated yet, from localStorage — so a
+ * dispatch that runs before setAuthFromStorage still validates the stored session instead of
+ * failing with "No token found" and wiping the token (audit P0-1). An expired access token is
+ * refreshed once by apiFetch (shared with every other request); the fulfilled payload carries the
+ * token actually in use, so Redux never ends up with `token: null` next to a valid session.
+ *   SESSION_EXPIRED  401 / 403 after the refresh attempt → session cleared
+ *   SERVER_ERROR     5xx etc. → session kept (the token is probably still valid)
+ *   NETWORK_ERROR    backend unreachable → session kept
  */
 export const getCurrentUser = createAsyncThunk(
   'auth/getCurrentUser',
   async (_, { getState, rejectWithValue }) => {
+    const state = getState() as { auth: AuthState };
+    if (!state.auth.token && !getStoredToken() && !getRefreshToken()) {
+      return rejectWithValue('No token found');
+    }
     try {
-      const state = getState() as { auth: AuthState };
-      const token = state.auth.token;
-
-      if (!token) {
-        return rejectWithValue('No token found');
-      }
-
-      const response = await fetch(API_ENDPOINTS.ME, {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-        },
-      });
-
-      // Token expired — attempt a silent refresh before giving up
-      if (response.status === 401) {
-        const storedRefresh = isBrowser ? localStorage.getItem('refreshToken') : null;
-        if (storedRefresh) {
-          try {
-            const refreshRes = await fetch(API_ENDPOINTS.AUTH_REFRESH, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ refreshToken: storedRefresh }),
-            });
-            if (refreshRes.ok) {
-              const refreshData = await refreshRes.json();
-              saveAuthData(refreshData.token, refreshData.user, refreshData.refreshToken);
-              return refreshData;
-            }
-          } catch { /* refresh attempt failed, fall through to clear */ }
-        }
+      const response = await apiFetch(API_ENDPOINTS.ME);
+      if (response.status === 401 || response.status === 403) {
         clearAuthData();
         return rejectWithValue('SESSION_EXPIRED');
       }
+      if (!response.ok) return rejectWithValue('SERVER_ERROR');
 
       const data = await response.json();
-
-      if (!response.ok) {
-        clearAuthData();
-        return rejectWithValue('SESSION_EXPIRED');
-      }
-
-      // Update user in localStorage
-      if (isBrowser && data.user) {
-        localStorage.setItem('user', JSON.stringify(data.user));
-      }
-
-      return data;
+      const token = getStoredToken();
+      if (!token || !data?.user) return rejectWithValue('SESSION_EXPIRED');
+      saveAuthData(token, data.user);
+      return { user: data.user as User, token };
     } catch {
       // Network/fetch error — backend may be temporarily unreachable.
       // Do NOT clear localStorage; the token is likely still valid.
@@ -269,16 +238,11 @@ export const updateProfile = createAsyncThunk(
   'auth/updateProfile',
   async (profileData: Partial<Pick<User, 'name' | 'phone' | 'department' | 'village' | 'project' | 'userType' | 'purposeType' | 'purposeDescription'>>, { getState, rejectWithValue }) => {
     try {
-      const state = getState() as { auth: AuthState };
-      const token = state.auth.token;
-      if (!token) return rejectWithValue('Not authenticated');
+      if (!hasSession(getState)) return rejectWithValue('Not authenticated');
 
-      const response = await fetch(API_ENDPOINTS.AUTH_PROFILE, {
+      const response = await apiFetch(API_ENDPOINTS.AUTH_PROFILE, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(profileData),
       });
 
@@ -286,7 +250,8 @@ export const updateProfile = createAsyncThunk(
       if (!response.ok) return rejectWithValue(data.message || 'Update failed');
 
       // Sync updated user to localStorage
-      saveAuthData(token, data.user);
+      const token = getStoredToken();
+      if (token) saveAuthData(token, data.user);
       return data;
     } catch (error) {
       return rejectWithValue(error instanceof Error ? error.message : 'Network error');
@@ -410,13 +375,8 @@ export const setup2FA = createAsyncThunk(
   'auth/setup2FA',
   async (_, { getState, rejectWithValue }) => {
     try {
-      const state = getState() as { auth: AuthState };
-      const token = state.auth.token;
-      if (!token) return rejectWithValue('Not authenticated');
-      const response = await fetch(API_ENDPOINTS.SETUP_2FA, {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` },
-      });
+      if (!hasSession(getState)) return rejectWithValue('Not authenticated');
+      const response = await apiFetch(API_ENDPOINTS.SETUP_2FA, { method: 'POST' });
       const data = await response.json();
       if (!response.ok) return rejectWithValue(data.message || 'Setup failed');
       return data;
@@ -433,12 +393,10 @@ export const verify2FA = createAsyncThunk(
   'auth/verify2FA',
   async (payload: { code: string; backupCodes?: string[] }, { getState, rejectWithValue }) => {
     try {
-      const state = getState() as { auth: AuthState };
-      const token = state.auth.token;
-      if (!token) return rejectWithValue('Not authenticated');
-      const response = await fetch(API_ENDPOINTS.VERIFY_2FA, {
+      if (!hasSession(getState)) return rejectWithValue('Not authenticated');
+      const response = await apiFetch(API_ENDPOINTS.VERIFY_2FA, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
       const data = await response.json();
@@ -458,12 +416,10 @@ export const disable2FA = createAsyncThunk(
   'auth/disable2FA',
   async (payload: { password: string; code?: string }, { getState, rejectWithValue }) => {
     try {
-      const state = getState() as { auth: AuthState };
-      const token = state.auth.token;
-      if (!token) return rejectWithValue('Not authenticated');
-      const response = await fetch(API_ENDPOINTS.DISABLE_2FA, {
+      if (!hasSession(getState)) return rejectWithValue('Not authenticated');
+      const response = await apiFetch(API_ENDPOINTS.DISABLE_2FA, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
       const data = await response.json();
@@ -483,16 +439,12 @@ export const updatePassword = createAsyncThunk(
   'auth/updatePassword',
   async (payload: { currentPassword: string; newPassword: string }, { getState, rejectWithValue }) => {
     try {
-      const state = getState() as { auth: AuthState };
-      const token = state.auth.token;
-      if (!token) return rejectWithValue('Not authenticated');
+      if (!hasSession(getState)) return rejectWithValue('Not authenticated');
 
-      const response = await fetch(API_ENDPOINTS.AUTH_PASSWORD, {
+      // A wrong current password is a 401 without a session code: apiFetch returns it unchanged.
+      const response = await apiFetch(API_ENDPOINTS.AUTH_PASSWORD, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
 
@@ -506,23 +458,25 @@ export const updatePassword = createAsyncThunk(
 );
 
 /**
- * Logout — revokes refresh token server-side then clears local state
+ * Logout — revokes the refresh token server-side, then clears local state.
+ * POST /api/auth/logout needs no valid access token (the refresh token is the credential), so an
+ * expired session still revokes its refresh token. Plain fetch: logging out never refreshes.
  */
 export const logoutUser = createAsyncThunk(
   'auth/logoutUser',
   async (_, { getState, dispatch }) => {
     const state = getState() as { auth: AuthState };
-    const token = state.auth.token;
-    if (token) {
+    const token = state.auth.token || getStoredToken();
+    const refreshToken = getRefreshToken();
+    if (token || refreshToken) {
       try {
-        const storedRefresh = isBrowser ? localStorage.getItem('refreshToken') : null;
         await fetch(API_ENDPOINTS.LOGOUT, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`,
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
-          body: JSON.stringify({ refreshToken: storedRefresh }),
+          body: JSON.stringify({ refreshToken }),
         });
       } catch { /* ignore network errors — always clear local state */ }
     }
@@ -545,12 +499,23 @@ const authSlice = createSlice({
       state.error = null;
     },
     setAuthFromStorage: (state) => {
-      // Restore auth from localStorage (for page refresh)
+      // Restore auth from localStorage (for page refresh). A token without a readable user (e.g.
+      // the "undefined" an older refresh wrote) still restores the token: AuthGuard then validates
+      // it with getCurrentUser, which brings the user back, instead of leaving a stuck session.
       const token = getStoredToken();
-      const user = getStoredUser();
-      if (token && user) {
-        state.token = token;
+      if (!token) return;
+      state.token = token;
+      const user = getStoredUser() as User | null;
+      if (user) {
         state.user = user;
+        state.isAuthenticated = true;
+      }
+    },
+    /** lib/apiFetch.ts refreshed the session (registered in components/Providers.tsx). */
+    sessionRefreshed: (state, action: PayloadAction<{ token: string; user?: Record<string, unknown> | null }>) => {
+      state.token = action.payload.token;
+      if (action.payload.user) {
+        state.user = action.payload.user as unknown as User;
         state.isAuthenticated = true;
       }
     },
@@ -636,14 +601,16 @@ const authSlice = createSlice({
       .addCase(getCurrentUser.fulfilled, (state, action) => {
         state.loading = false;
         state.user = action.payload.user;
+        // The token the server just accepted (possibly refreshed): never leave Redux at null.
+        state.token = action.payload.token;
         state.isAuthenticated = true;
         state.error = null;
       })
       .addCase(getCurrentUser.rejected, (state, action) => {
         state.loading = false; // Always clear loading, even on network errors
-        // Only clear auth state on real auth failures (expired/invalid token).
-        // For network errors the token may still be valid — keep the user logged in.
-        if (action.payload !== 'NETWORK_ERROR') {
+        // Only clear auth state when the session is really gone (expired / revoked / no token
+        // anywhere). Network and server errors keep the user logged in.
+        if (SESSION_GONE.includes(action.payload as string)) {
           state.user = null;
           state.token = null;
           state.isAuthenticated = false;
@@ -759,5 +726,5 @@ const authSlice = createSlice({
   },
 });
 
-export const { logout, clearError, setAuthFromStorage } = authSlice.actions;
+export const { logout, clearError, setAuthFromStorage, sessionRefreshed } = authSlice.actions;
 export default authSlice.reducer;

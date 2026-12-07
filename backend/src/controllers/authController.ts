@@ -17,6 +17,7 @@ import {
   signAccessToken,
   signRefreshToken,
   signTotpChallengeToken,
+  verifyAccessToken,
   verifyRefreshToken,
   verifyTotpChallengeToken,
   TokenError,
@@ -856,6 +857,8 @@ export const resetPassword = async (req: Request, res: Response) => {
 /**
  * POST /api/auth/refresh
  * Validates refresh token, issues new access + refresh tokens (rolling).
+ * Returns `{ token, refreshToken, user }`: the client stores all three, so a refreshed session has
+ * the same user object (role, page and module lists) as GET /api/auth/me.
  */
 export const refreshTokens = async (req: Request, res: Response) => {
   try {
@@ -904,8 +907,11 @@ export const refreshTokens = async (req: Request, res: Response) => {
     const newAccess = generateAccessToken(user._id.toString());
     const newRawRefresh = generateRefreshToken(user._id.toString());
     await attachRefreshToken(user, newRawRefresh);
+    // Same normalization as GET /me, so the returned user matches what /me would return.
+    await ensureUserDefaults(user);
+    await enforceSuperAdminIfNeeded(user);
 
-    res.json({ success: true, token: newAccess, refreshToken: newRawRefresh });
+    res.json({ success: true, token: newAccess, refreshToken: newRawRefresh, user: buildUserResponse(user) });
   } catch (error) {
     console.error('Refresh token error:', error);
     res.status(500).json({ error: 'Refresh failed', message: 'An error occurred while refreshing your session' });
@@ -1203,21 +1209,53 @@ export const updatePassword = async (req: Request, res: Response) => {
 
 // ─── Logout ───────────────────────────────────────────────────────────────────
 
+/** User of a still-valid access token in the Authorization header, or null. Never rejects. */
+async function accessTokenUser(req: Request): Promise<any | null> {
+  const header = req.header('Authorization');
+  if (!header?.startsWith('Bearer ')) return null;
+  try {
+    return await User.findById(verifyAccessToken(header.slice(7)).userId);
+  } catch {
+    return null;   // expired, forged or wrong type: logout still proceeds
+  }
+}
+
+/**
+ * POST /api/auth/logout   { refreshToken? }   — public route (no `auth` middleware)
+ *
+ * Revokes the given refresh token even when the access token has already expired or is missing:
+ * an expired session must still be able to end its refresh token. Holding the raw refresh token is
+ * what authorizes revoking it, so the token's own (verified) subject decides whose list it is
+ * removed from. An expired / forged refresh token identifies no one and revokes nothing (a stored
+ * entry expires with its token). A valid access token only attributes the audit entry when no
+ * refresh token identifies the user. Always 200: logout is idempotent and the client clears its
+ * session either way.
+ */
 export const logout = async (req: Request, res: Response) => {
   try {
-    // Optionally revoke the specific refresh token if sent
-    const { refreshToken } = req.body;
-    if (refreshToken) {
-      const user = await User.findById(req.user._id);
-      if (user) {
-        const incomingHash = hashToken(refreshToken);
-        user.refreshTokens = user.refreshTokens.filter(t => t.token !== incomingHash);
-        await user.save();
+    const raw = req.body?.refreshToken;
+    let user: any = null;
+    let revoked = false;
+    if (typeof raw === 'string' && raw.length > 0) {
+      let userId: string | null = null;
+      try { userId = verifyRefreshToken(raw).userId; } catch { userId = null; }
+      if (userId) {
+        user = await User.findById(userId);
+        if (user) {
+          const incomingHash = hashToken(raw);
+          const before = user.refreshTokens.length;
+          user.refreshTokens = user.refreshTokens.filter((t: { token: string }) => t.token !== incomingHash);
+          revoked = user.refreshTokens.length < before;
+          if (revoked) await user.save();
+        }
       }
     }
-    auditAuth(req, req.user, 'LOGOUT');
-    res.json({ success: true, message: 'Logged out successfully' });
+    if (!user) user = await accessTokenUser(req);
+    // `sessionRevoked`, not "...Token...": the audit sanitizer redacts any key containing "token".
+    if (user) auditAuth(req, user, 'LOGOUT', { sessionRevoked: revoked });
+    res.json({ success: true, message: 'Logged out successfully', revoked });
   } catch (error) {
+    console.error('Logout error:', error);
     res.status(500).json({ error: 'Logout failed', message: 'An error occurred while logging out' });
   }
 };

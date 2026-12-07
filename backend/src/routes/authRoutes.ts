@@ -8,7 +8,7 @@ import {
   setup2FA, verify2FA, disable2FA, login2FA,
 } from '../controllers/authController';
 import { auth } from '../middleware/auth';
-import { authLimiter, strictAuthLimiter, refreshLimiter } from '../middleware/rateLimiter';
+import { authLimiter, strictAuthLimiter, refreshLimiter, logoutLimiter } from '../middleware/rateLimiter';
 
 const router = express.Router();
 
@@ -29,6 +29,11 @@ router.post('/reset-password',  strictAuthLimiter, resetPassword);
 // ── Public — Token refresh ────────────────────────────────────────────────────
 router.post('/refresh',        refreshLimiter,    refreshTokens);
 
+// ── Public — Logout ───────────────────────────────────────────────────────────
+// No `auth`: an expired access token must not stop the refresh token from being revoked.
+// The refresh token in the body is the credential (see authController.logout).
+router.post('/logout',         logoutLimiter,     logout);
+
 // ── Public — 2FA login challenge ──────────────────────────────────────────────
 router.post('/login-2fa',      authLimiter,       login2FA);
 
@@ -36,7 +41,6 @@ router.post('/login-2fa',      authLimiter,       login2FA);
 router.get('/me',              auth, getMe);
 router.put('/profile',         auth, updateProfile);
 router.put('/password',        auth, updatePassword);
-router.post('/logout',         auth, logout);
 
 // Protected — phone OTP (requires JWT so we know which user to update)
 router.post('/send-phone-otp', auth, authLimiter, sendOTP);

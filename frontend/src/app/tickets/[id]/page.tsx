@@ -2,13 +2,12 @@
 
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { useSelector } from 'react-redux';
 import { motion, AnimatePresence } from 'framer-motion';
 import { MainLayout } from '@/components/MainLayout';
 import { RoleBadge } from '@/components/RoleBadge';
 import { useRole } from '@/hooks/useRole';
-import { RootState } from '@/store/store';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 import { STAGE_CONFIG, WorkflowStage, TicketPriority, TicketCategory, TicketSummary } from '../shared';
 import {
   ArrowLeft, CheckCircle, AlertTriangle, Loader2,
@@ -19,6 +18,9 @@ import {
   StickyNote, UserCheck, RefreshCw
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+
+/** JSON request headers. apiFetch adds the Authorization header (current token, shared refresh on 401). */
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -288,9 +290,8 @@ function TimelineView({ ticket }: { ticket: TicketDetail }) {
 
 // ─── Action Panel ─────────────────────────────────────────────────────────────
 
-function ActionPanel({ ticket, token, onUpdated, showToast }: {
+function ActionPanel({ ticket, onUpdated, showToast }: {
   ticket: TicketDetail;
-  token: string | null;
   onUpdated: (t: TicketDetail) => void;
   showToast: (msg: string, type?: 'success' | 'error') => void;
 }) {
@@ -314,15 +315,10 @@ function ActionPanel({ ticket, token, onUpdated, showToast }: {
 
   const isTerminal = ticket.stage === 'completed' || ticket.stage === 'rejected';
 
-  const authHeaders = useMemo(() => ({
-    Authorization: `Bearer ${token}`,
-    'Content-Type': 'application/json',
-  }), [token]);
-
   const doAction = async (endpoint: string, body: Record<string, string>, action: string) => {
     setLoading(action);
     try {
-      const res = await fetch(endpoint, { method: 'POST', headers: authHeaders, body: JSON.stringify(body) });
+      const res = await apiFetch(endpoint, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) });
       const d = await res.json();
       if (!res.ok) throw new Error(d.message || 'Failed');
       onUpdated(d.ticket ?? d);
@@ -478,7 +474,6 @@ export default function TicketDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const { isAdminRole, isSuperAdmin, role } = useRole();
-  const token = useSelector((s: RootState) => s.auth.token);
 
   const [ticket, setTicket] = useState<TicketDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -496,11 +491,6 @@ export default function TicketDetailPage() {
   const [assignSaving, setAssignSaving] = useState(false);
   const [showAssign, setShowAssign] = useState(false);
 
-  const authHeaders = useMemo(() => ({
-    Authorization: `Bearer ${token}`,
-    'Content-Type': 'application/json',
-  }), [token]);
-
   const showToast = useCallback((msg: string, type: 'success' | 'error' = 'success') => {
     setToast({ msg, type });
     setTimeout(() => setToast(null), 3500);
@@ -511,7 +501,7 @@ export default function TicketDetailPage() {
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(API_ENDPOINTS.TICKET_DETAIL(params.id), { headers: authHeaders });
+      const res = await apiFetch(API_ENDPOINTS.TICKET_DETAIL(params.id), { headers: JSON_HEADERS });
       const d = await res.json();
       if (!res.ok) throw new Error(d.message || 'Ticket not found');
       setTicket(d.ticket);
@@ -520,7 +510,7 @@ export default function TicketDetailPage() {
     } finally {
       setLoading(false);
     }
-  }, [params.id, authHeaders]);
+  }, [params.id]);
 
   useEffect(() => { fetchTicket(); }, [fetchTicket]);
 
@@ -528,9 +518,9 @@ export default function TicketDetailPage() {
     if (!noteText.trim() || !ticket) return;
     setNoteSaving(true);
     try {
-      const res = await fetch(API_ENDPOINTS.TICKET_NOTE(ticket._id), {
+      const res = await apiFetch(API_ENDPOINTS.TICKET_NOTE(ticket._id), {
         method: 'POST',
-        headers: authHeaders,
+        headers: JSON_HEADERS,
         body: JSON.stringify({ content: noteText.trim() }),
       });
       const d = await res.json();
@@ -543,25 +533,25 @@ export default function TicketDetailPage() {
     } finally {
       setNoteSaving(false);
     }
-  }, [noteText, ticket, authHeaders, showToast]);
+  }, [noteText, ticket, showToast]);
 
   const fetchAssignUsers = useCallback(async () => {
     try {
-      const res = await fetch(`${API_ENDPOINTS.ADMIN_USERS}?limit=100`, { headers: authHeaders });
+      const res = await apiFetch(`${API_ENDPOINTS.ADMIN_USERS}?limit=100`, { headers: JSON_HEADERS });
       if (res.ok) {
         const d = await res.json();
         setAssignUsers(d.users ?? []);
       }
     } catch { /* silently ignore */ }
-  }, [authHeaders]);
+  }, []);
 
   const doAssign = useCallback(async (userId: string | null) => {
     if (!ticket) return;
     setAssignSaving(true);
     try {
-      const res = await fetch(API_ENDPOINTS.TICKET_ASSIGN(ticket._id), {
+      const res = await apiFetch(API_ENDPOINTS.TICKET_ASSIGN(ticket._id), {
         method: 'PATCH',
-        headers: authHeaders,
+        headers: JSON_HEADERS,
         body: JSON.stringify({ assignedTo: userId }),
       });
       const d = await res.json();
@@ -574,7 +564,7 @@ export default function TicketDetailPage() {
     } finally {
       setAssignSaving(false);
     }
-  }, [ticket, authHeaders, showToast]);
+  }, [ticket, showToast]);
 
   if (loading) {
     return (
@@ -763,7 +753,7 @@ export default function TicketDetailPage() {
             )}
 
             {/* Action panel */}
-            <ActionPanel ticket={ticket} token={token} onUpdated={setTicket} showToast={showToast} />
+            <ActionPanel ticket={ticket} onUpdated={setTicket} showToast={showToast} />
           </div>
 
           {/* Right: timeline + documents */}

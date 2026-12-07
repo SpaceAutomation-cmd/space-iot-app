@@ -2,13 +2,13 @@
 
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { useSelector } from 'react-redux';
-import { RootState } from '@/store/store';
-import { API_ENDPOINTS, SOCKET_CONFIG } from '@/lib/config';
+import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
+import { createAuthenticatedSocket } from '@/lib/socket';
 import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
 import { CONTROL_DENIED_HINT } from '@/lib/equipmentControl';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, ReferenceLine } from 'recharts';
-import { io, Socket } from 'socket.io-client';
+import type { Socket } from 'socket.io-client';
 import { ArrowLeft, Download, RefreshCw, Wifi, WifiOff, Activity, RotateCcw, Settings, ChevronDown, ChevronUp, Save, AlertCircle, X } from 'lucide-react';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -37,6 +37,9 @@ interface DataPoint {
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+/** JSON request headers. apiFetch adds the Authorization header (current token, shared refresh on 401). */
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 function rssiInfo(rssi: number) {
   if (rssi >= -60) return { text: 'Excellent', color: '#22c55e' };
@@ -82,7 +85,6 @@ export default function DeviceScadaPage() {
   const { id }  = useParams<{ id: string }>();
   const canControl = useCanControlEquipment();   // UI hint; the backend enforces control roles
   const router  = useRouter();
-  const token   = useSelector((s: RootState) => s.auth.token);
 
   const [device,       setDevice]       = useState<DeviceInfo | null>(null);
   const [history,      setHistory]      = useState<DataPoint[]>([]);
@@ -120,18 +122,6 @@ export default function DeviceScadaPage() {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevRelays  = useRef<boolean[]>([]);               // for optimistic rollback
 
-  // Read token from localStorage directly to avoid Redux hydration race condition
-  const getToken = useCallback(() =>
-    token || (typeof window !== 'undefined' ? localStorage.getItem('token') : null),
-  [token]);
-
-  const headers = useCallback((): Record<string, string> => {
-    const t = getToken();
-    return {
-      'Content-Type': 'application/json',
-      ...(t ? { Authorization: `Bearer ${t}` } : {}),
-    };
-  }, [getToken]);
 
   // ── Live "last seen" clock ────────────────────────────────────────────────
   useEffect(() => {
@@ -144,8 +134,8 @@ export default function DeviceScadaPage() {
     if (!id) return;
     try {
       const [devRes, histRes] = await Promise.all([
-        fetch(API_ENDPOINTS.DEVICE_DETAIL(id),   { headers: headers() }),
-        fetch(`${API_ENDPOINTS.DEVICE_HISTORY(id)}?limit=120`, { headers: headers() }),
+        apiFetch(API_ENDPOINTS.DEVICE_DETAIL(id)),
+        apiFetch(`${API_ENDPOINTS.DEVICE_HISTORY(id)}?limit=120`),
       ]);
       if (devRes.ok) {
         const dev: DeviceInfo = await devRes.json();
@@ -175,18 +165,15 @@ export default function DeviceScadaPage() {
     } finally {
       setLoading(false);
     }
-  }, [id, headers]);
+  }, [id]);
 
   useEffect(() => { loadDevice(); }, [loadDevice]);
 
   // ── Socket.io ─────────────────────────────────────────────────────────────
   useEffect(() => {
     if (!id) return;
-    const t = getToken();
-    const socket = io(SOCKET_CONFIG.URL, {
-      ...SOCKET_CONFIG.OPTIONS,
-      auth: t ? { token: t } : undefined,
-    });
+    // lib/socket keeps socket.auth in step with refreshed access tokens.
+    const socket = createAuthenticatedSocket();
     socketRef.current = socket;
 
     // Live data arrives only in the ownership-checked device room; (re)join on every connect.
@@ -222,19 +209,19 @@ export default function DeviceScadaPage() {
       socket.emit('leaveDevice', id);
       socket.disconnect();
     };
-  }, [id, getToken]);
+  }, [id]);
 
   // ── Control ───────────────────────────────────────────────────────────────
   const sendControl = useCallback(async (payload: Record<string, unknown>) => {
     if (!id) return;
     if (!canControl) return false;   // controls are disabled for this role; never send
-    const res = await fetch(API_ENDPOINTS.DEVICE_CONTROL(id), {
+    const res = await apiFetch(API_ENDPOINTS.DEVICE_CONTROL(id), {
       method: 'POST',
-      headers: headers(),
+      headers: JSON_HEADERS,
       body: JSON.stringify(payload),
     }).catch(() => null);
     return res?.ok ?? false;
-  }, [id, headers, canControl]);
+  }, [id, canControl]);
 
   const toggleRelay = async (i: number) => {
     if (pendingRelay !== null) return;
@@ -277,9 +264,9 @@ export default function DeviceScadaPage() {
     if (!id) return;
     setSettingsSaving(true);
     try {
-      const res = await fetch(API_ENDPOINTS.DEVICE_DETAIL(id), {
+      const res = await apiFetch(API_ENDPOINTS.DEVICE_DETAIL(id), {
         method: 'PUT',
-        headers: headers(),
+        headers: JSON_HEADERS,
         body: JSON.stringify({
           name: editName.trim() || device?.name,
           relayLabels: editRelayLabels,

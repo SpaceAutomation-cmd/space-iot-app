@@ -36,6 +36,7 @@ import {
 import { AppDispatch, RootState } from '@/store/store';
 import { createAuthenticatedSocket } from '@/lib/socket';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 import { useSocketTTN } from '@/hooks/useSocketTTN';
 import {
   Activity,
@@ -799,7 +800,6 @@ export default function ManifoldDetailPage() {
     if (!selectedTTNApp || !selectedTTNDevice) return;
     setDlLoading(true);
     try {
-      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
       const params = new URLSearchParams({
         deviceId: selectedTTNDevice.deviceId,
         eventType: 'uplink',
@@ -808,7 +808,7 @@ export default function ManifoldDetailPage() {
       if (dlFrom) params.set('startDate', new Date(dlFrom).toISOString());
       if (dlTo) params.set('endDate', new Date(dlTo + 'T23:59:59').toISOString());
       const url = `${API_ENDPOINTS.TTN_LOGS_EXPORT(selectedTTNApp.applicationId)}?${params.toString()}`;
-      const resp = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      const resp = await apiFetch(url);
       if (!resp.ok) throw new Error('Export failed');
       const blob = await resp.blob();
       const blobUrl = URL.createObjectURL(blob);

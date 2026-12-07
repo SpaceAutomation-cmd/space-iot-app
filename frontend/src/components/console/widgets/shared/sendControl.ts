@@ -1,5 +1,6 @@
 import type { ConsoleWidget } from '@/store/slices/consoleSlice';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 
 /**
  * Sends a control command for a widget based on its onPress configuration.
@@ -13,15 +14,11 @@ export async function sendWidgetControl(
   const op = widget.onPress;
   if (!op || op.apiType === 'none') return;
 
-  const token =
-    typeof window !== 'undefined' ? (localStorage.getItem('token') ?? '') : '';
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
+  // apiFetch adds the Authorization header (and refreshes an expired session once).
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
 
   if (op.apiType === 'mqtt' && op.mqttDeviceId) {
-    const res = await fetch(API_ENDPOINTS.DEVICE_CONTROL(op.mqttDeviceId), {
+    const res = await apiFetch(API_ENDPOINTS.DEVICE_CONTROL(op.mqttDeviceId), {
       method: 'POST',
       headers,
       body: JSON.stringify({ value }),
@@ -37,7 +34,7 @@ export async function sendWidgetControl(
     // Clamp value to valid single-byte range (0-255) before btoa encoding
     const byteVal = Math.max(0, Math.min(255, Math.round(Number(value))));
     const payload = btoa(String.fromCharCode(byteVal));
-    const res = await fetch(
+    const res = await apiFetch(
       API_ENDPOINTS.TTN_SEND_DOWNLINK(op.ttnAppId, op.ttnDeviceId),
       {
         method: 'POST',
@@ -53,7 +50,7 @@ export async function sendWidgetControl(
   }
 
   if (op.apiType === 'valve' && op.valveId) {
-    const res = await fetch(API_ENDPOINTS.VALVE_COMMAND(op.valveId), {
+    const res = await apiFetch(API_ENDPOINTS.VALVE_COMMAND(op.valveId), {
       method: 'POST',
       headers,
       body: JSON.stringify({ action: op.valveAction ?? 'ON' }),

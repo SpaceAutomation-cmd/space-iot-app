@@ -10,6 +10,7 @@ import { Card } from '@/components/ui/card';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Wifi, Key, Lock, Check, AlertCircle, Copy, Trash2, Cpu, ChevronRight, Settings, Plus, Signal, RefreshCw } from 'lucide-react';
 import { API_BASE_URL, API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 
 interface WiFiConfigResponse {
   success: boolean;
@@ -50,18 +51,13 @@ export default function WiFiConfigPage() {
   const [loadingConfigs, setLoadingConfigs] = useState(true);
   const [selectedConfig, setSelectedConfig] = useState<WiFiConfigItem | null>(null);
 
-  const { token, isAuthenticated } = useSelector((state: RootState) => state.auth);
+  const { isAuthenticated } = useSelector((state: RootState) => state.auth);
   const router = useRouter();
 
   const fetchConfigs = useCallback(async () => {
     try {
       setLoadingConfigs(true);
-      const response = await fetch(`${API_BASE_URL}/api/device/wifi/list`, {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
+      const response = await apiFetch(`${API_BASE_URL}/api/device/wifi/list`);
 
       if (response.ok) {
         const data = await response.json();
@@ -72,7 +68,7 @@ export default function WiFiConfigPage() {
     } finally {
       setLoadingConfigs(false);
     }
-  }, [token]);
+  }, []);
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -90,12 +86,9 @@ export default function WiFiConfigPage() {
     setResponseData(null);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/device/wifi`, {
+      const response = await apiFetch(`${API_BASE_URL}/api/device/wifi`, {
         method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ deviceId, ssid, password }),
       });
 
@@ -131,9 +124,9 @@ export default function WiFiConfigPage() {
     setError('');
     setResponseData(null);
     try {
-      const response = await fetch(API_ENDPOINTS.WIFI_CONFIG_ROTATE_KEY(targetId), {
+      const response = await apiFetch(API_ENDPOINTS.WIFI_CONFIG_ROTATE_KEY(targetId), {
         method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: '{}',
       });
       const data = await response.json().catch(() => ({}));
@@ -151,12 +144,7 @@ export default function WiFiConfigPage() {
     }
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/device/wifi/${deviceId}`, {
-        method: 'DELETE',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-        },
-      });
+      const response = await apiFetch(`${API_BASE_URL}/api/device/wifi/${deviceId}`, { method: 'DELETE' });
 
       if (response.ok) {
         fetchConfigs();

@@ -1,4 +1,5 @@
 import { createSlice, createAsyncThunk, PayloadAction } from '@reduxjs/toolkit';
+import { apiFetch } from '@/lib/apiFetch';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
@@ -124,32 +125,21 @@ const initialState: DashboardState = {
   error: null,
 };
 
-// Helper to get auth token
-const getAuthHeaders = (): Record<string, string> => {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (typeof window !== 'undefined') {
-    const token = localStorage.getItem('token');
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-  }
-  return headers;
-};
+// JSON request headers; lib/apiFetch.ts adds the Authorization header (and refreshes on 401).
+const jsonHeaders = (): Record<string, string> => ({ 'Content-Type': 'application/json' });
 
 // Thunks
 export const fetchDashboardStats = createAsyncThunk(
   'dashboard/fetchStats',
   async (_, { rejectWithValue }) => {
     try {
-      const headers = getAuthHeaders();
+      const headers = jsonHeaders();
       console.log('fetchDashboardStats - headers:', headers);
 
       // Fetch devices and manifolds in parallel
       const [devicesRes, manifoldsRes] = await Promise.all([
-        fetch(`${API_BASE_URL}/api/devices`, { headers }),
-        fetch(`${API_BASE_URL}/api/manifolds`, { headers }),
+        apiFetch(`${API_BASE_URL}/api/devices`, { headers }),
+        apiFetch(`${API_BASE_URL}/api/manifolds`, { headers }),
       ]);
 
       console.log('fetchDashboardStats - devicesRes.ok:', devicesRes.ok, 'status:', devicesRes.status);
@@ -182,9 +172,9 @@ export const fetchDashboardStats = createAsyncThunk(
 
       for (const manifold of manifolds) {
         try {
-          const valvesRes = await fetch(
+          const valvesRes = await apiFetch(
             `${API_BASE_URL}/api/valves/manifold/${manifold._id}`,
-            { headers: getAuthHeaders() }
+            { headers: jsonHeaders() }
           );
           if (valvesRes.ok) {
             const valves: ValveResponse[] = await valvesRes.json();
@@ -220,8 +210,8 @@ export const fetchAnalytics = createAsyncThunk(
   async (_, { rejectWithValue }) => {
     try {
       const [devicesRes, manifoldsRes] = await Promise.all([
-        fetch(`${API_BASE_URL}/api/devices`, { headers: getAuthHeaders() }),
-        fetch(`${API_BASE_URL}/api/manifolds`, { headers: getAuthHeaders() }),
+        apiFetch(`${API_BASE_URL}/api/devices`, { headers: jsonHeaders() }),
+        apiFetch(`${API_BASE_URL}/api/manifolds`, { headers: jsonHeaders() }),
       ]);
 
       const devices = devicesRes.ok ? await devicesRes.json() : [];
@@ -259,9 +249,9 @@ export const fetchAnalytics = createAsyncThunk(
 
       for (const manifold of manifolds) {
         try {
-          const valvesRes = await fetch(
+          const valvesRes = await apiFetch(
             `${API_BASE_URL}/api/valves/manifold/${manifold._id}`,
-            { headers: getAuthHeaders() }
+            { headers: jsonHeaders() }
           );
           if (valvesRes.ok) {
             const valves: ValveResponse[] = await valvesRes.json();
@@ -300,8 +290,8 @@ export const fetchAlerts = createAsyncThunk(
   'dashboard/fetchAlerts',
   async (_, { rejectWithValue }) => {
     try {
-      const manifoldsRes = await fetch(`${API_BASE_URL}/api/manifolds`, {
-        headers: getAuthHeaders(),
+      const manifoldsRes = await apiFetch(`${API_BASE_URL}/api/manifolds`, {
+        headers: jsonHeaders(),
       });
 
       if (!manifoldsRes.ok) {
@@ -313,9 +303,9 @@ export const fetchAlerts = createAsyncThunk(
 
       for (const manifold of manifolds) {
         try {
-          const valvesRes = await fetch(
+          const valvesRes = await apiFetch(
             `${API_BASE_URL}/api/valves/manifold/${manifold._id}`,
-            { headers: getAuthHeaders() }
+            { headers: jsonHeaders() }
           );
           if (valvesRes.ok) {
             const valves: ValveResponse[] = await valvesRes.json();

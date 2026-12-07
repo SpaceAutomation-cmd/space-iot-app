@@ -1,5 +1,6 @@
 import { createSlice, createAsyncThunk, PayloadAction } from '@reduxjs/toolkit';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 
 // Interfaces
 export interface TTNApplication {
@@ -258,27 +259,16 @@ const initialState: TTNState = {
   success: null,
 };
 
-// Helper to get auth headers
-const getAuthHeaders = (): Record<string, string> => {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (typeof window !== 'undefined') {
-    const token = localStorage.getItem('token');
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-  }
-  return headers;
-};
+// JSON request headers; lib/apiFetch.ts adds the Authorization header (and refreshes on 401).
+const jsonHeaders = (): Record<string, string> => ({ 'Content-Type': 'application/json' });
 
 // Async Thunks
 export const fetchTTNApplications = createAsyncThunk(
   'ttn/fetchApplications',
   async (_, { rejectWithValue }) => {
     try {
-      const response = await fetch(API_ENDPOINTS.TTN_APPLICATIONS, {
-        headers: getAuthHeaders(),
+      const response = await apiFetch(API_ENDPOINTS.TTN_APPLICATIONS, {
+        headers: jsonHeaders(),
       });
       if (!response.ok) throw new Error('Failed to fetch applications');
       return await response.json();
@@ -295,9 +285,9 @@ export const createTTNApplication = createAsyncThunk(
     { rejectWithValue }
   ) => {
     try {
-      const response = await fetch(API_ENDPOINTS.TTN_APPLICATIONS, {
+      const response = await apiFetch(API_ENDPOINTS.TTN_APPLICATIONS, {
         method: 'POST',
-        headers: getAuthHeaders(),
+        headers: jsonHeaders(),
         body: JSON.stringify(data),
       });
       if (!response.ok) {
@@ -315,9 +305,9 @@ export const deleteTTNApplication = createAsyncThunk(
   'ttn/deleteApplication',
   async (id: string, { rejectWithValue }) => {
     try {
-      const response = await fetch(API_ENDPOINTS.TTN_APPLICATION_DETAIL(id), {
+      const response = await apiFetch(API_ENDPOINTS.TTN_APPLICATION_DETAIL(id), {
         method: 'DELETE',
-        headers: getAuthHeaders(),
+        headers: jsonHeaders(),
       });
       if (!response.ok) throw new Error('Failed to delete application');
       return id;
@@ -331,9 +321,9 @@ export const syncTTNDevices = createAsyncThunk(
   'ttn/syncDevices',
   async ({ applicationId }: { applicationId: string }, { rejectWithValue }) => {
     try {
-      const response = await fetch(API_ENDPOINTS.TTN_SYNC_DEVICES(applicationId), {
+      const response = await apiFetch(API_ENDPOINTS.TTN_SYNC_DEVICES(applicationId), {
         method: 'POST',
-        headers: getAuthHeaders(),
+        headers: jsonHeaders(),
         body: JSON.stringify({ applicationId }),
       });
       if (!response.ok) {
@@ -351,8 +341,8 @@ export const fetchTTNDevices = createAsyncThunk(
   'ttn/fetchDevices',
   async (applicationId: string, { rejectWithValue }) => {
     try {
-      const response = await fetch(API_ENDPOINTS.TTN_DEVICES(applicationId), {
-        headers: getAuthHeaders(),
+      const response = await apiFetch(API_ENDPOINTS.TTN_DEVICES(applicationId), {
+        headers: jsonHeaders(),
       });
       if (!response.ok) throw new Error('Failed to fetch devices');
       return await response.json();
@@ -370,9 +360,9 @@ export const updateTTNDevice = createAsyncThunk(
   ) => {
     try {
       const { applicationId, deviceId, ...body } = data;
-      const response = await fetch(API_ENDPOINTS.TTN_UPDATE_DEVICE(applicationId, deviceId), {
+      const response = await apiFetch(API_ENDPOINTS.TTN_UPDATE_DEVICE(applicationId, deviceId), {
         method: 'PUT',
-        headers: getAuthHeaders(),
+        headers: jsonHeaders(),
         body: JSON.stringify(body),
       });
       if (!response.ok) {
@@ -414,7 +404,7 @@ export const fetchTTNUplinks = createAsyncThunk(
       if (startDate) params.set('startDate', startDate);
       if (endDate) params.set('endDate', endDate);
       const url = `${API_ENDPOINTS.TTN_UPLINKS(applicationId)}?${params.toString()}`;
-      const response = await fetch(url, { headers: getAuthHeaders() });
+      const response = await apiFetch(url, { headers: jsonHeaders() });
       if (!response.ok) throw new Error('Failed to fetch uplinks');
       const data = await response.json();
       return data.uplinks || [];
@@ -449,7 +439,7 @@ export const fetchTTNDownlinks = createAsyncThunk(
       if (startDate) params.set('startDate', startDate);
       if (endDate) params.set('endDate', endDate);
       const url = `${API_ENDPOINTS.TTN_DOWNLINKS(applicationId)}?${params.toString()}`;
-      const response = await fetch(url, { headers: getAuthHeaders() });
+      const response = await apiFetch(url, { headers: jsonHeaders() });
       if (!response.ok) throw new Error('Failed to fetch downlinks');
       const data = await response.json();
       return data.downlinks || [];
@@ -480,9 +470,9 @@ export const sendTTNDownlink = createAsyncThunk(
     { rejectWithValue }
   ) => {
     try {
-      const response = await fetch(API_ENDPOINTS.TTN_SEND_DOWNLINK(applicationId, deviceId), {
+      const response = await apiFetch(API_ENDPOINTS.TTN_SEND_DOWNLINK(applicationId, deviceId), {
         method: 'POST',
-        headers: getAuthHeaders(),
+        headers: jsonHeaders(),
         body: JSON.stringify({ fPort, payload, confirmed, priority }),
       });
       if (!response.ok) {
@@ -512,8 +502,8 @@ export const fetchTTNStats = createAsyncThunk(
       params.set('period', period);
       if (startDate) params.set('startDate', startDate);
       if (endDate) params.set('endDate', endDate);
-      const response = await fetch(`${API_ENDPOINTS.TTN_STATS(applicationId)}?${params.toString()}`, {
-        headers: getAuthHeaders(),
+      const response = await apiFetch(`${API_ENDPOINTS.TTN_STATS(applicationId)}?${params.toString()}`, {
+        headers: jsonHeaders(),
       });
       if (!response.ok) throw new Error('Failed to fetch stats');
       return await response.json();
@@ -527,8 +517,8 @@ export const fetchTTNGateways = createAsyncThunk(
   'ttn/fetchGateways',
   async (applicationId: string, { rejectWithValue }) => {
     try {
-      const response = await fetch(API_ENDPOINTS.TTN_GATEWAYS(applicationId), {
-        headers: getAuthHeaders(),
+      const response = await apiFetch(API_ENDPOINTS.TTN_GATEWAYS(applicationId), {
+        headers: jsonHeaders(),
       });
       if (!response.ok) throw new Error('Failed to fetch gateways');
       return await response.json();
@@ -542,8 +532,8 @@ export const fetchTTNGatewayStats = createAsyncThunk(
   'ttn/fetchGatewayStats',
   async (applicationId: string, { rejectWithValue }) => {
     try {
-      const response = await fetch(API_ENDPOINTS.TTN_GATEWAY_STATS(applicationId), {
-        headers: getAuthHeaders(),
+      const response = await apiFetch(API_ENDPOINTS.TTN_GATEWAY_STATS(applicationId), {
+        headers: jsonHeaders(),
       });
       if (!response.ok) throw new Error('Failed to fetch gateway stats');
       return await response.json();
@@ -557,9 +547,9 @@ export const updateTTNApiKey = createAsyncThunk(
   'ttn/updateApiKey',
   async ({ id, apiKey }: { id: string; apiKey: string }, { rejectWithValue }) => {
     try {
-      const response = await fetch(`${API_ENDPOINTS.TTN_APPLICATION_DETAIL(id)}/api-key`, {
+      const response = await apiFetch(`${API_ENDPOINTS.TTN_APPLICATION_DETAIL(id)}/api-key`, {
         method: 'PUT',
-        headers: getAuthHeaders(),
+        headers: jsonHeaders(),
         body: JSON.stringify({ apiKey }),
       });
       if (!response.ok) {
@@ -592,9 +582,9 @@ export const createTTNDevice = createAsyncThunk(
   ) => {
     try {
       const { applicationId, ...deviceData } = data;
-      const response = await fetch(API_ENDPOINTS.TTN_DEVICES(applicationId), {
+      const response = await apiFetch(API_ENDPOINTS.TTN_DEVICES(applicationId), {
         method: 'POST',
-        headers: getAuthHeaders(),
+        headers: jsonHeaders(),
         body: JSON.stringify(deviceData),
       });
       if (!response.ok) {
@@ -615,9 +605,9 @@ export const deleteTTNDevice = createAsyncThunk(
     { rejectWithValue }
   ) => {
     try {
-      const response = await fetch(API_ENDPOINTS.TTN_DEVICE_DETAIL(applicationId, deviceId), {
+      const response = await apiFetch(API_ENDPOINTS.TTN_DEVICE_DETAIL(applicationId, deviceId), {
         method: 'DELETE',
-        headers: getAuthHeaders(),
+        headers: jsonHeaders(),
       });
       if (!response.ok) {
         const error = await response.json();
@@ -637,9 +627,9 @@ export const updateTTNGateway = createAsyncThunk(
     { rejectWithValue }
   ) => {
     try {
-      const response = await fetch(API_ENDPOINTS.TTN_GATEWAY_DETAIL(applicationId, gatewayId), {
+      const response = await apiFetch(API_ENDPOINTS.TTN_GATEWAY_DETAIL(applicationId, gatewayId), {
         method: 'PUT',
-        headers: getAuthHeaders(),
+        headers: jsonHeaders(),
         body: JSON.stringify({ name, description }),
       });
       if (!response.ok) {
@@ -660,9 +650,9 @@ export const deleteTTNGateway = createAsyncThunk(
     { rejectWithValue }
   ) => {
     try {
-      const response = await fetch(API_ENDPOINTS.TTN_GATEWAY_DETAIL(applicationId, gatewayId), {
+      const response = await apiFetch(API_ENDPOINTS.TTN_GATEWAY_DETAIL(applicationId, gatewayId), {
         method: 'DELETE',
-        headers: getAuthHeaders(),
+        headers: jsonHeaders(),
       });
       if (!response.ok) {
         const error = await response.json();
@@ -706,7 +696,7 @@ export const fetchTTNLogs = createAsyncThunk(
       if (eventType && eventType !== 'all') params.set('eventType', eventType);
       params.set('limit', String(limit));
       const url = `${API_ENDPOINTS.TTN_LOGS(applicationId)}?${params.toString()}`;
-      const response = await fetch(url, { headers: getAuthHeaders() });
+      const response = await apiFetch(url, { headers: jsonHeaders() });
       if (!response.ok) throw new Error('Failed to fetch logs');
       return await response.json();
     } catch (error) {

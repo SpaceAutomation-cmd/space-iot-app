@@ -1,5 +1,6 @@
 import { createSlice, createAsyncThunk, PayloadAction } from '@reduxjs/toolkit';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 
 // Interfaces
 interface Alarm {
@@ -185,31 +186,16 @@ const initialState: ManifoldState = {
 };
 
 // Async Thunks
-// Helper to get token from localStorage or Redux state
-const getToken = (state: { auth: { token: string } }): string | null => {
-  if (typeof window !== 'undefined') {
-    const token = localStorage.getItem('token');
-    if (token) return token;
-  }
-  return state.auth.token;
-};
-
 export const fetchManifolds = createAsyncThunk(
   'manifolds/fetchManifolds',
-  async (params: { status?: string; page?: number; limit?: number } = {}, { getState }) => {
-    const state = getState() as { auth: { token: string } };
-    const token = getToken(state);
+  async (params: { status?: string; page?: number; limit?: number } = {}) => {
     const queryParams = new URLSearchParams();
     if (params.status) queryParams.append('status', params.status);
     if (params.page) queryParams.append('page', params.page.toString());
     if (params.limit) queryParams.append('limit', params.limit.toString());
 
     const url = `${API_ENDPOINTS.MANIFOLDS}${queryParams.toString() ? '?' + queryParams.toString() : ''}`;
-    const response = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
+    const response = await apiFetch(url);
 
     if (!response.ok) {
       throw new Error('Failed to fetch manifolds');
@@ -222,13 +208,8 @@ export const fetchManifolds = createAsyncThunk(
 
 export const fetchManifoldDetail = createAsyncThunk(
   'manifolds/fetchManifoldDetail',
-  async (manifoldId: string, { getState }) => {
-    const state = getState() as { auth: { token: string } };
-    const response = await fetch(API_ENDPOINTS.MANIFOLD_DETAIL(manifoldId), {
-      headers: {
-        Authorization: `Bearer ${getToken(state)}`,
-      },
-    });
+  async (manifoldId: string) => {
+    const response = await apiFetch(API_ENDPOINTS.MANIFOLD_DETAIL(manifoldId));
 
     if (!response.ok) {
       throw new Error('Failed to fetch manifold details');
@@ -247,15 +228,12 @@ export const createManifold = createAsyncThunk(
       specifications?: Partial<Manifold['specifications']>;
       installationDetails?: Partial<Manifold['installationDetails']>;
       gpioPins?: number[];
-    },
-    { getState }
+    }
   ) => {
-    const state = getState() as { auth: { token: string } };
-    const response = await fetch(API_ENDPOINTS.MANIFOLDS, {
+    const response = await apiFetch(API_ENDPOINTS.MANIFOLDS, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${getToken(state)}`,
       },
       body: JSON.stringify(manifoldData),
     });
@@ -272,15 +250,12 @@ export const createManifold = createAsyncThunk(
 export const updateManifold = createAsyncThunk(
   'manifolds/updateManifold',
   async (
-    { manifoldId, data }: { manifoldId: string; data: Partial<Manifold> },
-    { getState }
+    { manifoldId, data }: { manifoldId: string; data: Partial<Manifold> }
   ) => {
-    const state = getState() as { auth: { token: string } };
-    const response = await fetch(API_ENDPOINTS.MANIFOLD_DETAIL(manifoldId), {
+    const response = await apiFetch(API_ENDPOINTS.MANIFOLD_DETAIL(manifoldId), {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${getToken(state)}`,
       },
       body: JSON.stringify(data),
     });
@@ -295,13 +270,9 @@ export const updateManifold = createAsyncThunk(
 
 export const deleteManifold = createAsyncThunk(
   'manifolds/deleteManifold',
-  async (manifoldId: string, { getState }) => {
-    const state = getState() as { auth: { token: string } };
-    const response = await fetch(API_ENDPOINTS.MANIFOLD_DETAIL(manifoldId), {
+  async (manifoldId: string) => {
+    const response = await apiFetch(API_ENDPOINTS.MANIFOLD_DETAIL(manifoldId), {
       method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${getToken(state)}`,
-      },
     });
 
     if (!response.ok) {
@@ -315,15 +286,12 @@ export const deleteManifold = createAsyncThunk(
 export const sendValveCommand = createAsyncThunk(
   'manifolds/sendValveCommand',
   async (
-    { valveId, action }: { valveId: string; action: 'ON' | 'OFF' | 'PULSE' },
-    { getState }
+    { valveId, action }: { valveId: string; action: 'ON' | 'OFF' | 'PULSE' }
   ) => {
-    const state = getState() as { auth: { token: string } };
-    const response = await fetch(API_ENDPOINTS.VALVE_COMMAND(valveId), {
+    const response = await apiFetch(API_ENDPOINTS.VALVE_COMMAND(valveId), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${getToken(state)}`,
       },
       body: JSON.stringify({ action }),
     });
@@ -356,15 +324,12 @@ export const createSchedule = createAsyncThunk(
       enabled?: boolean;
       startAt?: string;
       endAt?: string;
-    },
-    { getState }
+    }
   ) => {
-    const state = getState() as { auth: { token: string } };
-    const response = await fetch(API_ENDPOINTS.VALVE_SCHEDULES(valveId), {
+    const response = await apiFetch(API_ENDPOINTS.VALVE_SCHEDULES(valveId), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${getToken(state)}`,
       },
       body: JSON.stringify({ cronExpression, action, duration, enabled, startAt, endAt }),
     });
@@ -388,15 +353,12 @@ export const updateSchedule = createAsyncThunk(
       valveId: string;
       scheduleId: string;
       data: Partial<Schedule>;
-    },
-    { getState }
+    }
   ) => {
-    const state = getState() as { auth: { token: string } };
-    const response = await fetch(API_ENDPOINTS.VALVE_SCHEDULE_DETAIL(valveId, scheduleId), {
+    const response = await apiFetch(API_ENDPOINTS.VALVE_SCHEDULE_DETAIL(valveId, scheduleId), {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${getToken(state)}`,
       },
       body: JSON.stringify(data),
     });
@@ -414,15 +376,10 @@ export const updateSchedule = createAsyncThunk(
 export const deleteSchedule = createAsyncThunk(
   'manifolds/deleteSchedule',
   async (
-    { valveId, scheduleId }: { valveId: string; scheduleId: string },
-    { getState }
+    { valveId, scheduleId }: { valveId: string; scheduleId: string }
   ) => {
-    const state = getState() as { auth: { token: string } };
-    const response = await fetch(API_ENDPOINTS.VALVE_SCHEDULE_DETAIL(valveId, scheduleId), {
+    const response = await apiFetch(API_ENDPOINTS.VALVE_SCHEDULE_DETAIL(valveId, scheduleId), {
       method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${getToken(state)}`,
-      },
     });
 
     if (!response.ok) {
@@ -437,15 +394,10 @@ export const deleteSchedule = createAsyncThunk(
 export const acknowledgeAlarm = createAsyncThunk(
   'manifolds/acknowledgeAlarm',
   async (
-    { valveId, alarmId }: { valveId: string; alarmId: string },
-    { getState }
+    { valveId, alarmId }: { valveId: string; alarmId: string }
   ) => {
-    const state = getState() as { auth: { token: string } };
-    const response = await fetch(API_ENDPOINTS.VALVE_ALARM_ACKNOWLEDGE(valveId, alarmId), {
+    const response = await apiFetch(API_ENDPOINTS.VALVE_ALARM_ACKNOWLEDGE(valveId, alarmId), {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${getToken(state)}`,
-      },
     });
 
     if (!response.ok) {
@@ -459,15 +411,12 @@ export const acknowledgeAlarm = createAsyncThunk(
 export const updateValveMode = createAsyncThunk(
   'manifolds/updateValveMode',
   async (
-    { valveId, mode }: { valveId: string; mode: 'AUTO' | 'MANUAL' },
-    { getState }
+    { valveId, mode }: { valveId: string; mode: 'AUTO' | 'MANUAL' }
   ) => {
-    const state = getState() as { auth: { token: string } };
-    const response = await fetch(`${API_ENDPOINTS.VALVE_DETAIL(valveId)}/mode`, {
+    const response = await apiFetch(`${API_ENDPOINTS.VALVE_DETAIL(valveId)}/mode`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${getToken(state)}`,
       },
       body: JSON.stringify({ mode }),
     });
@@ -499,15 +448,12 @@ export const updateValveAlarmConfig = createAsyncThunk(
         severity?: 'INFO' | 'WARNING' | 'CRITICAL';
         notify: boolean;
       };
-    },
-    { getState }
+    }
   ) => {
-    const state = getState() as { auth: { token: string } };
-    const response = await fetch(`${API_ENDPOINTS.VALVE_DETAIL(valveId)}/alarm-config`, {
+    const response = await apiFetch(`${API_ENDPOINTS.VALVE_DETAIL(valveId)}/alarm-config`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${getToken(state)}`,
       },
       body: JSON.stringify(alarmConfig),
     });
@@ -525,15 +471,12 @@ export const updateValveAlarmConfig = createAsyncThunk(
 export const updateValveTimer = createAsyncThunk(
   'manifolds/updateValveTimer',
   async (
-    { valveId, autoOffDurationSec }: { valveId: string; autoOffDurationSec: number },
-    { getState }
+    { valveId, autoOffDurationSec }: { valveId: string; autoOffDurationSec: number }
   ) => {
-    const state = getState() as { auth: { token: string } };
-    const response = await fetch(`${API_ENDPOINTS.VALVE_DETAIL(valveId)}/timer`, {
+    const response = await apiFetch(`${API_ENDPOINTS.VALVE_DETAIL(valveId)}/timer`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${getToken(state)}`,
       },
       body: JSON.stringify({ autoOffDurationSec }),
     });
@@ -550,13 +493,10 @@ export const updateValveTimer = createAsyncThunk(
 export const resolveAlarm = createAsyncThunk(
   'manifolds/resolveAlarm',
   async (
-    { valveId, alarmId }: { valveId: string; alarmId: string },
-    { getState }
+    { valveId, alarmId }: { valveId: string; alarmId: string }
   ) => {
-    const state = getState() as { auth: { token: string } };
-    const response = await fetch(API_ENDPOINTS.VALVE_ALARM_RESOLVE(valveId, alarmId), {
+    const response = await apiFetch(API_ENDPOINTS.VALVE_ALARM_RESOLVE(valveId, alarmId), {
       method: 'POST',
-      headers: { Authorization: `Bearer ${getToken(state)}` },
     });
     if (!response.ok) throw new Error('Failed to resolve alarm');
     return { valveId, alarmId };
@@ -566,15 +506,12 @@ export const resolveAlarm = createAsyncThunk(
 export const updateValve = createAsyncThunk(
   'manifolds/updateValve',
   async (
-    { valveId, data }: { valveId: string; data: Record<string, unknown> },
-    { getState }
+    { valveId, data }: { valveId: string; data: Record<string, unknown> }
   ) => {
-    const state = getState() as { auth: { token: string } };
-    const response = await fetch(API_ENDPOINTS.VALVE_DETAIL(valveId), {
+    const response = await apiFetch(API_ENDPOINTS.VALVE_DETAIL(valveId), {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${getToken(state)}`,
       },
       body: JSON.stringify(data),
     });

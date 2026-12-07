@@ -2,6 +2,7 @@
 
 import { createSlice, createAsyncThunk, PayloadAction } from '@reduxjs/toolkit';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiFetch } from '@/lib/apiFetch';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -121,31 +122,27 @@ interface ConsoleState {
 
 // ─── Auth helpers ─────────────────────────────────────────────────────────────
 
-function getAuthHeaders(): Record<string, string> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-  return headers;
-}
+// JSON request headers; lib/apiFetch.ts adds the Authorization header (and refreshes on 401).
+const jsonHeaders = (): Record<string, string> => ({ 'Content-Type': 'application/json' });
 
 // ─── Async thunks ─────────────────────────────────────────────────────────────
 
 export const fetchDashboards = createAsyncThunk<ConsoleDashboard[], void>('console/fetchDashboards', async (_, { rejectWithValue }) => {
-  const res = await fetch(API_ENDPOINTS.CONSOLE_DASHBOARDS, { headers: getAuthHeaders() });
+  const res = await apiFetch(API_ENDPOINTS.CONSOLE_DASHBOARDS, { headers: jsonHeaders() });
   const d = await res.json();
   if (!res.ok) return rejectWithValue(d.error || 'Failed');
   return d.dashboards as ConsoleDashboard[];
 });
 
 export const fetchDashboard = createAsyncThunk('console/fetchDashboard', async (id: string, { rejectWithValue }) => {
-  const res = await fetch(API_ENDPOINTS.CONSOLE_DASHBOARD(id), { headers: getAuthHeaders() });
+  const res = await apiFetch(API_ENDPOINTS.CONSOLE_DASHBOARD(id), { headers: jsonHeaders() });
   const d = await res.json();
   if (!res.ok) return rejectWithValue(d.error || 'Failed');
   return d.dashboard as ConsoleDashboard;
 });
 
 export const fetchTemplates = createAsyncThunk<ConsoleTemplate[], void>('console/fetchTemplates', async (_, { rejectWithValue }) => {
-  const res = await fetch(API_ENDPOINTS.CONSOLE_TEMPLATES, { headers: getAuthHeaders() });
+  const res = await apiFetch(API_ENDPOINTS.CONSOLE_TEMPLATES, { headers: jsonHeaders() });
   const d = await res.json();
   if (!res.ok) return rejectWithValue(d.error || 'Failed');
   return d.templates as ConsoleTemplate[];
@@ -154,8 +151,8 @@ export const fetchTemplates = createAsyncThunk<ConsoleTemplate[], void>('console
 export const createDashboard = createAsyncThunk(
   'console/createDashboard',
   async (payload: { name: string; description?: string; icon?: string; color?: string; deviceRef: DeviceRef; templateId?: string }, { rejectWithValue }) => {
-    const res = await fetch(API_ENDPOINTS.CONSOLE_DASHBOARDS, {
-      method: 'POST', headers: getAuthHeaders(), body: JSON.stringify(payload),
+    const res = await apiFetch(API_ENDPOINTS.CONSOLE_DASHBOARDS, {
+      method: 'POST', headers: jsonHeaders(), body: JSON.stringify(payload),
     });
     const d = await res.json();
     if (!res.ok) return rejectWithValue(d.error || 'Failed');
@@ -166,8 +163,8 @@ export const createDashboard = createAsyncThunk(
 export const updateDashboardMeta = createAsyncThunk(
   'console/updateDashboardMeta',
   async ({ id, fields }: { id: string; fields: Partial<Pick<ConsoleDashboard, 'name' | 'description' | 'icon' | 'color'>> }, { rejectWithValue }) => {
-    const res = await fetch(API_ENDPOINTS.CONSOLE_DASHBOARD(id), {
-      method: 'PATCH', headers: getAuthHeaders(), body: JSON.stringify(fields),
+    const res = await apiFetch(API_ENDPOINTS.CONSOLE_DASHBOARD(id), {
+      method: 'PATCH', headers: jsonHeaders(), body: JSON.stringify(fields),
     });
     const d = await res.json();
     if (!res.ok) return rejectWithValue(d.error || 'Failed');
@@ -178,8 +175,8 @@ export const updateDashboardMeta = createAsyncThunk(
 export const saveDashboardLayout = createAsyncThunk(
   'console/saveDashboardLayout',
   async ({ id, widgets }: { id: string; widgets: ConsoleWidget[] }, { rejectWithValue }) => {
-    const res = await fetch(API_ENDPOINTS.CONSOLE_DASHBOARD_LAYOUT(id), {
-      method: 'PUT', headers: getAuthHeaders(), body: JSON.stringify({ widgets }),
+    const res = await apiFetch(API_ENDPOINTS.CONSOLE_DASHBOARD_LAYOUT(id), {
+      method: 'PUT', headers: jsonHeaders(), body: JSON.stringify({ widgets }),
     });
     const d = await res.json();
     if (!res.ok) return rejectWithValue(d.error || 'Failed');
@@ -190,8 +187,8 @@ export const saveDashboardLayout = createAsyncThunk(
 export const addWidget = createAsyncThunk(
   'console/addWidget',
   async ({ dashboardId, widget }: { dashboardId: string; widget: Omit<ConsoleWidget, 'widgetId'> }, { rejectWithValue }) => {
-    const res = await fetch(API_ENDPOINTS.CONSOLE_DASHBOARD_WIDGETS(dashboardId), {
-      method: 'POST', headers: getAuthHeaders(), body: JSON.stringify(widget),
+    const res = await apiFetch(API_ENDPOINTS.CONSOLE_DASHBOARD_WIDGETS(dashboardId), {
+      method: 'POST', headers: jsonHeaders(), body: JSON.stringify(widget),
     });
     const d = await res.json();
     if (!res.ok) return rejectWithValue(d.error || 'Failed');
@@ -202,8 +199,8 @@ export const addWidget = createAsyncThunk(
 export const updateWidget = createAsyncThunk(
   'console/updateWidget',
   async ({ dashboardId, widgetId, fields }: { dashboardId: string; widgetId: string; fields: Partial<ConsoleWidget> }, { rejectWithValue }) => {
-    const res = await fetch(API_ENDPOINTS.CONSOLE_DASHBOARD_WIDGET(dashboardId, widgetId), {
-      method: 'PATCH', headers: getAuthHeaders(), body: JSON.stringify(fields),
+    const res = await apiFetch(API_ENDPOINTS.CONSOLE_DASHBOARD_WIDGET(dashboardId, widgetId), {
+      method: 'PATCH', headers: jsonHeaders(), body: JSON.stringify(fields),
     });
     const d = await res.json();
     if (!res.ok) return rejectWithValue(d.error || 'Failed');
@@ -214,8 +211,8 @@ export const updateWidget = createAsyncThunk(
 export const deleteWidget = createAsyncThunk(
   'console/deleteWidget',
   async ({ dashboardId, widgetId }: { dashboardId: string; widgetId: string }, { rejectWithValue }) => {
-    const res = await fetch(API_ENDPOINTS.CONSOLE_DASHBOARD_WIDGET(dashboardId, widgetId), {
-      method: 'DELETE', headers: getAuthHeaders(),
+    const res = await apiFetch(API_ENDPOINTS.CONSOLE_DASHBOARD_WIDGET(dashboardId, widgetId), {
+      method: 'DELETE', headers: jsonHeaders(),
     });
     const d = await res.json();
     if (!res.ok) return rejectWithValue(d.error || 'Failed');
@@ -226,8 +223,8 @@ export const deleteWidget = createAsyncThunk(
 export const deleteDashboard = createAsyncThunk(
   'console/deleteDashboard',
   async (id: string, { rejectWithValue }) => {
-    const res = await fetch(API_ENDPOINTS.CONSOLE_DASHBOARD(id), {
-      method: 'DELETE', headers: getAuthHeaders(),
+    const res = await apiFetch(API_ENDPOINTS.CONSOLE_DASHBOARD(id), {
+      method: 'DELETE', headers: jsonHeaders(),
     });
     const d = await res.json();
     if (!res.ok) return rejectWithValue(d.error || 'Failed');
@@ -238,8 +235,8 @@ export const deleteDashboard = createAsyncThunk(
 export const duplicateDashboard = createAsyncThunk(
   'console/duplicateDashboard',
   async (id: string, { rejectWithValue }) => {
-    const res = await fetch(API_ENDPOINTS.CONSOLE_DASHBOARD_DUPLICATE(id), {
-      method: 'POST', headers: getAuthHeaders(),
+    const res = await apiFetch(API_ENDPOINTS.CONSOLE_DASHBOARD_DUPLICATE(id), {
+      method: 'POST', headers: jsonHeaders(),
     });
     const d = await res.json();
     if (!res.ok) return rejectWithValue(d.error || 'Failed');

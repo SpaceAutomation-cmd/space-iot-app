@@ -13,7 +13,8 @@ export function useHasStoredToken(): boolean {
   useEffect(() => {
     let stored = false;
     try {
-      stored = !!window.localStorage.getItem('token');
+      const raw = window.localStorage.getItem('token');
+      stored = !!raw && raw !== 'null' && raw !== 'undefined';   // same rule as lib/apiFetch getAccessToken()
     } catch {
       stored = false; // storage blocked (private mode, site data disabled)
     }
