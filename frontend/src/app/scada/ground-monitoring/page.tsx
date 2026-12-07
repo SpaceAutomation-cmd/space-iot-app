@@ -57,7 +57,7 @@ function GroundMonitoringView() {
 export default function GroundMonitoringPage() {
   return (
     <MainLayout>
-      <RoleGuard permission="scada" showDenied>
+      <RoleGuard permission="scada" subpage="ground_monitoring" showDenied>
         <GroundMonitoringView />
       </RoleGuard>
     </MainLayout>

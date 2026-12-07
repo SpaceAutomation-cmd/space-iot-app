@@ -31,6 +31,9 @@ const published: string[] = [];
 let server: http.Server;
 let base = '';
 
+// Operators have no SCADA page by default (role preset). These tests model an operator an admin
+// granted SCADA, so the ROLE (not the module permission) is what refuses writes.
+const SCADA_GRANTED = { permissions: ['dashboard', 'reports', 'scada'] };
 const mkUser = (role: string, extra: Record<string, unknown> = {}) =>
   seed(users, { name: `${role} user`, email: `${role}-${crypto.randomBytes(3).toString('hex')}@example.com`, role, isActive: true, authProvider: 'google', ...extra });
 
@@ -57,7 +60,7 @@ before(async () => {
   engineer = await mkUser('engineer', { project: TEST_PROJECT });
   otherEngineer = await mkUser('engineer', { project: 'Beta Project' });
   noProjectEngineer = await mkUser('engineer');
-  operator = await mkUser('operator', { project: TEST_PROJECT });
+  operator = await mkUser('operator', { project: TEST_PROJECT, ...SCADA_GRANTED });
 
   const app = express();
   app.use(express.json());

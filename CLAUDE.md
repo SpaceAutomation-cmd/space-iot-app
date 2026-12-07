@@ -94,7 +94,7 @@ Core models in `backend/src/models/`:
 - `TTNApplication.ts`, `TTNDevice.ts`, `TTNGateway.ts`, `TTNUplink.ts`, `TTNDownlink.ts` — LoRaWAN via TTN
 - `ActivityLog.ts` — audit trail for all user actions
 
-`SUBPAGE_DEFINITIONS` constant is duplicated in `backend/src/models/User.ts` AND `frontend/src/hooks/useRole.ts` — keep these in sync when modifying subpage permissions.
+Page/module permission catalogue (`SUBPAGE_DEFINITIONS`, role defaults, labels, the access resolver) lives in `backend/src/models/modulePermissions.ts` AND `frontend/src/lib/modulePermissions.ts`. The "Shared with" section must stay text-identical (`frontend/tests/modulePermissions.test.mjs` fails otherwise). `User.ts` and `useRole.ts` re-export from these files.
 
 ---
 
@@ -106,8 +106,10 @@ Core models in `backend/src/models/`:
 
 **Guards:**
 - `<RoleGuard roles={['admin','engineer']}>` — hides UI for unauthorized roles
-- `<RoleGuard permission="x" subpage="y">` — subpage-level guard
-- `canAccessSubpage(page, subpage)` from `useRole()` — returns `true` if `subpagePermissions` is empty (open by default)
+- `<RoleGuard permission="x" subpage="y">` — module-level guard (e.g. `permission="scada" subpage="controllers"` → `scada.controllers`)
+- `canAccessModule('scada.controllers')` / `canAccessSubpage(page, subpage)` from `useRole()` — the page must be on AND the module granted. Users with `subpagePermissionsExplicit: true` get exactly their stored list. Legacy users (flag false) get, per page, their stored keys for that page, or every module of it if none is stored. Admin/super_admin bypass unless Admin Access Mode is `rbac`.
+- Backend: `requireModule('scada.controllers')` (`middleware/modulePermission.ts`) runs before role checks → `403 MODULE_FORBIDDEN`.
+- Custom roles (`models/Role.ts`, `/api/roles`): a role matrix (page rows plus module rows such as `scada.controllers`) is written onto the user's page/module lists by `applyRoleMatrix`. This happens when the role is assigned (`User.customRole`, `PATCH /api/admin/users/:id/custom-role`) and whenever the role's matrix is saved. The base `role` still decides what the user may do. A per-user edit sets `permissionsOverride`, after which role changes skip that user. Module rows are stored as `scada:controllers` (MongoDB < 5.0 rejects `.` in keys).
 
 ---
 

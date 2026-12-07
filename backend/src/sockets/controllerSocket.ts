@@ -2,13 +2,15 @@
  * Socket.io handlers for 4G controller rooms.
  *
  * A socket joins room controller:{deviceId} ONLY after the backend verifies that the
- * authenticated user exists, is active, has a verified email (where required) and OWNS
- * the controller. Telemetry, status and command updates are emitted only to that room.
+ * authenticated user exists, is active, has a verified email (where required), may use the
+ * 4G Controllers module (Admin Panel permissions) and OWNS the controller. Telemetry, status and
+ * command updates are emitted only to that room.
  * Joining never sends or replays any command.
  */
 import mongoose from 'mongoose';
 import { NetworkDevice } from '../models/NetworkDevice';
 import { User, requiresEmailVerification } from '../models/User';
+import { userHasModule } from '../middleware/modulePermission';
 import { controllerRoom } from '../services/controllerProtocol';
 import { controllerService } from '../services/controllerService';
 
@@ -31,6 +33,7 @@ export async function joinControllerRoom(socket: ControllerSocketLike, deviceId:
 
   const user = await User.findById(userId);
   if (!user || user.isActive === false || requiresEmailVerification(user)) return { ok: false, error: 'unauthorized' };
+  if (!(await userHasModule(user, 'scada.controllers'))) return { ok: false, error: 'forbidden' };
 
   const device = await NetworkDevice.findOne({ _id: deviceId, owner: userId, 'controller.controllerId': { $exists: true } });
   if (!device) return { ok: false, error: 'not_found' };

@@ -83,7 +83,7 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const dispatch = useDispatch<AppDispatch>();
   const { tree, loaded: treeLoaded, error: treeError } = useSelector((s: RootState) => s.hierarchy);
-  const { role } = useRole();
+  const { role, canAccessModule } = useRole();
   // Fleet commissioning: board profiles + broker hints for the generated config.h (secrets stay in state).
   const [profiles, setProfiles] = useState<BoardProfileView[] | null>(null);
   const [hints, setHints] = useState<CatalogHints>({});
@@ -323,7 +323,7 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
             {treeLoaded && tree && tree.projects.length === 0 && (
               <p className="text-xs text-amber-700 dark:text-amber-400">
                 No projects {tree.scope === 'own' ? 'are available to your account' : 'exist yet'}, so the controller is registered without one.{' '}
-                {canManageHierarchy(role) ? <Link href="/scada/hierarchy" className="underline underline-offset-2">Create projects, plants and sites</Link> : 'Ask an engineer or administrator to create your project.'}
+                {canManageHierarchy(role) && canAccessModule('scada.hierarchy') ? <Link href="/scada/hierarchy" className="underline underline-offset-2">Create projects, plants and sites</Link> : 'Ask an engineer or administrator to create your project.'}
               </p>
             )}
 

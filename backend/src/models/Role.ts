@@ -1,10 +1,17 @@
 import mongoose from 'mongoose';
+import { RoleMatrix, sanitizeRoleMatrix } from './modulePermissions';
 
 export type PermissionAction = 'view' | 'create' | 'edit' | 'delete' | 'approve';
 
+/**
+ * Rows of the role permission matrix: page rows, then module rows (shown under SCADA / Reports).
+ * Same list as ROLE_MATRIX_KEYS in ./modulePermissions, which also maps rows to page and module
+ * permissions (applyRoleMatrix). Only `view` opens screens and APIs.
+ */
 export const ALL_MODULES = [
   'dashboard', 'tickets', 'projects', 'documents',
   'billing', 'reports', 'devices', 'scada', 'oms', 'users', 'admin',
+  'scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring', 'reports.controllers',
 ] as const;
 
 export type PermissionModule = typeof ALL_MODULES[number];
@@ -17,8 +24,8 @@ export interface IRole extends mongoose.Document {
   slug: string;          // lowercase, no spaces — used as role identifier
   description?: string;
   color: string;
-  isSystem: boolean;     // true = cannot be deleted
-  permissions: RolePermissionMap;
+  isSystem: boolean;     // true = built-in role (slug = User.role); cannot be deleted
+  permissions: RolePermissionMap;   // sanitized matrix in stored form (roleMatrixToStored: 'scada:controllers')
   memberCount?: number;  // virtual
   createdBy?: mongoose.Types.ObjectId;
   createdAt: Date;
@@ -41,6 +48,17 @@ const roleSchema = new mongoose.Schema<IRole>({
 roleSchema.index({ slug: 1 });
 
 export const Role = mongoose.model<IRole>('Role', roleSchema);
+
+// MongoDB before 5.0 refuses '.' in field names, so module rows are stored as 'scada:controllers'
+// while the API and the resolver use 'scada.controllers'.
+
+/** API matrix -> stored form. */
+export const roleMatrixToStored = (matrix: RoleMatrix): Record<string, Record<string, boolean>> =>
+  Object.fromEntries(Object.entries(matrix).map(([key, row]) => [key.replace('.', ':'), row]));
+
+/** Stored (or legacy) matrix -> API form: dotted module keys, sanitized. */
+export const roleMatrixFromStored = (raw: unknown): RoleMatrix =>
+  sanitizeRoleMatrix(Object.fromEntries(Object.entries(raw && typeof raw === 'object' ? raw : {}).map(([key, row]) => [key.replace(':', '.'), row])));
 
 // ── Default system roles seeded on first boot ──────────────────────────────
 

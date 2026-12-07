@@ -1,13 +1,53 @@
 import { Request, Response } from 'express';
-import { User, UserRole, PagePermission, ALL_ROLES, ROLE_DEFAULT_PERMISSIONS, ALL_PAGES, SUBPAGE_DEFINITIONS, ADMIN_EMAIL_CONST } from '../models/User';
+import { User, UserRole, PagePermission, ALL_ROLES, ROLE_DEFAULT_PERMISSIONS, ALL_PAGES, ADMIN_EMAIL_CONST } from '../models/User';
+import { applyRoleMatrix, defaultSubpagesForRole, moduleAccessChanges, sanitizeSubpages, PermissionSubject } from '../models/modulePermissions';
+import { Role, roleMatrixFromStored } from '../models/Role';
 import { AdminAccessMode, SystemConfig, SystemMode, invalidateSystemModeCache } from '../models/SystemConfig';
 import { logActivity } from '../utils/logActivity';
 import { auditSnapshot } from '../utils/auditSanitize';
 
 // H2: every admin user action is audited with sanitized before/after (never passwords or tokens).
-const USER_AUDIT_FIELDS = ['role', 'permissions', 'subpagePermissions', 'isActive', 'name', 'phone', 'department', 'village', 'project'] as const;
+const USER_AUDIT_FIELDS = ['role', 'customRole', 'permissions', 'subpagePermissions', 'subpagePermissionsExplicit', 'permissionsOverride', 'isActive', 'name', 'phone', 'department', 'village', 'project'] as const;
+const ACCESS_AUDIT_FIELDS = ['role', 'customRole', 'permissions', 'subpagePermissions', 'subpagePermissionsExplicit', 'permissionsOverride'] as const;
 const auditUser = (req: Request, action: string, target: any, before?: Record<string, unknown>, after?: Record<string, unknown>, details?: Record<string, unknown>) =>
   void logActivity(req.user, action, 'users', target?.email, target?._id ? String(target._id) : undefined, details, { before, after });
+
+/** Plain copy of the fields the module resolver reads (a snapshot taken before a change). */
+const accessSubject = (u: any): PermissionSubject => ({
+  role: u.role,
+  permissions: [...(u.permissions ?? [])],
+  subpagePermissions: [...(u.subpagePermissions ?? [])],
+  subpagePermissionsExplicit: u.subpagePermissionsExplicit === true,
+});
+
+/** Audit details: which modules a change opened or closed for the user (effective access, admin bypass ignored). */
+const moduleChangeDetails = (before: PermissionSubject, after: any) => {
+  const { granted, revoked } = moduleAccessChanges(before, accessSubject(after));
+  return { modulesGranted: granted, modulesRevoked: revoked };
+};
+
+const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x));
+
+/**
+ * Point a user's pages and modules at their access source: their custom role's matrix when they
+ * have one (unset module rows = off), otherwise their built-in role's preset. Clears the per-user
+ * override. Returns false if the custom role no longer exists.
+ */
+async function applyAccessSource(user: any): Promise<boolean> {
+  if (user.customRole) {
+    const role = await Role.findOne({ slug: user.customRole, isSystem: false });
+    if (!role) return false;
+    const next = applyRoleMatrix(accessSubject(user), roleMatrixFromStored(role.permissions), 'off');
+    user.permissions = next.pages;
+    user.subpagePermissions = next.subpages;
+  } else {
+    user.permissions = [...(ROLE_DEFAULT_PERMISSIONS[user.role as UserRole] || ['dashboard'])];
+    user.subpagePermissions = defaultSubpagesForRole(user.role);
+  }
+  user.subpagePermissionsExplicit = true;
+  user.permissionsOverride = false;
+  return true;
+}
 
 
 /**
@@ -120,11 +160,19 @@ export const createUser = async (req: Request, res: Response) => {
         ? permissions.filter((p: string) => ALL_PAGES.includes(p as PagePermission))
         : ROLE_DEFAULT_PERMISSIONS[role as UserRole] || ['dashboard'];
 
-    // Validate subpage permissions
-    const allValidSubpages = Object.values(SUBPAGE_DEFINITIONS).flat();
+    // Module permissions: the submitted list (known keys only), or the role's preset when the
+    // client sends none. Either way the list is explicit: unlisted modules are off.
+    if (subpagePermissions !== undefined && !Array.isArray(subpagePermissions)) {
+      return res.status(400).json({ error: 'Invalid subpagePermissions', message: 'subpagePermissions must be an array of module keys' });
+    }
     const validSubpagePerms: string[] = Array.isArray(subpagePermissions)
-      ? subpagePermissions.filter((s: string) => allValidSubpages.includes(s))
-      : [];
+      ? sanitizeSubpages(subpagePermissions)
+      : defaultSubpagesForRole(role);
+
+    // Lists that differ from the role preset were customised in the Admin Panel: role matrix
+    // changes must not overwrite them.
+    const permissionsOverride = !sameSet(userPermissions, ROLE_DEFAULT_PERMISSIONS[role as UserRole] || ['dashboard'])
+      || !sameSet(validSubpagePerms, defaultSubpagesForRole(role));
 
     const newUser = new User({
       name: name.trim(),
@@ -133,6 +181,8 @@ export const createUser = async (req: Request, res: Response) => {
       role,
       permissions: userPermissions,
       subpagePermissions: validSubpagePerms,
+      subpagePermissionsExplicit: true,
+      permissionsOverride,
       authProvider: 'local',
       isActive: true,
       // Admin-provisioned accounts are vouched for by the admin and skip self-verification.
@@ -209,17 +259,25 @@ export const updateUserRole = async (req: Request, res: Response) => {
       });
     }
 
-    const roleBefore = auditSnapshot(targetUser, ['role', 'permissions']);
+    const roleBefore = auditSnapshot(targetUser, ACCESS_AUDIT_FIELDS);
+    const accessBefore = accessSubject(targetUser);
     targetUser.role = role as UserRole;
     if (resetPermissions) {
-      targetUser.permissions = ROLE_DEFAULT_PERMISSIONS[role as UserRole] || ['dashboard'];
+      // Pages AND modules go back to the access source (explicit from now on): the custom role's
+      // matrix if the user has one, otherwise the new role's preset. A custom role that no longer
+      // exists is dropped.
+      if (!(await applyAccessSource(targetUser))) {
+        targetUser.customRole = null;
+        await applyAccessSource(targetUser);
+      }
     }
     targetUser.roleAssignedBy = req.user._id;
     targetUser.roleAssignedAt = new Date();
     await targetUser.save();
 
     console.log(`Admin ${req.user.email} changed role of ${targetUser.email} to ${role}`);
-    auditUser(req, 'UPDATE_USER_ROLE', targetUser, roleBefore, auditSnapshot(targetUser, ['role', 'permissions']));
+    auditUser(req, 'UPDATE_USER_ROLE', targetUser, roleBefore, auditSnapshot(targetUser, ACCESS_AUDIT_FIELDS),
+      moduleChangeDetails(accessBefore, targetUser));
 
     res.json({
       success: true,
@@ -251,11 +309,12 @@ export const updateUserPermissions = async (req: Request, res: Response) => {
       ALL_PAGES.includes(p as PagePermission)
     ) as PagePermission[];
 
-    // Validate subpage permissions
-    const allValidSubpages = Object.values(SUBPAGE_DEFINITIONS).flat();
-    const validSubpagePerms: string[] = Array.isArray(subpagePermissions)
-      ? subpagePermissions.filter((s: string) => allValidSubpages.includes(s))
-      : [];
+    // Module permissions: when sent, the list becomes the user's complete, explicit module grant
+    // list (unknown keys dropped). When omitted, the stored module permissions are left unchanged.
+    if (subpagePermissions !== undefined && !Array.isArray(subpagePermissions)) {
+      return res.status(400).json({ error: 'Invalid subpagePermissions', message: 'subpagePermissions must be an array of module keys' });
+    }
+    const validSubpagePerms: string[] | null = Array.isArray(subpagePermissions) ? sanitizeSubpages(subpagePermissions) : null;
 
     const targetUser = await User.findById(id);
     if (!targetUser) {
@@ -276,13 +335,20 @@ export const updateUserPermissions = async (req: Request, res: Response) => {
       if (!validPermissions.includes('admin')) validPermissions.push('admin');
     }
 
-    const permsBefore = auditSnapshot(targetUser, ['permissions', 'subpagePermissions']);
+    const permsBefore = auditSnapshot(targetUser, ACCESS_AUDIT_FIELDS);
+    const accessBefore = accessSubject(targetUser);
     targetUser.permissions = validPermissions;
-    targetUser.subpagePermissions = validSubpagePerms;
+    if (validSubpagePerms) {
+      targetUser.subpagePermissions = validSubpagePerms;
+      targetUser.subpagePermissionsExplicit = true;
+    }
+    // Set by hand: role matrix changes (custom or built-in role) leave this user alone from now on.
+    targetUser.permissionsOverride = true;
     await targetUser.save();
 
     console.log(`Admin ${req.user.email} updated permissions of ${targetUser.email}`);
-    auditUser(req, 'UPDATE_USER_PERMISSIONS', targetUser, permsBefore, auditSnapshot(targetUser, ['permissions', 'subpagePermissions']));
+    auditUser(req, 'UPDATE_USER_PERMISSIONS', targetUser, permsBefore, auditSnapshot(targetUser, ACCESS_AUDIT_FIELDS),
+      moduleChangeDetails(accessBefore, targetUser));
 
     res.json({
       success: true,
@@ -292,6 +358,60 @@ export const updateUserPermissions = async (req: Request, res: Response) => {
   } catch (error) {
     console.error('Admin updateUserPermissions error:', error);
     res.status(500).json({ error: 'Failed to update permissions' });
+  }
+};
+
+/**
+ * PATCH /api/admin/users/:id/custom-role   { customRole: '<slug>' | null }
+ * Assign a custom role (its matrix sets the user's pages and modules; the base role still decides
+ * what the user may do), re-apply the same role (drops a per-user override), or remove it (back to
+ * the base role's preset). Audited with before / after and the modules granted / revoked.
+ */
+export const updateUserCustomRole = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { customRole } = req.body ?? {};
+    if (customRole !== null && customRole !== '' && typeof customRole !== 'string') {
+      return res.status(400).json({ error: 'Invalid customRole', message: 'customRole must be a custom role slug or null' });
+    }
+    const slug = typeof customRole === 'string' && customRole.trim() ? customRole.trim() : null;
+
+    const targetUser = await User.findById(id);
+    if (!targetUser) return res.status(404).json({ error: 'User not found' });
+
+    if (targetUser.email === ADMIN_EMAIL_CONST) {
+      return res.status(403).json({ error: 'Cannot change super admin access', message: 'The super admin account cannot have a custom role' });
+    }
+    if (req.user.role !== 'super_admin' && ['admin', 'super_admin'].includes(targetUser.role)) {
+      return res.status(403).json({ error: 'Insufficient permissions', message: 'Only the super admin can modify admin accounts' });
+    }
+
+    if (slug) {
+      const role = await Role.findOne({ slug, isSystem: false });
+      if (!role) return res.status(404).json({ error: 'Custom role not found', message: `No custom role "${slug}"` });
+    }
+
+    const before = auditSnapshot(targetUser, ACCESS_AUDIT_FIELDS);
+    const accessBefore = accessSubject(targetUser);
+    const customRoleBefore = targetUser.customRole ?? null;
+    targetUser.customRole = slug;
+    await applyAccessSource(targetUser);
+    targetUser.roleAssignedBy = req.user._id;
+    targetUser.roleAssignedAt = new Date();
+    await targetUser.save();
+
+    console.log(`Admin ${req.user.email} set custom role of ${targetUser.email} to ${slug ?? 'none'}`);
+    auditUser(req, 'UPDATE_USER_CUSTOM_ROLE', targetUser, before, auditSnapshot(targetUser, ACCESS_AUDIT_FIELDS),
+      { customRoleBefore, customRoleAfter: slug, ...moduleChangeDetails(accessBefore, targetUser) });
+
+    res.json({
+      success: true,
+      message: slug ? `Custom role set to ${slug}` : 'Custom role removed',
+      user: targetUser.toJSON(),
+    });
+  } catch (error) {
+    console.error('Admin updateUserCustomRole error:', error);
+    res.status(500).json({ error: 'Failed to update custom role' });
   }
 };
 

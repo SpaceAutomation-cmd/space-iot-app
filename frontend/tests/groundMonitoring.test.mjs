@@ -18,10 +18,10 @@ describe('Ground Monitoring', () => {
     assert.match(html, /<title>[^<]+<\/title>/);
   });
 
-  test('authenticated wrapper page: SCADA permission, titled iframe, open-in-new-tab action', () => {
+  test('authenticated wrapper page: Ground Monitoring module, titled iframe, open-in-new-tab action', () => {
     const page = src('../src/app/scada/ground-monitoring/page.tsx');
     assert.match(page, /const GROUND_MONITORING_SRC = '\/ground-monitoring\/index\.html'/);
-    assert.match(page, /<RoleGuard permission="scada" showDenied>/);
+    assert.match(page, /<RoleGuard permission="scada" subpage="ground_monitoring" showDenied>/);
     assert.match(page, /<iframe\s+src=\{GROUND_MONITORING_SRC\}\s+title="Ground Monitoring"/);
     assert.match(page, /href=\{GROUND_MONITORING_SRC\}\s+target="_blank"\s+rel="noopener noreferrer"/);
     assert.match(page, /Open Fullscreen \/ New Tab/);
@@ -29,7 +29,7 @@ describe('Ground Monitoring', () => {
 
   test('sidebar item under SCADA and SCADA › Ground Monitoring breadcrumb', () => {
     const sidebar = src('../src/components/AppSidebar.tsx');
-    assert.match(sidebar, /\{ label: 'Ground Monitoring', href: '\/scada\/ground-monitoring', icon: Droplets, permission: 'scada' as PagePermission \}/);
+    assert.match(sidebar, /\{ label: 'Ground Monitoring', href: '\/scada\/ground-monitoring', icon: Droplets, permission: 'scada', module: 'scada\.ground_monitoring' \}/);
     const topbar = src('../src/components/AppTopBar.tsx');
     const entry = topbar.indexOf("{ prefix: '/scada/ground-monitoring', label: 'Ground Monitoring', icon: Droplets, parent: { label: 'SCADA', href: '/scada' } }");
     assert.ok(entry > 0, 'route meta entry');

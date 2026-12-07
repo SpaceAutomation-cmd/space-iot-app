@@ -42,8 +42,9 @@ export default function DashboardPage() {
   const user = useSelector((s: RootState) => s.auth.user);
   const { manifolds, loading: manifoldsLoading, error: manifoldsError } = useSelector((s: RootState) => s.manifolds);
   const { devices, loading: devicesLoading, error: devicesError } = useSelector((s: RootState) => s.networkDevices);
-  const { hasPermission } = useRole();
-  const canScada = hasPermission('scada');
+  const { hasPermission, canAccessModule } = useRole();
+  const canScada = hasPermission('scada');                            // SCADA overview (manifolds / valves)
+  const canControllers = canAccessModule('scada.controllers');       // 4G Controllers module (KPIs, live rooms)
   const canTickets = hasPermission('tickets');
   const canDevices = hasPermission('devices');
 
@@ -79,12 +80,12 @@ export default function DashboardPage() {
     await Promise.all([
       dispatch(fetchManifolds({ limit: MANIFOLD_LIMIT })),
       dispatch(fetchNetworkDevices()),
-      ...(canScada ? [dispatch(fetchControllers()), dispatch(fetchControllerActivity()), dispatch(fetchControllerAlarms()), dispatch(fetchHierarchyTree())] : []),
+      ...(canControllers ? [dispatch(fetchControllers()), dispatch(fetchControllerActivity()), dispatch(fetchControllerAlarms()), dispatch(fetchHierarchyTree())] : []),
       loadTickets(),
     ]);
     setLastRefreshed(new Date());
     setRefreshing(false);
-  }, [dispatch, canScada, loadTickets]);
+  }, [dispatch, canControllers, loadTickets]);
 
   useEffect(() => { void loadAll(); }, [loadAll]);
 
@@ -126,6 +127,7 @@ export default function DashboardPage() {
 
   const inputs: DashboardInputs = {
     scadaEnabled: canScada,
+    controllersEnabled: canControllers,
     valveAlarms,
     manifoldCount: manifoldsReady ? manifolds.length : null,
     manifoldsCapped: manifolds.length >= MANIFOLD_LIMIT,
@@ -165,7 +167,7 @@ export default function DashboardPage() {
 
   return (
     <MainLayout showFooter={false}>
-      {canScada && <ControllerLiveBridge />}
+      {canControllers && <ControllerLiveBridge />}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
         <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
           <div>

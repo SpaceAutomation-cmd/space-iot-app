@@ -26,7 +26,10 @@ import { ControllerOverview, type OverviewRow } from './ControllerOverview';
 import { ActivityFeed } from './ActivityFeed';
 
 export interface DashboardInputs {
+  /** SCADA overview page (valve alarm tile links to it). */
   scadaEnabled: boolean;
+  /** 4G Controllers module: controller KPIs, overview, alarms and activity. */
+  controllersEnabled: boolean;
   valveAlarms: number | null;          // unacknowledged valve alarms across loaded manifolds
   manifoldCount: number | null;
   manifoldsCapped: boolean;
@@ -63,7 +66,7 @@ export function DashboardLiveSection({ inputs, leftSlot, rightSlot }: { inputs: 
   // Phase 2B: global Project → Plant → Site filter (shared with the 4G Controllers registry).
   const { scope, tree } = useSelector((s: RootState) => s.hierarchy);
   const scoped = isScoped(scope);
-  const scada = inputs.scadaEnabled;
+  const scada = inputs.controllersEnabled;
 
   const allRows: OverviewRow[] = useMemo(() => entries.map((e) => {
     const ageMs = currentAgeMs(e.ageAnchor, nowMono);
@@ -146,7 +149,7 @@ export function DashboardLiveSection({ inputs, leftSlot, rightSlot }: { inputs: 
             value={alarms.loaded ? unackedAlarms.length : null}
             sub={alarms.loaded ? `Not acknowledged · ${projectAlarms.length} open${criticalAlarms ? ` · ${criticalAlarms} critical` : ''}` : undefined} />
         )}
-        <KpiTile label="Valve alarms" icon={AlertTriangle} loading={inputs.manifoldsLoading} href={scada ? '/scada' : undefined}
+        <KpiTile label="Valve alarms" icon={AlertTriangle} loading={inputs.manifoldsLoading} href={inputs.scadaEnabled ? '/scada' : undefined}
           tone={inputs.valveAlarms ? 'warning' : 'neutral'} value={inputs.valveAlarms}
           sub={inputs.manifoldCount === null ? undefined : `Not acknowledged · ${inputs.manifoldCount}${inputs.manifoldsCapped ? '+' : ''} manifold${inputs.manifoldCount === 1 ? '' : 's'}`} />
         {inputs.devicesOnline !== undefined && (

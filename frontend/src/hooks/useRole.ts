@@ -1,5 +1,9 @@
 import { useSelector } from 'react-redux';
 import { RootState } from '@/store/store';
+import {
+  ALL_PAGES as CATALOGUE_PAGES, ROLE_DEFAULT_PAGES, SUBPAGE_DEFINITIONS as CATALOGUE_SUBPAGES,
+  canAccessSubpage as resolveModuleAccess, effectivePages, type PermissionSubject,
+} from '@/lib/modulePermissions';
 
 export type UserRole =
   | 'super_admin'
@@ -48,11 +52,11 @@ export const ROLE_LABELS: Record<string, string> = {
   operator:              'OWS',
 };
 
-export const SUBPAGE_DEFINITIONS: Record<string, string[]> = {
-  admin:   ['admin.users', 'admin.roles', 'admin.teams', 'admin.system', 'admin.infrastructure', 'admin.activity'],
-  reports: ['reports.controllers', 'reports.pump', 'reports.electrical', 'reports.oms', 'reports.rssi'],
-  devices: ['devices.lorawan', 'devices.wifi', 'devices.gsm', 'devices.bluetooth', 'devices.esp32'],
-};
+/**
+ * Module keys per page ('scada.controllers', 'reports.controllers', ...). Defined in
+ * lib/modulePermissions.ts, which mirrors backend/src/models/modulePermissions.ts.
+ */
+export const SUBPAGE_DEFINITIONS = CATALOGUE_SUBPAGES;
 
 export const PAGE_LABELS: Record<PagePermission, string> = {
   dashboard:    'Dashboard',
@@ -68,21 +72,8 @@ export const PAGE_LABELS: Record<PagePermission, string> = {
   console:      'Console',
 };
 
-export const ROLE_DEFAULT_PERMISSIONS: Record<string, PagePermission[]> = {
-  super_admin:           ['dashboard', 'devices', 'scada', 'oms', 'reports', 'tickets', 'documents', 'billing_view', 'admin', 'super_admin', 'console'],
-  admin:                 ['dashboard', 'devices', 'scada', 'oms', 'reports', 'tickets', 'documents', 'billing_view', 'admin', 'console'],
-  ews:                   ['dashboard', 'devices', 'scada', 'console'],
-  ows:                   ['dashboard', 'devices', 'scada', 'oms', 'console'],
-  wua:                   ['dashboard', 'oms', 'reports'],
-  survey:                ['dashboard', 'tickets'],
-  executive_mechanic:    ['dashboard', 'tickets'],
-  executive_electrical:  ['dashboard', 'tickets'],
-  executive_civil:       ['dashboard', 'tickets'],
-  supervisor:            ['dashboard', 'devices', 'scada', 'oms', 'tickets', 'console'],
-  quality_assurance:     ['dashboard', 'tickets', 'oms', 'reports'],
-  engineer:              ['dashboard', 'devices', 'scada', 'oms', 'reports', 'console'],
-  operator:              ['dashboard', 'reports'],
-};
+/** Page permissions per role (lib/modulePermissions.ts, shared with the backend). */
+export const ROLE_DEFAULT_PERMISSIONS = ROLE_DEFAULT_PAGES as Record<string, PagePermission[]>;
 
 export const ALL_ROLES: UserRole[] = [
   'admin', 'ews', 'ows', 'wua', 'survey',
@@ -90,10 +81,7 @@ export const ALL_ROLES: UserRole[] = [
   'supervisor', 'quality_assurance',
 ];
 
-export const ALL_PAGES: PagePermission[] = [
-  'dashboard', 'devices', 'scada', 'oms', 'reports',
-  'tickets', 'documents', 'billing_view', 'admin', 'super_admin', 'console'
-];
+export const ALL_PAGES = CATALOGUE_PAGES as PagePermission[];
 
 const FULL_PERMISSIONS: PagePermission[] = ALL_PAGES;
 const MODULE_PERMISSION_MAP: Record<PermissionModule, PagePermission> = {
@@ -112,6 +100,11 @@ const MODULE_PERMISSION_MAP: Record<PermissionModule, PagePermission> = {
 
 export interface RoleHelpers {
   role: string;
+  /**
+   * Custom role (Admin Panel › Roles) the user follows, or null. Its matrix is already applied to
+   * the user's page / module lists, which every check below reads (sidebar, Ctrl+K, RoleGuard).
+   */
+  customRole: string | null;
   permissions: PagePermission[];
   isAdmin: boolean;
   isAdminRole: boolean;
@@ -126,7 +119,10 @@ export interface RoleHelpers {
   hasPermission: (page: PagePermission) => boolean;
   canAccess: (page: PagePermission) => boolean;
   canDo: (module: PermissionModule, action: PermissionAction) => boolean;
+  /** Module check: canAccessSubpage('scada', 'controllers'). Same rules as the backend. */
   canAccessSubpage: (page: string, subpage: string) => boolean;
+  /** Module check by full key: canAccessModule('scada.controllers'). */
+  canAccessModule: (key: string) => boolean;
 }
 
 export function useRole(): RoleHelpers {
@@ -140,6 +136,7 @@ export function useRole(): RoleHelpers {
   if (isSingleMode) {
     return {
       role: 'admin',
+      customRole: null,
       permissions: FULL_PERMISSIONS,
       isAdmin: true,
       isAdminRole: true,
@@ -155,20 +152,21 @@ export function useRole(): RoleHelpers {
       canAccess: () => true,
       canDo: () => true,
       canAccessSubpage: () => true,
+      canAccessModule: () => true,
     };
   }
 
   // Team mode: use actual stored role + permissions
   const role = (user?.role ?? 'operator') as string;
-  const storedPermissions = ((user?.permissions ?? []) as PagePermission[]);
   // Fall back to role defaults when stored array is empty or only has ['dashboard']
   // while the role should have more — catches legacy/broken DB documents
-  const roleDefaults = (ROLE_DEFAULT_PERMISSIONS[role] ?? []) as PagePermission[];
-  const permissions: PagePermission[] =
-    storedPermissions.length === 0 ||
-    (storedPermissions.length === 1 && storedPermissions[0] === 'dashboard' && roleDefaults.length > 1)
-      ? roleDefaults
-      : storedPermissions;
+  const subject: PermissionSubject = {
+    role,
+    permissions: user?.permissions,
+    subpagePermissions: user?.subpagePermissions,
+    subpagePermissionsExplicit: user?.subpagePermissionsExplicit,
+  };
+  const permissions = effectivePages(subject) as PagePermission[];
   const isSuperAdmin = role === 'super_admin';
   const isAdminRole = role === 'admin' || role === 'super_admin';
   const hasAdminBypass = isAdminRole && adminAccessMode === 'super';
@@ -198,17 +196,19 @@ export function useRole(): RoleHelpers {
   const canAdmin = hasPermission('admin');
   const userType: 'individual' | 'team' = user?.userType ?? 'team';
 
+  // Module access (lib/modulePermissions.ts — the backend enforces the same rules on the API):
+  // parent page on + module granted; legacy accounts fall back per page to every module.
+  const canAccessModule = (key: string): boolean =>
+    resolveModuleAccess(subject, key, { adminAccessMode, systemMode: 'team' });
+
   const canAccessSubpage = (page: string, subpage: string): boolean => {
-    if (!hasPermission(page as PagePermission)) return false;
-    if (hasAdminBypass) return true;
-    if (!SUBPAGE_DEFINITIONS[page]) return true; // no subpages defined for this page → allow all
-    const userSubpages = user?.subpagePermissions ?? [];
-    if (userSubpages.length === 0) return true; // no restrictions set → allow all
-    return userSubpages.includes(`${page}.${subpage}`);
+    if (!SUBPAGE_DEFINITIONS[page]) return hasPermission(page as PagePermission); // page without modules
+    return canAccessModule(`${page}.${subpage}`);
   };
 
   return {
     role,
+    customRole: user?.customRole ?? null,
     permissions,
     isAdmin: hasAdminBypass,
     isAdminRole,
@@ -224,5 +224,6 @@ export function useRole(): RoleHelpers {
     canAccess: hasPermission,
     canDo,
     canAccessSubpage,
+    canAccessModule,
   };
 }

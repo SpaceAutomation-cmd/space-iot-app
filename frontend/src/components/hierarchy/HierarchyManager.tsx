@@ -191,7 +191,7 @@ function DeleteNodeDialog({ target, onClose, onDeleted }: { target: { kind: Node
 export function HierarchyManager() {
   const dispatch = useDispatch<AppDispatch>();
   const { tree, loading, loaded, error } = useSelector((s: RootState) => s.hierarchy);
-  const { role } = useRole();
+  const { role, canAccessModule } = useRole();
   const canManage = canManageHierarchy(role);   // UI hint only; the backend enforces it
   const [editor, setEditor] = useState<Editor | null>(null);
   const [deleting, setDeleting] = useState<{ kind: NodeKind; node: { id: string; name: string } } | null>(null);
@@ -290,8 +290,10 @@ export function HierarchyManager() {
       {tree && tree.unassigned.controllers > 0 && (
         <p className="text-xs text-muted-foreground">
           {tree.unassigned.controllers} of your controllers {tree.unassigned.controllers === 1 ? 'is' : 'are'} not linked to a project in your scope (registered before projects existed, or without one).{' '}
-          <Link href="/scada/controllers" onClick={() => dispatch(hierarchyScopeChanged({ level: 'projectId', value: UNASSIGNED }))} className="underline underline-offset-2">Show them</Link>
-          {' '}and use Edit to link each one.
+          {canAccessModule('scada.controllers') ? (
+            <><Link href="/scada/controllers" onClick={() => dispatch(hierarchyScopeChanged({ level: 'projectId', value: UNASSIGNED }))} className="underline underline-offset-2">Show them</Link>
+            {' '}and use Edit to link each one.</>
+          ) : 'Link them from 4G Controllers (needs that module).'}
         </p>
       )}
 

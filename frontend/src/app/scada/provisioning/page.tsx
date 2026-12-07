@@ -1,9 +1,9 @@
 'use client';
 
 /**
- * SCADA › Provisioning (fleet commissioning): versioned board pinout library (everyone reads;
- * engineers / admins edit), provisioning batch tokens and the Plug & Approve "Pending devices"
- * inbox (engineers / admins only; the backend enforces roles and scope).
+ * SCADA › Provisioning (fleet commissioning): versioned board pinout library (Fleet Provisioning
+ * module users read; engineers / admins edit), provisioning batch tokens and the Plug & Approve
+ * "Pending devices" inbox (engineers / admins only; the backend enforces the module, roles and scope).
  */
 import { useState } from 'react';
 import { CircuitBoard, KeyRound, PlugZap, Rocket } from 'lucide-react';
@@ -18,15 +18,18 @@ import { usePendingInbox } from '@/hooks/usePendingInbox';
 import { badgeText } from '@/lib/pendingInbox';
 
 export default function ProvisioningPage() {
-  const { role } = useRole();
+  const { role, canAccessModule } = useRole();
   const canManage = canManageProvisioning(role);   // UI hint; the backend enforces roles
+  // The whole screen needs the Fleet Provisioning module (guard below). The inbox hook runs outside
+  // the guard, so it is gated too: no polling or socket room without the module.
+  const moduleOn = canAccessModule('scada.provisioning');
   const [tab, setTab] = useState<'profiles' | 'tokens' | 'pending'>('profiles');
-  const pendingInbox = usePendingInbox(canManage);
+  const pendingInbox = usePendingInbox(canManage && moduleOn);
   const pendingBadge = badgeText(pendingInbox.count);
   return (
     <MainLayout>
       <div className="container mx-auto px-4 py-6 md:py-8 max-w-6xl">
-        <RoleGuard permission="scada" showDenied>
+        <RoleGuard permission="scada" subpage="provisioning" showDenied>
           <div className="space-y-5">
             <header>
               <h1 className="flex items-center gap-2 text-xl sm:text-2xl font-bold"><Rocket className="w-5 h-5 text-brand-600 dark:text-brand-400" aria-hidden="true" /> Fleet provisioning</h1>

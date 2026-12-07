@@ -7,6 +7,12 @@ import { MainLayout } from '@/components/MainLayout';
 import { RoleGuard } from '@/components/RoleGuard';
 import { RoleBadge } from '@/components/RoleBadge';
 import { useRole, UserRole, PagePermission, PermissionModule, PermissionAction, ALL_ROLES, ALL_PAGES, ROLE_LABELS, PAGE_LABELS, ROLE_DEFAULT_PERMISSIONS, SUBPAGE_DEFINITIONS } from '@/hooks/useRole';
+import {
+  PERMISSION_CATEGORIES, PAGE_CATALOGUE, MODULE_DESCRIPTIONS, SUBPAGE_LABELS, FULL_SCADA_MODULES,
+  PermissionSelection, togglePageSelection, toggleModuleSelection, setPageModules, roleDefaultSelection,
+  defaultSubpagesForRole, effectivePages, effectiveSubpages,
+  RoleMatrix, roleMatrixChildren, toggleRoleMatrixCell,
+} from '@/lib/modulePermissions';
 import { RootState, AppDispatch } from '@/store/store';
 import { fetchSystemConfig, setMode, setAdminAccessMode, SystemMode, AdminAccessMode } from '@/store/slices/configSlice';
 import { API_BASE_URL, API_ENDPOINTS } from '@/lib/config';
@@ -33,6 +39,12 @@ interface AdminUser {
   role: UserRole;
   permissions: PagePermission[];
   subpagePermissions?: string[];
+  /** false / missing: legacy account whose module list predates per-module permissions. */
+  subpagePermissionsExplicit?: boolean;
+  /** Custom role (Role slug) whose matrix set this user's pages and modules. */
+  customRole?: string | null;
+  /** true: pages / modules were set by hand; role changes no longer reach this user. */
+  permissionsOverride?: boolean;
   isActive: boolean;
   authProvider: 'local' | 'google';
   createdAt: string;
@@ -63,6 +75,7 @@ interface CreateForm {
   village: string;
   project: string;
   permissions: PagePermission[];
+  subpagePermissions: string[];
 }
 
 interface EditForm {
@@ -83,7 +96,9 @@ interface DynamicRole {
   description?: string;
   color?: string;
   isSystem: boolean;
-  permissions: Partial<Record<PermissionModule, { view?: boolean; create?: boolean; edit?: boolean; delete?: boolean; approve?: boolean }>>;
+  /** Row key (page row or module row such as 'scada.controllers') -> action -> allowed. */
+  permissions: RoleMatrix;
+  memberCount?: number;
 }
 
 interface Team {
@@ -195,6 +210,16 @@ const PERMISSION_ACTIONS: { id: PermissionAction; label: string }[] = [
   { id: 'approve', label: 'Approve' },
 ];
 
+/**
+ * Role matrix rows: each page row, then its module rows (4G Controllers, Projects & Sites, Fleet
+ * Provisioning, Ground Monitoring under SCADA; 4G Controller Reports under Reports), indented.
+ */
+interface RoleMatrixRow { id: string; label: string; color: string; parent?: string; parentLabel?: string }
+const ROLE_MATRIX_ROWS: RoleMatrixRow[] = PERMISSION_MODULES.flatMap(m => [
+  { id: m.id, label: m.label, color: m.color },
+  ...roleMatrixChildren(m.id).map(k => ({ id: k, label: SUBPAGE_LABELS[k] ?? k, color: m.color, parent: m.id, parentLabel: m.label })),
+]);
+
 const TEAM_COLORS = [
   '#3b82f6', '#8b5cf6', '#10b981', '#f59e0b', '#ef4444',
   '#06b6d4', '#f97316', '#ec4899', '#6366f1', '#14b8a6',
@@ -226,188 +251,154 @@ function Toast({ toast }: { toast: { msg: string; type: 'success' | 'error' } | 
   );
 }
 
-// ─── Hierarchical Permission Grid ────────────────────────────────────────────
+// ─── Categorized Permission Grid ─────────────────────────────────────────────
+//
+// Pages are master switches; modules ('<page>.<module>', e.g. scada.controllers) are the screens
+// under them. Categories, labels and descriptions come from lib/modulePermissions.ts, the same
+// catalogue the backend enforces. A module only counts while its page is on.
 
-const SUBPAGE_LABELS: Record<string, string> = {
-  'admin.users':          'Users',
-  'admin.roles':          'Roles',
-  'admin.teams':          'Teams',
-  'admin.system':         'System',
-  'admin.infrastructure': 'Infrastructure',
-  'admin.activity':       'Activity Log',
-  'reports.controllers':  '4G Controller Reports',
-  'reports.pump':         'Pump Reports',
-  'reports.electrical':   'Electrical',
-  'reports.oms':          'OMS Maintenance',
-  'reports.rssi':         'RSSI / TTN',
-  'devices.lorawan':      'LoRaWAN',
-  'devices.wifi':         'Wi-Fi',
-  'devices.gsm':          'GSM',
-  'devices.bluetooth':    'Bluetooth',
-};
+/** Pages whose module list starts expanded (the rest collapse to keep the drawer short). */
+const EXPANDED_BY_DEFAULT = new Set(['scada', 'reports']);
 
-function HierarchicalPermissionGrid({
+function CheckBox({ checked, small = false }: { checked: boolean; small?: boolean }) {
+  const box = small ? 'h-3 w-3' : 'h-4 w-4';
+  const tick = small ? 'h-2 w-2' : 'h-2.5 w-2.5';
+  return (
+    <span className={`flex ${box} shrink-0 items-center justify-center rounded border ${checked ? 'bg-brand-500 border-brand-500' : 'border-border/50'}`} aria-hidden="true">
+      {checked && <Check className={`${tick} text-white`} />}
+    </span>
+  );
+}
+
+function CategorizedPermissionGrid({
+  role,
   selected,
   selectedSubpages,
   onChange,
   disabled = false,
   canGrantSuperAdmin = false,
 }: {
+  /** Role whose preset fills a page's modules when the page is switched on with none selected. */
+  role: UserRole;
   selected: PagePermission[];
   selectedSubpages: string[];
   onChange: (perms: PagePermission[], subpages: string[]) => void;
   disabled?: boolean;
   canGrantSuperAdmin?: boolean;
 }) {
-  const [expanded, setExpanded] = useState<Set<PagePermission>>(new Set());
-
-  const togglePage = (p: PagePermission) => {
-    if (p === 'admin' || p === 'super_admin') return;
-    const newSelected = selected.includes(p) ? selected.filter(x => x !== p) : [...selected, p];
-    // When removing a page, also remove its subpages
-    const newSubpages = selected.includes(p)
-      ? selectedSubpages.filter(s => !s.startsWith(`${p}.`))
-      : selectedSubpages;
-    onChange(newSelected, newSubpages);
-  };
-
-  const toggleSubpage = (subpage: string) => {
-    const newSubpages = selectedSubpages.includes(subpage)
-      ? selectedSubpages.filter(s => s !== subpage)
-      : [...selectedSubpages, subpage];
-    onChange(selected, newSubpages);
-  };
-
-  const toggleExpand = (p: PagePermission) => {
-    setExpanded(prev => {
-      const next = new Set(prev);
-      if (next.has(p)) next.delete(p); else next.add(p);
-      return next;
-    });
-  };
-
-  const toggleAllSubpages = (p: PagePermission, subpages: string[]) => {
-    const allChecked = subpages.every(s => selectedSubpages.includes(s));
-    const newSubpages = allChecked
-      ? selectedSubpages.filter(s => !subpages.includes(s))
-      : [...new Set([...selectedSubpages, ...subpages])];
-    onChange(selected, newSubpages);
-  };
-
-  const visiblePages = canGrantSuperAdmin ? ALL_PAGES : ALL_PAGES.filter(p => p !== 'super_admin');
+  const [collapsed, setCollapsed] = useState<Set<string>>(
+    () => new Set(Object.keys(SUBPAGE_DEFINITIONS).filter(p => !EXPANDED_BY_DEFAULT.has(p))),
+  );
+  const sel: PermissionSelection = { pages: selected, subpages: selectedSubpages };
+  const apply = (next: PermissionSelection) => onChange(next.pages as PagePermission[], next.subpages);
+  const toggleCollapsed = (p: string) => setCollapsed(prev => {
+    const next = new Set(prev);
+    if (next.has(p)) next.delete(p); else next.add(p);
+    return next;
+  });
 
   return (
-    <div className="space-y-1.5">
-      {visiblePages.map(p => {
-        const checked = selected.includes(p);
-        const isLocked = p === 'admin' || p === 'super_admin';
-        const subpages = SUBPAGE_DEFINITIONS[p] || [];
-        const hasSubpages = subpages.length > 0;
-        const isExpanded = expanded.has(p);
-        const allSubChecked = subpages.length > 0 && subpages.every(s => selectedSubpages.includes(s));
-
+    <div className="space-y-4" data-permission-grid>
+      {(role === 'admin' || role === 'super_admin') && (
+        <p className="rounded-lg border border-sky-500/20 bg-sky-500/5 px-3 py-2 text-[11px] text-sky-400">
+          Administrators bypass these switches while Admin Access Mode is &ldquo;Super&rdquo;; they apply in RBAC mode.
+        </p>
+      )}
+      {PERMISSION_CATEGORIES.map(cat => {
+        const pages = cat.pages.filter(p => p !== 'super_admin' || canGrantSuperAdmin);
+        if (pages.length === 0) return null;
         return (
-          <div key={p}>
-            <div className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs transition-all ${
-              checked
-                ? 'border-brand-500/50 bg-brand-500/10 text-foreground'
-                : 'border-border/30 bg-secondary/20 text-muted-foreground'
-            } ${disabled || isLocked ? 'opacity-50' : ''}`}>
-              <button
-                type="button"
-                disabled={disabled || isLocked}
-                onClick={() => togglePage(p)}
-                className="flex items-center gap-2 flex-1 min-w-0 text-left"
-              >
-                <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
-                  checked ? 'bg-brand-500 border-brand-500' : 'border-border/50'
-                }`}>
-                  {checked && <Check className="h-2.5 w-2.5 text-white" />}
-                </span>
-                <span className="font-medium truncate">{PAGE_LABELS[p]}</span>
-              </button>
-              {hasSubpages && checked && (
-                <button
-                  type="button"
-                  onClick={() => toggleExpand(p)}
-                  className="p-0.5 rounded text-muted-foreground/60 hover:text-foreground transition-colors shrink-0"
-                  title={isExpanded ? 'Collapse subpages' : 'Expand subpages'}
-                >
-                  {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                </button>
-              )}
+          <section key={cat.id} aria-labelledby={`perm-cat-${cat.id}`} className="space-y-1.5">
+            <div>
+              <h4 id={`perm-cat-${cat.id}`} className="text-[11px] font-semibold uppercase tracking-wide text-foreground/80">{cat.label}</h4>
+              <p className="text-[10px] text-muted-foreground/70">{cat.description}</p>
             </div>
-
-            {/* Subpages */}
-            {hasSubpages && checked && isExpanded && (
-              <div className="ml-4 mt-1 space-y-1 pl-3 border-l border-border/30">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[10px] text-muted-foreground/50 uppercase tracking-wide">Sub-sections</span>
-                  <button
-                    type="button"
-                    onClick={() => toggleAllSubpages(p, subpages)}
-                    className="text-[10px] text-brand-400 hover:text-brand-300 transition-colors"
-                  >
-                    {allSubChecked ? 'Deselect all' : 'Select all'}
-                  </button>
-                </div>
-                <div className="grid grid-cols-2 gap-1">
-                  {subpages.map(sub => {
-                    const subChecked = selectedSubpages.includes(sub);
-                    return (
+            {pages.map(p => {
+              const page = p as PagePermission;
+              const pageOn = selected.includes(page);
+              const isLocked = p === 'admin' || p === 'super_admin';
+              const modules = SUBPAGE_DEFINITIONS[p] || [];
+              const isCollapsed = collapsed.has(p);
+              const onCount = modules.filter(k => selectedSubpages.includes(k)).length;
+              const info = PAGE_CATALOGUE[p];
+              return (
+                <div key={p} className={`rounded-lg border ${pageOn ? 'border-brand-500/40 bg-brand-500/5' : 'border-border/30 bg-secondary/10'}`}>
+                  <div className="flex items-start gap-2 px-3 py-2">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={pageOn}
+                      disabled={disabled || isLocked}
+                      onClick={() => apply(togglePageSelection(sel, p, role))}
+                      className={`flex flex-1 min-w-0 items-start gap-2 text-left text-xs ${disabled || isLocked ? 'opacity-50 cursor-not-allowed' : ''}`}
+                    >
+                      <span className="mt-0.5"><CheckBox checked={pageOn} /></span>
+                      <span className="min-w-0">
+                        <span className={`block font-medium ${pageOn ? 'text-foreground' : 'text-muted-foreground'}`}>{info?.label ?? PAGE_LABELS[page]}</span>
+                        <span className="block text-[10px] text-muted-foreground/70">{info?.description}</span>
+                      </span>
+                    </button>
+                    {modules.length > 0 && (
                       <button
-                        key={sub}
                         type="button"
-                        disabled={disabled}
-                        onClick={() => toggleSubpage(sub)}
-                        className={`flex items-center gap-1.5 rounded px-2.5 py-1.5 text-left text-[11px] transition-all border ${
-                          subChecked
-                            ? 'border-brand-500/30 bg-brand-500/8 text-foreground'
-                            : 'border-border/20 bg-secondary/10 text-muted-foreground hover:border-brand-500/20'
-                        } ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                        onClick={() => toggleCollapsed(p)}
+                        aria-expanded={!isCollapsed}
+                        aria-label={`${isCollapsed ? 'Show' : 'Hide'} ${info?.label ?? p} modules`}
+                        className="flex items-center gap-1 rounded px-1 py-0.5 text-[10px] text-muted-foreground/70 hover:text-foreground transition-colors shrink-0"
                       >
-                        <span className={`flex h-3 w-3 shrink-0 items-center justify-center rounded border ${
-                          subChecked ? 'bg-brand-500 border-brand-500' : 'border-border/40'
-                        }`}>
-                          {subChecked && <Check className="h-2 w-2 text-white" />}
-                        </span>
-                        <span className="truncate">{SUBPAGE_LABELS[sub] || sub.split('.')[1]}</span>
+                        {pageOn ? `${onCount}/${modules.length}` : 'off'}
+                        {isCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
                       </button>
-                    );
-                  })}
+                    )}
+                  </div>
+
+                  {modules.length > 0 && !isCollapsed && (
+                    <div className="border-t border-border/20 px-3 py-2 space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] uppercase tracking-wide text-muted-foreground/60">Modules</span>
+                        {pageOn && !disabled && (
+                          <span className="flex gap-2">
+                            <button type="button" onClick={() => apply(setPageModules(sel, p, true))} className="text-[10px] text-brand-400 hover:text-brand-300">All</button>
+                            <button type="button" onClick={() => apply(setPageModules(sel, p, false))} className="text-[10px] text-brand-400 hover:text-brand-300">None</button>
+                          </span>
+                        )}
+                      </div>
+                      {modules.map(k => {
+                        const moduleOn = pageOn && selectedSubpages.includes(k);
+                        const moduleDisabled = disabled || !pageOn;
+                        return (
+                          <button
+                            key={k}
+                            type="button"
+                            role="checkbox"
+                            aria-checked={moduleOn}
+                            disabled={moduleDisabled}
+                            onClick={() => apply(toggleModuleSelection(sel, k))}
+                            title={pageOn ? undefined : `Turn on ${info?.label ?? p} first`}
+                            className={`flex w-full items-start gap-2 rounded px-2 py-1.5 text-left text-[11px] border transition-colors ${
+                              moduleOn ? 'border-brand-500/30 bg-brand-500/10 text-foreground' : 'border-border/20 bg-secondary/10 text-muted-foreground'
+                            } ${moduleDisabled ? 'opacity-50 cursor-not-allowed' : 'hover:border-brand-500/30'}`}
+                          >
+                            <span className="mt-0.5"><CheckBox checked={moduleOn} small /></span>
+                            <span className="min-w-0">
+                              <span className="block font-medium">{SUBPAGE_LABELS[k] ?? k}</span>
+                              {MODULE_DESCRIPTIONS[k] && <span className="block text-[10px] text-muted-foreground/70">{MODULE_DESCRIPTIONS[k]}</span>}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      {!pageOn && (
+                        <p className="text-[10px] text-muted-foreground/60">Turn on {info?.label ?? p} to grant these modules.</p>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <p className="text-[10px] text-muted-foreground/40 mt-1">
-                  Empty = unrestricted access to all sections
-                </p>
-              </div>
-            )}
-          </div>
+              );
+            })}
+          </section>
         );
       })}
     </div>
-  );
-}
-
-// Keep old PermissionGrid as alias for backward compat
-function PermissionGrid({
-  selected,
-  onChange,
-  disabled = false,
-  canGrantSuperAdmin = false,
-}: {
-  selected: PagePermission[];
-  onChange: (perms: PagePermission[]) => void;
-  disabled?: boolean;
-  canGrantSuperAdmin?: boolean;
-}) {
-  return (
-    <HierarchicalPermissionGrid
-      selected={selected}
-      selectedSubpages={[]}
-      onChange={(perms) => onChange(perms)}
-      disabled={disabled}
-      canGrantSuperAdmin={canGrantSuperAdmin}
-    />
   );
 }
 
@@ -426,7 +417,8 @@ function CreateUserModal({
     name: '', email: '', password: '', confirmPassword: '',
     role: 'ews',
     phone: '', department: '', village: '', project: '',
-    permissions: ROLE_DEFAULT_PERMISSIONS['ews'],
+    permissions: roleDefaultSelection('ews').pages as PagePermission[],
+    subpagePermissions: roleDefaultSelection('ews').subpages,
   });
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -438,10 +430,12 @@ function CreateUserModal({
   };
 
   const handleRoleChange = (role: UserRole) => {
+    const preset = roleDefaultSelection(role);
     setForm(f => ({
       ...f,
       role,
-      permissions: ROLE_DEFAULT_PERMISSIONS[role] || ['dashboard'],
+      permissions: preset.pages as PagePermission[],
+      subpagePermissions: preset.subpages,
     }));
   };
 
@@ -475,6 +469,7 @@ function CreateUserModal({
           password: form.password,
           role: form.role,
           permissions: form.permissions,
+          subpagePermissions: form.subpagePermissions,
           phone: form.phone.trim() || undefined,
           department: form.department.trim() || undefined,
           village: form.village.trim() || undefined,
@@ -648,12 +643,14 @@ function CreateUserModal({
               </div>
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-medium text-muted-foreground">Page Permissions</label>
+                  <label className="text-xs font-medium text-muted-foreground">Page &amp; Module Permissions</label>
                   <span className="text-[10px] text-muted-foreground/60">Auto-set from role • customizable</span>
                 </div>
-                <PermissionGrid
+                <CategorizedPermissionGrid
+                  role={form.role}
                   selected={form.permissions}
-                  onChange={perms => setForm(f => ({ ...f, permissions: perms }))}
+                  selectedSubpages={form.subpagePermissions}
+                  onChange={(perms, subpages) => setForm(f => ({ ...f, permissions: perms, subpagePermissions: subpages }))}
                 />
               </div>
             </>
@@ -696,6 +693,7 @@ function EditUserDrawer({
   onClose,
   onUpdated,
   showToast,
+  customRoles,
 }: {
   user: AdminUser;
   currentUserId: string | undefined;
@@ -704,6 +702,8 @@ function EditUserDrawer({
   onClose: () => void;
   onUpdated: (updated: AdminUser) => void;
   showToast: (msg: string, type?: 'success' | 'error') => void;
+  /** Custom (non-system) roles that can be assigned. */
+  customRoles: DynamicRole[];
 }) {
   const [form, setForm] = useState<EditForm>({
     name: targetUser.name,
@@ -712,10 +712,13 @@ function EditUserDrawer({
     village: targetUser.village || '',
     project: targetUser.project || '',
     role: targetUser.role,
-    permissions: targetUser.permissions || [],
-    subpagePermissions: targetUser.subpagePermissions || [],
+    // Start from the access in effect (role defaults for empty / legacy lists), so saving keeps it.
+    permissions: effectivePages(targetUser) as PagePermission[],
+    subpagePermissions: effectiveSubpages(targetUser),
   });
   const [saving, setSaving] = useState(false);
+  const [customRoleSel, setCustomRoleSel] = useState<string>(targetUser.customRole ?? '');
+  const customRoleName = targetUser.customRole ? (customRoles.find(r => r.slug === targetUser.customRole)?.name ?? targetUser.customRole) : null;
   const [activeSection, setActiveSection] = useState<'profile' | 'role' | 'permissions'>('profile');
 
   const isProtected = !isSuperAdmin && (targetUser.role === 'admin' || targetUser.role === 'super_admin');
@@ -723,10 +726,12 @@ function EditUserDrawer({
   const authHdr = { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' };
 
   const handleRoleChange = (role: UserRole) => {
+    const preset = roleDefaultSelection(role);
     setForm(f => ({
       ...f,
       role,
-      permissions: ROLE_DEFAULT_PERMISSIONS[role] || ['dashboard'],
+      permissions: preset.pages as PagePermission[],
+      subpagePermissions: preset.subpages,
     }));
   };
 
@@ -765,12 +770,35 @@ function EditUserDrawer({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || data.error);
-      const updated = { ...targetUser, ...data.user };
-      setForm(f => ({ ...f, permissions: updated.permissions || [] }));
+      const updated: AdminUser = { ...targetUser, ...data.user };
+      setForm(f => ({ ...f, permissions: effectivePages(updated) as PagePermission[], subpagePermissions: effectiveSubpages(updated) }));
       onUpdated(updated);
       showToast(`Role updated to ${ROLE_LABELS[form.role]}`);
     } catch (e: unknown) {
       showToast(e instanceof Error ? e.message : 'Failed to update role', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Custom role: its matrix sets pages and modules (the base role still decides what the user may do).
+  // Re-applying the same role drops a per-user override.
+  const saveCustomRole = async () => {
+    setSaving(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/admin/users/${targetUser._id}/custom-role`, {
+        method: 'PATCH',
+        headers: authHdr,
+        body: JSON.stringify({ customRole: customRoleSel || null }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || data.error);
+      const updated: AdminUser = { ...targetUser, ...data.user };
+      setForm(f => ({ ...f, permissions: effectivePages(updated) as PagePermission[], subpagePermissions: effectiveSubpages(updated) }));
+      onUpdated(updated);
+      showToast(customRoleSel ? 'Custom role applied' : 'Custom role removed');
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : 'Failed to update custom role', 'error');
     } finally {
       setSaving(false);
     }
@@ -928,6 +956,36 @@ function EditUserDrawer({
                 </>
               )}
 
+              {!isProtected && (
+                <div className="space-y-2 rounded-xl border border-border/40 bg-secondary/10 p-3" data-custom-role>
+                  <label htmlFor="custom-role" className="block text-xs font-medium text-muted-foreground">Custom role (screen access)</label>
+                  <select
+                    id="custom-role"
+                    value={customRoleSel}
+                    onChange={e => setCustomRoleSel(e.target.value)}
+                    className="w-full h-9 rounded-lg border border-border/50 bg-background px-3 text-sm dark:[color-scheme:dark] focus:outline-none focus:ring-2 focus:ring-brand-500/30"
+                  >
+                    <option value="">None: {ROLE_LABELS[targetUser.role] ?? targetUser.role} defaults</option>
+                    {customRoles.map(r => (
+                      <option key={r.slug} value={r.slug}>{r.name}</option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-muted-foreground">
+                    The custom role&apos;s matrix sets which pages and SCADA modules this user can open. The role above still decides what they can change.
+                  </p>
+                  <Button
+                    size="sm"
+                    onClick={saveCustomRole}
+                    disabled={saving || (customRoleSel === (targetUser.customRole ?? '') && !(targetUser.customRole && targetUser.permissionsOverride))}
+                    className="w-full gap-2"
+                    variant="outline"
+                  >
+                    {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Tag className="h-4 w-4" />}
+                    {customRoleSel && customRoleSel === targetUser.customRole ? 'Re-apply custom role' : customRoleSel ? 'Apply custom role' : 'Remove custom role'}
+                  </Button>
+                </div>
+              )}
+
               {(isProtected || isSelf) && (
                 <p className="text-xs text-muted-foreground text-center">
                   {isProtected ? 'This account\'s role cannot be changed.' : 'Cannot change your own role.'}
@@ -940,17 +998,35 @@ function EditUserDrawer({
             <>
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-muted-foreground">
-                  {form.permissions.length} of {ALL_PAGES.length} pages enabled
+                  {form.permissions.length} of {ALL_PAGES.length} pages · {FULL_SCADA_MODULES.filter(k => form.permissions.includes('scada') && form.subpagePermissions.includes(k)).length} of {FULL_SCADA_MODULES.length} SCADA modules
                 </span>
                 <button
                   type="button"
-                  onClick={() => setForm(f => ({ ...f, permissions: ROLE_DEFAULT_PERMISSIONS[f.role] || ['dashboard'] }))}
+                  onClick={() => setForm(f => {
+                    const preset = roleDefaultSelection(f.role);
+                    return { ...f, permissions: preset.pages as PagePermission[], subpagePermissions: preset.subpages };
+                  })}
                   className="text-xs text-brand-400 hover:text-brand-300 transition-colors"
                 >
                   Reset to role defaults
                 </button>
               </div>
-              <HierarchicalPermissionGrid
+              {customRoleName && (
+                <div className="rounded-lg border border-sky-500/20 bg-sky-500/5 px-3 py-2 flex items-start gap-2 text-xs text-sky-400">
+                  <Info className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                  {targetUser.permissionsOverride
+                    ? <span>Set by hand: changes to the custom role &ldquo;{customRoleName}&rdquo; no longer reach this user. Re-apply the role under Role to follow it again.</span>
+                    : <span>Follows the custom role &ldquo;{customRoleName}&rdquo;. Saving here overrides it for this user.</span>}
+                </div>
+              )}
+              {!targetUser.subpagePermissionsExplicit && (
+                <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2 flex items-start gap-2 text-xs text-amber-400">
+                  <Info className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                  This account predates per-module permissions. The switches show its current access; saving stores them as an explicit list.
+                </div>
+              )}
+              <CategorizedPermissionGrid
+                role={form.role}
                 selected={form.permissions}
                 selectedSubpages={form.subpagePermissions}
                 onChange={(perms, subpages) => setForm(f => ({ ...f, permissions: perms, subpagePermissions: subpages }))}
@@ -1121,22 +1197,26 @@ export default function AdminPage() {
         body: JSON.stringify(roleFormData),
       });
       const d = await res.json();
-      if (!res.ok) throw new Error(d.message || 'Failed');
+      if (!res.ok) throw new Error(d.message || d.error || 'Failed');
       if (isEdit) {
-        setDynamicRoles(prev => prev.map(r => r._id === editingRole._id ? d.role : r));
+        setDynamicRoles(prev => prev.map(r => r._id === editingRole._id ? { ...r, ...d.role } : r));
       } else {
         setDynamicRoles(prev => [...prev, d.role]);
       }
       setIsRoleFormOpen(false);
       setEditingRole(null);
       setRoleFormData({ name: '', description: '', color: '#3b82f6', permissions: {} });
-      showToast(isEdit ? 'Role updated' : 'Role created');
+      const synced = typeof d.usersSynced === 'number' && d.usersSynced > 0 ? d.usersSynced : 0;
+      if (d.warning) showToast(d.warning, 'error');
+      else showToast(isEdit ? `Role updated${synced ? ` · ${synced} member${synced !== 1 ? 's' : ''} updated` : ''}` : 'Role created');
+      // Members' pages and modules changed on the server: reload so an open user drawer is not stale.
+      if (synced) void fetchData();
     } catch (e: unknown) {
       showToast(e instanceof Error ? e.message : 'Failed', 'error');
     } finally {
       setRoleLoading(false);
     }
-  }, [authHeaders, editingRole, roleFormData, showToast]);
+  }, [authHeaders, editingRole, roleFormData, showToast, fetchData]);
 
   const deleteRole = useCallback(async (role: DynamicRole) => {
     if (!confirm(`Delete role "${role.name}"? This cannot be undone.`)) return;
@@ -1586,7 +1666,15 @@ export default function AdminPage() {
 
                       {/* Role */}
                       <td className="px-4 py-3">
-                        <RoleBadge role={u.role} size="sm" />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <RoleBadge role={u.role} size="sm" />
+                          {u.customRole && (
+                            <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] bg-indigo-500/10 text-indigo-400 border border-indigo-500/20" title={u.permissionsOverride ? 'Custom role (permissions set by hand)' : 'Custom role'}>
+                              <Tag className="h-2.5 w-2.5" aria-hidden="true" />
+                              {dynamicRoles.find(r => r.slug === u.customRole)?.name ?? u.customRole}{u.permissionsOverride ? '*' : ''}
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* Pages */}
@@ -1682,11 +1770,9 @@ export default function AdminPage() {
     setIsRoleFormOpen(true);
   };
 
-  const toggleRolePerm = (module: PermissionModule, action: PermissionAction) => {
-    setRoleFormData(prev => {
-      const mod = prev.permissions[module] ?? {};
-      return { ...prev, permissions: { ...prev.permissions, [module]: { ...mod, [action]: !mod[action] } } };
-    });
+  // A module row's View also turns its page row on; a page row's View off turns its module rows off.
+  const toggleRolePerm = (row: string, action: PermissionAction) => {
+    setRoleFormData(prev => ({ ...prev, permissions: toggleRoleMatrixCell(prev.permissions, row, action) }));
   };
 
   const RolesTab = () => (
@@ -1753,31 +1839,53 @@ export default function AdminPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border/10">
-                      {PERMISSION_MODULES.map(mod => {
-                        const modPerms = roleFormData.permissions[mod.id] ?? {};
+                      {ROLE_MATRIX_ROWS.map(row => {
+                        const modPerms = roleFormData.permissions[row.id] ?? {};
                         return (
-                          <tr key={mod.id} className="hover:bg-secondary/10 transition-colors">
-                            <td className="px-3 py-2">
-                              <span className={`text-xs font-medium ${mod.color}`}>{mod.label}</span>
+                          <tr key={row.id} className={`hover:bg-secondary/10 transition-colors ${row.parent ? 'bg-secondary/5' : ''}`} data-role-row={row.id}>
+                            <td className={`py-2 ${row.parent ? 'pl-6 pr-3' : 'px-3'}`}>
+                              {row.parent ? (
+                                <span className="flex items-center gap-1.5 text-xs text-foreground/90 whitespace-nowrap">
+                                  <span className="text-muted-foreground/50" aria-hidden="true">└</span>
+                                  {row.label}
+                                  <span className={`rounded px-1 text-[9px] uppercase tracking-wide bg-secondary/50 ${row.color}`}>{row.parentLabel}</span>
+                                </span>
+                              ) : (
+                                <span className={`text-xs font-medium ${row.color}`}>{row.label}</span>
+                              )}
                             </td>
-                            {PERMISSION_ACTIONS.map(act => (
-                              <td key={act.id} className="px-2 py-2 text-center">
-                                <button onClick={() => toggleRolePerm(mod.id, act.id)}
-                                  className={`mx-auto flex h-5 w-5 items-center justify-center rounded border transition-all ${
-                                    modPerms[act.id]
-                                      ? 'bg-brand-500 border-brand-500'
-                                      : 'border-border/40 hover:border-brand-500/40'
-                                  }`}>
-                                  {modPerms[act.id] && <Check className="h-3 w-3 text-white" />}
-                                </button>
-                              </td>
-                            ))}
+                            {PERMISSION_ACTIONS.map(act => {
+                              const value = modPerms[act.id];
+                              // Built-in roles predate module rows: an unset View keeps each member's own setting.
+                              const unset = !!row.parent && act.id === 'view' && value === undefined && !!editingRole?.isSystem;
+                              return (
+                                <td key={act.id} className="px-2 py-2 text-center">
+                                  <button type="button" role="checkbox" aria-checked={value === true} aria-label={`${row.label}: ${act.label}`}
+                                    onClick={() => toggleRolePerm(row.id, act.id)}
+                                    title={unset ? 'Not set: each member keeps their own setting' : undefined}
+                                    className={`mx-auto flex h-5 w-5 items-center justify-center rounded border transition-all ${
+                                      value === true
+                                        ? 'bg-brand-500 border-brand-500'
+                                        : 'border-border/40 hover:border-brand-500/40'
+                                    }`}>
+                                    {value === true ? <Check className="h-3 w-3 text-white" /> : unset ? <span className="text-[10px] leading-none text-muted-foreground">–</span> : null}
+                                  </button>
+                                </td>
+                              );
+                            })}
                           </tr>
                         );
                       })}
                     </tbody>
                   </table>
                 </div>
+                <p className="mt-2 text-[11px] text-muted-foreground">
+                  Indented rows are SCADA and report modules: View opens that screen and its API for the role&apos;s members (turning it on also turns on its page). Only View controls access; the other actions are recorded for reference.
+                  {editingRole?.isSystem
+                    ? ' Built-in role: applies to users with this role and no custom role; a module row left unset (–) keeps each member\u2019s own setting.'
+                    : ' Members: users given this custom role under Users › Edit › Role.'}
+                  {' '}Users whose permissions were set by hand keep them.
+                </p>
               </div>
               <Button size="sm" onClick={saveRole} disabled={roleLoading || !roleFormData.name.trim()}
                 className="bg-brand-500 hover:bg-brand-600 text-white gap-2">
@@ -1817,7 +1925,10 @@ export default function AdminPage() {
                       )}
                     </div>
                     {role.description && <p className="text-xs text-muted-foreground truncate">{role.description}</p>}
-                    <p className="text-xs text-muted-foreground mt-0.5">{permCount} permission{permCount !== 1 ? 's' : ''} granted</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      {permCount} permission{permCount !== 1 ? 's' : ''} granted
+                      {typeof role.memberCount === 'number' && <> · {role.memberCount} member{role.memberCount !== 1 ? 's' : ''}</>}
+                    </p>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <button onClick={() => openEditRole(role)}
@@ -1834,15 +1945,15 @@ export default function AdminPage() {
                 </div>
                 {/* Mini permission chips */}
                 <div className="px-4 pb-3 flex flex-wrap gap-1">
-                  {PERMISSION_MODULES.filter(m => {
+                  {ROLE_MATRIX_ROWS.filter(m => {
                     const mp = role.permissions[m.id];
                     return mp && Object.values(mp).some(Boolean);
                   }).map(m => {
                     const mp = role.permissions[m.id] ?? {};
                     const actions = PERMISSION_ACTIONS.filter(a => mp[a.id]).map(a => a.label[0]).join('');
                     return (
-                      <span key={m.id} className={`text-[10px] px-1.5 py-0.5 rounded bg-secondary/40 ${m.color}`}>
-                        {m.label}:{actions}
+                      <span key={m.id} className={`text-[10px] px-1.5 py-0.5 rounded bg-secondary/40 ${m.color} ${m.parent ? 'border border-dashed border-current/30' : ''}`}>
+                        {m.parent ? `${m.parentLabel} › ${m.label}` : m.label}:{actions}
                       </span>
                     );
                   })}
@@ -1857,7 +1968,7 @@ export default function AdminPage() {
       <details className="rounded-xl border border-border/30 overflow-hidden">
         <summary className="px-4 py-3 bg-secondary/20 text-xs font-semibold cursor-pointer flex items-center gap-2 select-none hover:bg-secondary/30 transition-colors">
           <Layers className="h-3.5 w-3.5 text-muted-foreground" />
-          Default Page-Access Reference (read-only)
+          Default Page &amp; SCADA Module Reference (read-only)
         </summary>
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
@@ -1869,17 +1980,28 @@ export default function AdminPage() {
                     <div className={`rounded px-1.5 py-0.5 text-[9px] ${PAGE_INFO[p].color}`}>{PAGE_LABELS[p]}</div>
                   </th>
                 ))}
+                {FULL_SCADA_MODULES.map(k => (
+                  <th key={k} className="px-2 py-2 text-center font-medium text-muted-foreground whitespace-nowrap">
+                    <div className="rounded px-1.5 py-0.5 text-[9px] bg-emerald-500/10 text-emerald-400">{SUBPAGE_LABELS[k]}</div>
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody className="divide-y divide-border/10">
               {ROLE_GROUPS.flatMap(g => g.roles).map(role => {
                 const perms = ROLE_DEFAULT_PERMISSIONS[role] || [];
+                const modules = perms.includes('scada') ? defaultSubpagesForRole(role) : [];
                 return (
                   <tr key={role} className="hover:bg-secondary/10 transition-colors">
                     <td className="px-4 py-2.5"><RoleBadge role={role} size="sm" showFull /></td>
                     {ALL_PAGES.map(p => (
                       <td key={p} className="px-2 py-2.5 text-center">
                         {perms.includes(p) ? <CheckCircle className="h-3.5 w-3.5 text-emerald-400 mx-auto" /> : <span className="text-border/50">·</span>}
+                      </td>
+                    ))}
+                    {FULL_SCADA_MODULES.map(k => (
+                      <td key={k} className="px-2 py-2.5 text-center">
+                        {modules.includes(k) ? <CheckCircle className="h-3.5 w-3.5 text-emerald-400 mx-auto" /> : <span className="text-border/50">·</span>}
                       </td>
                     ))}
                   </tr>
@@ -2694,6 +2816,7 @@ export default function AdminPage() {
                 setEditingUser(updated);
               }}
               showToast={showToast}
+              customRoles={dynamicRoles.filter(r => !r.isSystem)}
             />
           )}
         </AnimatePresence>

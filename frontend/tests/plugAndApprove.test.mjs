@@ -224,9 +224,11 @@ describe('inbox wiring', () => {
     assert.match(config, /CONTROLLER_PENDING_APPROVE: \(id: string\) => `\$\{API_BASE_URL\}\/api\/controllers\/pending\/\$\{encodeURIComponent\(id\)\}\/approve`/);
     assert.match(config, /CONTROLLER_PENDING_REJECT: \(id: string\) => `\$\{API_BASE_URL\}\/api\/controllers\/pending\/\$\{encodeURIComponent\(id\)\}\/reject`/);
     const routes = src('../../backend/src/routes/controllerRoutes.ts');
-    assert.match(routes, /router\.get\('\/pending', requireEngineeringAccess/);
-    assert.match(routes, /router\.post\('\/pending\/:id\/approve', requireEngineeringAccess/);
-    assert.match(routes, /router\.post\('\/pending\/:id\/reject', requireEngineeringAccess/);
+    // The Fleet Provisioning module is checked first, then the engineering role.
+    assert.match(routes, /router\.get\('\/pending', provisioningModule, requireEngineeringAccess/);
+    assert.match(routes, /router\.post\('\/pending\/:id\/approve', provisioningModule, requireEngineeringAccess/);
+    assert.match(routes, /router\.post\('\/pending\/:id\/reject', provisioningModule, requireEngineeringAccess/);
+    assert.match(routes, /const provisioningModule = requireModule\('scada\.provisioning'\)/);
   });
 
   test('live updates use the backend room events and only refetch over REST', () => {
@@ -242,14 +244,16 @@ describe('inbox wiring', () => {
     assert.deepEqual([...new Set(emits)].sort(), ['joinProvisioningInbox', 'leaveProvisioningInbox']);
   });
 
-  test('the inbox is only for engineering roles on both pages', () => {
+  test('the inbox is only for engineering roles with the Fleet Provisioning module, on both pages', () => {
     const page = src('../src/app/scada/controllers/page.tsx');
-    assert.match(page, /const pendingInbox = usePendingInbox\(canProvision\)/);
-    assert.match(page, /\.filter\(\(\[key\]\) => key !== 'pending' \|\| canProvision\)/);
-    assert.match(page, /const isPending = view === 'pending' && canProvision/);
-    assert.match(page, /\{canProvision && pendingInbox\.count > 0 && !isPending && \(/);
+    assert.match(page, /const canUseProvisioning = canProvision && canAccessModule\('scada\.provisioning'\)/);
+    assert.match(page, /const pendingInbox = usePendingInbox\(canUseProvisioning\)/);
+    assert.match(page, /\.filter\(\(\[key\]\) => key !== 'pending' \|\| canUseProvisioning\)/);
+    assert.match(page, /const isPending = view === 'pending' && canUseProvisioning/);
+    assert.match(page, /\{canUseProvisioning && pendingInbox\.count > 0 && !isPending && \(/);
     const prov = src('../src/app/scada/provisioning/page.tsx');
-    assert.match(prov, /const pendingInbox = usePendingInbox\(canManage\)/);
+    assert.match(prov, /const moduleOn = canAccessModule\('scada\.provisioning'\)/);
+    assert.match(prov, /const pendingInbox = usePendingInbox\(canManage && moduleOn\)/);
     assert.match(prov, /\{canManage && \(\s*<button type="button" role="tab" aria-selected=\{tab === 'pending'\}/);
   });
 

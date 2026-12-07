@@ -63,7 +63,7 @@ function ControllersListing() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<LinkFilter>('all');
   const nowMono = useMonotonicNow(1000);
-  const { role } = useRole();
+  const { role, canAccessModule } = useRole();
   const canManage = canManageControllers(role);   // UI hint only; the backend enforces roles
   const canDelete = canDeleteControllers(role);   // admin / super_admin; the backend enforces it
   const [view, setView] = useState<'monitoring' | 'registry' | 'pending'>('monitoring');
@@ -76,14 +76,17 @@ function ControllersListing() {
   const [credTarget, setCredTarget] = useState<CredentialsTarget | null>(null);
   // Fleet commissioning (engineer / admin / super_admin; backend-enforced).
   const canProvision = canManageProvisioning(role);
+  // Plug & Approve inbox and bulk CSV import belong to the Fleet Provisioning module (Admin Panel
+  // permissions; backend-enforced). Arm / reset stay here: they act on this screen's controllers.
+  const canUseProvisioning = canProvision && canAccessModule('scada.provisioning');
   const [armTarget, setArmTarget] = useState<ProvisioningTarget | null>(null);
   const [resetTarget, setResetTarget] = useState<ProvisioningTarget | null>(null);
   const [bulkOpen, setBulkOpen] = useState(false);
   const recoveryCount = useMemo(() => allEntries.filter((e) => e.device.controller.recoveryRequestedAt).length, [allEntries]);
   // Plug & Approve inbox (polls + live room; only for engineering roles).
-  const pendingInbox = usePendingInbox(canProvision);
+  const pendingInbox = usePendingInbox(canUseProvisioning);
   const pendingBadge = badgeText(pendingInbox.count);
-  const isPending = view === 'pending' && canProvision;
+  const isPending = view === 'pending' && canUseProvisioning;
 
   // Initial load (read-only GET — never sends anything to a controller).
   useEffect(() => { dispatch(fetchControllers()); }, [dispatch]);
@@ -203,7 +206,7 @@ function ControllersListing() {
   };
   const isRegistry = view === 'registry';
   const viewTabs = ([['monitoring', 'Monitoring', Activity], ['registry', 'Registry', ClipboardList], ['pending', 'Pending devices', PlugZap]] as const)
-    .filter(([key]) => key !== 'pending' || canProvision);
+    .filter(([key]) => key !== 'pending' || canUseProvisioning);
   const shownCount = isRegistry ? visibleRegistry.length : visible.length;
 
   const lastLoadedAge = lastLoadedAt ? formatAge(Date.now() - new Date(lastLoadedAt).getTime()) : null;
@@ -257,7 +260,7 @@ function ControllersListing() {
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             Refresh
           </button>
-          {canProvision && (
+          {canUseProvisioning && (
             <button
               type="button"
               onClick={() => setBulkOpen(true)}
@@ -301,7 +304,7 @@ function ControllersListing() {
         </div>
       )}
 
-      {canProvision && pendingInbox.count > 0 && !isPending && (
+      {canUseProvisioning && pendingInbox.count > 0 && !isPending && (
         <div role="status" className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl border border-brand-500/30 bg-brand-500/5 text-sm">
           <span className="flex items-center gap-2 text-brand-700 dark:text-brand-300">
             <PlugZap className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -479,7 +482,7 @@ function ControllersListing() {
       {resetTarget && canProvision && (
         <ResetProvisioningDialog target={resetTarget} onClose={() => setResetTarget(null)} onDone={(m) => { setResetTarget(null); setNotice(m); dispatch(fetchControllers()); }} />
       )}
-      {bulkOpen && canProvision && (
+      {bulkOpen && canUseProvisioning && (
         <BulkImportModal onClose={() => setBulkOpen(false)} onImported={(n) => { setNotice(`${n} controller${n === 1 ? '' : 's'} imported.`); setView('registry'); dispatch(fetchControllers()); }} />
       )}
       {credTarget && canManage && (
@@ -505,7 +508,7 @@ export default function ControllersPage() {
     <MainLayout>
       {/* Container wraps the guard so the "Access Restricted" state gets the same page padding. */}
       <div className="container mx-auto px-4 py-6 md:py-8 max-w-7xl">
-        <RoleGuard permission="scada" showDenied>
+        <RoleGuard permission="scada" subpage="controllers" showDenied>
           <ControllersListing />
         </RoleGuard>
       </div>

@@ -91,8 +91,10 @@ function ControllerDetail({ id }: { id: string }) {
   const deviceAlarms = useMemo(() => alarmState.items.filter((a) => a.deviceId === id), [alarmState.items, id]);
   const [rangeKey, setRangeKey] = useState<HistoryRangeKey>('1h');
   const nowMono = useMonotonicNow(1000);
-  const { role } = useRole();
+  const { role, canAccessModule } = useRole();
   const canControl = canManageControllers(role);   // UI hint only; the backend enforces roles
+  // Exports call /api/reports/controllers/*, which needs the 4G Controller Reports module.
+  const canExport = canAccessModule('reports.controllers');
   const canAckAlarms = canAcknowledgeAlarms(role);
   const canEditAlarms = canConfigureAlarms(role);
   const canEditInterlocks = canConfigureInterlocks(role);   // engineer / admin / super_admin (backend-enforced)
@@ -440,7 +442,9 @@ function ControllerDetail({ id }: { id: string }) {
             protocolVersion={live.protocolVersion}
           />
         </div>
-        <ControllerExportPanel deviceId={id} historyMs={HISTORY_RANGES[rangeKey].ms} historyLabel={`last ${HISTORY_RANGES[rangeKey].label}`} />
+        {canExport && (
+          <ControllerExportPanel deviceId={id} historyMs={HISTORY_RANGES[rangeKey].ms} historyLabel={`last ${HISTORY_RANGES[rangeKey].label}`} />
+        )}
       </div>
 
       {channelsOpen && canControl && (
@@ -498,7 +502,7 @@ export default function ControllerDetailPage() {
   return (
     <MainLayout>
       <div className="container mx-auto px-4 py-6 md:py-8 max-w-7xl">
-        <RoleGuard permission="scada" showDenied>
+        <RoleGuard permission="scada" subpage="controllers" showDenied>
           <DetailRoute />
         </RoleGuard>
       </div>

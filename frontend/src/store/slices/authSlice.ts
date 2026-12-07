@@ -18,6 +18,12 @@ interface User {
   purposeType?: string;
   purposeDescription?: string;
   subpagePermissions?: string[];
+  /** true: subpagePermissions is the complete module grant list (lib/modulePermissions.ts). */
+  subpagePermissionsExplicit?: boolean;
+  /** Custom role whose matrix set `permissions` / `subpagePermissions` (already applied by the server). */
+  customRole?: string | null;
+  /** true: an admin set this user's permissions by hand (role changes no longer apply). */
+  permissionsOverride?: boolean;
   isEmailVerified?: boolean;
   isPhoneVerified?: boolean;
   twoFactorEnabled?: boolean;

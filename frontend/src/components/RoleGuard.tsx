@@ -2,6 +2,7 @@
 
 import { ReactNode } from 'react';
 import { useRole, UserRole, PagePermission } from '@/hooks/useRole';
+import { SUBPAGE_LABELS } from '@/lib/modulePermissions';
 import { Shield } from 'lucide-react';
 
 interface RoleGuardProps {
@@ -20,6 +21,9 @@ interface RoleGuardProps {
  *   <RoleGuard roles={['admin', 'engineer']}>...</RoleGuard>
  *   <RoleGuard permission="devices">...</RoleGuard>
  *   <RoleGuard permission="reports" subpage="pump">...</RoleGuard>
+ *   <RoleGuard permission="scada" subpage="controllers" showDenied>...</RoleGuard>   (module key scada.controllers)
+ *
+ * Page / module checks follow lib/modulePermissions.ts, the same rules the backend enforces.
  */
 export function RoleGuard({ roles, permission, subpage, children, fallback, showDenied = false }: RoleGuardProps) {
   const { role, hasPermission, canAccessSubpage } = useRole();
@@ -33,13 +37,16 @@ export function RoleGuard({ roles, permission, subpage, children, fallback, show
 
   if (!hasAccess()) {
     if (showDenied) {
+      const moduleLabel = subpage && permission ? SUBPAGE_LABELS[`${permission}.${subpage}`] : undefined;
       return (
-        <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-border/40 bg-secondary/20 p-8 text-center">
-          <Shield className="h-10 w-10 text-muted-foreground/40" />
+        <div role="alert" className="flex flex-col items-center justify-center gap-3 rounded-xl border border-border/40 bg-secondary/20 p-8 text-center">
+          <Shield className="h-10 w-10 text-muted-foreground/40" aria-hidden="true" />
           <div>
-            <p className="font-semibold text-foreground">Access Restricted</p>
+            <p className="font-semibold text-foreground">Access Denied</p>
             <p className="mt-1 text-sm text-muted-foreground">
-              {subpage && permission
+              {moduleLabel
+                ? `"${moduleLabel}" is not enabled for your account. Ask an administrator to enable it in Admin Panel › Users › Permissions.`
+                : subpage && permission
                 ? `You don't have access to this section.`
                 : permission
                 ? `You need "${permission}" permission to access this area.`

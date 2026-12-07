@@ -130,6 +130,12 @@ const buildUserResponse = (user: any) => ({
   purposeType: user.purposeType,
   purposeDescription: user.purposeDescription,
   subpagePermissions: user.subpagePermissions || [],
+  // Lets the UI apply the same module rules as the API (models/modulePermissions.ts).
+  subpagePermissionsExplicit: user.subpagePermissionsExplicit === true,
+  // Custom role whose matrix set the lists above (they are already applied), and whether an admin
+  // overrode them by hand. For display; access is decided by the lists.
+  customRole: user.customRole ?? null,
+  permissionsOverride: user.permissionsOverride === true,
   isEmailVerified: user.isEmailVerified ?? false,
   isPhoneVerified: user.isPhoneVerified ?? false,
   twoFactorEnabled: user.twoFactorEnabled ?? false,

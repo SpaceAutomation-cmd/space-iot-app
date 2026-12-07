@@ -6,6 +6,7 @@ import {
   createUser,
   updateUserRole,
   updateUserPermissions,
+  updateUserCustomRole,
   updateUserProfile,
   toggleUserActive,
   deleteUser,
@@ -28,6 +29,7 @@ router.get('/users',                       getUsers);
 router.post('/users',                      createUser);
 router.patch('/users/:id/role',            updateUserRole);
 router.patch('/users/:id/permissions',     updateUserPermissions);
+router.patch('/users/:id/custom-role',     updateUserCustomRole);
 router.patch('/users/:id/profile',         updateUserProfile);
 router.patch('/users/:id/active',          toggleUserActive);
 router.delete('/users/:id',               deleteUser);

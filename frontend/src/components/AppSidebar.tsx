@@ -18,22 +18,31 @@ import { ThemeToggle } from '@/components/ThemeToggle';
 
 // ─── Nav config ───────────────────────────────────────────────────────────────
 
-const PRIMARY_NAV = [
-  { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard, permission: 'dashboard' as PagePermission },
-  { label: 'Devices',   href: '/devices',   icon: Radio,           permission: 'devices'   as PagePermission },
-  { label: 'Console',   href: '/console',   icon: LayoutGrid,      permission: 'console'   as PagePermission },
-  { label: 'SCADA',     href: '/scada',     icon: Activity,        permission: 'scada'     as PagePermission },
-  { label: '4G Controllers', href: '/scada/controllers', icon: Cpu, permission: 'scada' as PagePermission },
-  { label: 'Projects & Sites', href: '/scada/hierarchy', icon: FolderKanban, permission: 'scada' as PagePermission },
-  { label: 'Provisioning', href: '/scada/provisioning', icon: Rocket, permission: 'scada' as PagePermission },
-  { label: 'Ground Monitoring', href: '/scada/ground-monitoring', icon: Droplets, permission: 'scada' as PagePermission },
-  { label: 'OMS',       href: '/oms',       icon: Map,             permission: 'oms'       as PagePermission },
-  { label: 'Reports',   href: '/reports',   icon: BarChart3,       permission: 'reports'   as PagePermission },
+type NavEntry = {
+  label: string;
+  href: string;
+  icon: React.ElementType;
+  permission: PagePermission;
+  /** Module key (lib/modulePermissions.ts): shown only if the user has this specific module. */
+  module?: string;
+};
+
+const PRIMARY_NAV: NavEntry[] = [
+  { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard, permission: 'dashboard' },
+  { label: 'Devices',   href: '/devices',   icon: Radio,           permission: 'devices' },
+  { label: 'Console',   href: '/console',   icon: LayoutGrid,      permission: 'console' },
+  { label: 'SCADA',     href: '/scada',     icon: Activity,        permission: 'scada' },
+  { label: '4G Controllers', href: '/scada/controllers', icon: Cpu, permission: 'scada', module: 'scada.controllers' },
+  { label: 'Projects & Sites', href: '/scada/hierarchy', icon: FolderKanban, permission: 'scada', module: 'scada.hierarchy' },
+  { label: 'Provisioning', href: '/scada/provisioning', icon: Rocket, permission: 'scada', module: 'scada.provisioning' },
+  { label: 'Ground Monitoring', href: '/scada/ground-monitoring', icon: Droplets, permission: 'scada', module: 'scada.ground_monitoring' },
+  { label: 'OMS',       href: '/oms',       icon: Map,             permission: 'oms' },
+  { label: 'Reports',   href: '/reports',   icon: BarChart3,       permission: 'reports' },
 ];
 
-const SECONDARY_NAV = [
-  { label: 'Tickets',   href: '/tickets',   icon: Ticket,   permission: 'tickets'   as PagePermission },
-  { label: 'Documents', href: '/documents', icon: FileText, permission: 'documents' as PagePermission },
+const SECONDARY_NAV: NavEntry[] = [
+  { label: 'Tickets',   href: '/tickets',   icon: Ticket,   permission: 'tickets' },
+  { label: 'Documents', href: '/documents', icon: FileText, permission: 'documents' },
 ];
 
 const NAV_HREFS = [...PRIMARY_NAV, ...SECONDARY_NAV].map(i => i.href);
@@ -169,7 +178,7 @@ export function AppSidebar() {
   const router = useRouter();
   const dispatch = useDispatch<AppDispatch>();
   const { user } = useSelector((s: RootState) => s.auth);
-  const { hasPermission } = useRole();
+  const { hasPermission, canAccessModule } = useRole();
   const canAccessAdminPanel = hasPermission('admin');
 
   // Longest matching nav href wins, so '/scada/controllers' does not also highlight '/scada'.
@@ -186,8 +195,10 @@ export function AppSidebar() {
     router.push('/login');
   };
 
-  const visiblePrimary = PRIMARY_NAV.filter(i => hasPermission(i.permission));
-  const visibleSecondary = SECONDARY_NAV.filter(i => hasPermission(i.permission));
+  // A SCADA module item needs that specific module (which itself needs the SCADA page).
+  const canSee = (i: NavEntry) => (i.module ? canAccessModule(i.module) : hasPermission(i.permission));
+  const visiblePrimary = PRIMARY_NAV.filter(canSee);
+  const visibleSecondary = SECONDARY_NAV.filter(canSee);
 
   const initials = user
     ? (user.name

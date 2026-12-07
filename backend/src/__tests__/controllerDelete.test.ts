@@ -53,8 +53,11 @@ async function waitFor(fn: () => boolean, ms = 4000, what = 'condition') {
   const end = Date.now() + ms;
   while (!fn()) { if (Date.now() > end) throw new Error(`timed out waiting for ${what}`); await sleep(20); }
 }
-const mkUser = (role: string) =>
-  seed(users, { name: `${role} user`, email: `${role}-${crypto.randomBytes(3).toString('hex')}@example.com`, role, isActive: true, authProvider: 'google' });
+// Operators have no SCADA page by default (role preset). These tests model an operator an admin
+// granted SCADA, so the ROLE (not the module permission) is what refuses writes.
+const SCADA_GRANTED = { permissions: ['dashboard', 'reports', 'scada'] };
+const mkUser = (role: string, extra: Record<string, unknown> = {}) =>
+  seed(users, { name: `${role} user`, email: `${role}-${crypto.randomBytes(3).toString('hex')}@example.com`, role, isActive: true, authProvider: 'google', ...extra });
 
 async function call(method: string, path: string, user?: any) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -86,7 +89,7 @@ before(async () => {
   superAdmin = await mkUser('super_admin');
   engineer = await mkUser('engineer');
   supervisor = await mkUser('supervisor');
-  operator = await mkUser('operator');
+  operator = await mkUser('operator', SCADA_GRANTED);
 
   const hash = await hashSecret(PW);
   for (const [k, cid] of Object.entries(CID)) {

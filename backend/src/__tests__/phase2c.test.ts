@@ -193,7 +193,10 @@ let engineer: any, supervisor: any, operator: any, stranger: any;
 let ctrl: any, other: any;
 const published: string[] = [];
 
-const mkUser = (role: string) => seed(users, { name: `${role} user`, email: `${role}-${crypto.randomBytes(3).toString('hex')}@example.com`, role, isActive: true, authProvider: 'google' });
+// Operators have no SCADA page by default (role preset). These tests model an operator an admin
+// granted SCADA, so the ROLE (not the module permission) is what refuses writes.
+const SCADA_GRANTED = { permissions: ['dashboard', 'reports', 'scada'] };
+const mkUser = (role: string, extra: Record<string, unknown> = {}) => seed(users, { name: `${role} user`, email: `${role}-${crypto.randomBytes(3).toString('hex')}@example.com`, role, isActive: true, authProvider: 'google', ...extra });
 async function call(method: string, path: string, user?: any, body?: unknown) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (user) headers.Authorization = `Bearer ${signAccessToken(String(user._id))}`;
@@ -224,7 +227,7 @@ describe('HTTP', () => {
 
     engineer = await mkUser('engineer');
     supervisor = await mkUser('supervisor');
-    operator = await mkUser('operator');
+    operator = await mkUser('operator', SCADA_GRANTED);
     stranger = await mkUser('engineer');
     const project = await seed(projects, { code: 'ALPHA', name: 'Alpha Project', nameKey: 'alpha project', owner: engineer._id, status: 'active' });
     const site = await seed(sites, { code: 'VA', name: 'Village A', projectId: project._id, plantId: new mongoose.Types.ObjectId(), status: 'active' });

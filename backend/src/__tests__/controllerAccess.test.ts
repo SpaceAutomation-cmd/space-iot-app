@@ -36,6 +36,9 @@ const published: string[] = [];
 let server: http.Server;
 let base = '';
 
+// Operators have no SCADA page by default (role preset). These tests model an operator an admin
+// granted SCADA, so the ROLE (not the module permission) is what refuses writes.
+const SCADA_GRANTED = { permissions: ['dashboard', 'reports', 'scada'] };
 const mkUser = async (role: string, extra: Record<string, unknown> = {}) =>
   seed(users, { name: `${role} user`, email: `${role}-${crypto.randomBytes(3).toString('hex')}@example.com`, role, isActive: true, authProvider: 'google', ...extra });
 
@@ -58,7 +61,7 @@ before(async () => {
   controllerService.init({ isBrokerConnected: () => true, emit: () => undefined, publish: async (t) => { published.push(t); } });
 
   owner = await mkUser('engineer');
-  operatorOwner = await mkUser('operator');
+  operatorOwner = await mkUser('operator', SCADA_GRANTED);
   stranger = await mkUser('admin');
   const ctrl = (o: any, id: string) => seed(devices, {
     owner: o._id, name: `ctrl ${id}`, protocol: 'gsm', status: 'online', tags: [],

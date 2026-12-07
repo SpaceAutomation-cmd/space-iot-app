@@ -38,20 +38,34 @@ export const SystemConfig = mongoose.model<ISystemConfig>('SystemConfig', system
 
 // Cache so we don't hit DB on every request
 let cachedMode: SystemMode = 'team';
+let cachedAdminAccessMode: AdminAccessMode = 'super';
 let cacheTs = 0;
 const CACHE_TTL = 30_000; // 30s
 
-export async function getSystemMode(): Promise<SystemMode> {
+/** Refresh both cached values. Never waits on a disconnected database (Mongoose would buffer the query). */
+async function refreshConfigCache(): Promise<void> {
   const now = Date.now();
-  if (now - cacheTs < CACHE_TTL) return cachedMode;
+  if (now - cacheTs < CACHE_TTL) return;
+  if (mongoose.connection.readyState !== 1) return; // keep the cached / default values
   try {
     const cfg = await SystemConfig.findOne();
     cachedMode = cfg?.mode ?? 'team';
+    cachedAdminAccessMode = cfg?.adminAccessMode ?? 'super';
     cacheTs = now;
   } catch {
     // return cached
   }
+}
+
+export async function getSystemMode(): Promise<SystemMode> {
+  await refreshConfigCache();
   return cachedMode;
+}
+
+/** System mode + admin access mode for permission checks (models/modulePermissions.ts). Cached 30 s. */
+export async function getPermissionContext(): Promise<{ systemMode: SystemMode; adminAccessMode: AdminAccessMode }> {
+  await refreshConfigCache();
+  return { systemMode: cachedMode, adminAccessMode: cachedAdminAccessMode };
 }
 
 export function invalidateSystemModeCache() {

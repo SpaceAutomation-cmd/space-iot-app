@@ -50,6 +50,9 @@ let engine: ControllerAlarmEngine;
 let svc: ControllerService;
 let seq = 0;
 
+// Operators have no SCADA page by default (role preset). These tests model an operator an admin
+// granted SCADA, so the ROLE (not the module permission) is what refuses writes.
+const SCADA_GRANTED = { permissions: ['dashboard', 'reports', 'scada'] };
 const mkUser = (role: string, extra: Record<string, unknown> = {}) =>
   seed(users, { name: `${role} user`, email: `${role}-${crypto.randomBytes(3).toString('hex')}@example.com`, role, isActive: true, authProvider: 'google', ...extra });
 
@@ -376,7 +379,7 @@ describe('alarm API and RBAC', () => {
 
     owner = await mkUser('engineer');
     supervisor = await mkUser('supervisor');
-    operator = await mkUser('operator');
+    operator = await mkUser('operator', SCADA_GRANTED);
     stranger = await mkUser('admin');
     ctrl = await mkController(owner._id, { ai: [{ ...PRESSURE }, {}], di: [{}, {}, {}, {}], do: [{}, {}, {}, {}] });
   });

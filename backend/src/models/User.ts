@@ -1,5 +1,10 @@
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
+import { ALL_PAGES as CATALOGUE_PAGES, ROLE_DEFAULT_PAGES, defaultSubpagesForRole } from './modulePermissions';
+
+// Module (sub-section) catalogue, role presets and the access resolver live in ./modulePermissions
+// (kept identical to frontend/src/lib/modulePermissions.ts).
+export { SUBPAGE_DEFINITIONS } from './modulePermissions';
 
 export type UserRole =
   | 'super_admin'
@@ -26,12 +31,6 @@ export type PurposeType =
   | 'research'
   | 'other';
 
-export const SUBPAGE_DEFINITIONS: Record<string, string[]> = {
-  admin:   ['admin.users', 'admin.roles', 'admin.teams', 'admin.system', 'admin.infrastructure', 'admin.activity'],
-  reports: ['reports.controllers', 'reports.pump', 'reports.electrical', 'reports.oms', 'reports.rssi'],
-  devices: ['devices.lorawan', 'devices.wifi', 'devices.gsm', 'devices.bluetooth', 'devices.esp32'],
-};
-
 export type PagePermission =
   | 'dashboard'
   | 'devices'
@@ -45,30 +44,13 @@ export type PagePermission =
   | 'super_admin'
   | 'console';
 
-export const ALL_PAGES: PagePermission[] = [
-  'dashboard', 'devices', 'scada', 'oms', 'reports',
-  'tickets', 'documents', 'billing_view', 'admin', 'super_admin', 'console'
-];
+export const ALL_PAGES = CATALOGUE_PAGES as PagePermission[];
 
-export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, PagePermission[]> = {
-  super_admin:           ['dashboard', 'devices', 'scada', 'oms', 'reports', 'tickets', 'documents', 'billing_view', 'admin', 'super_admin', 'console'],
-  admin:                 ['dashboard', 'devices', 'scada', 'oms', 'reports', 'tickets', 'documents', 'billing_view', 'admin', 'console'],
-  ews:                   ['dashboard', 'devices', 'scada', 'console'],
-  ows:                   ['dashboard', 'devices', 'scada', 'oms', 'console'],
-  wua:                   ['dashboard', 'oms', 'reports'],
-  survey:                ['dashboard', 'tickets'],
-  executive_mechanic:    ['dashboard', 'tickets'],
-  executive_electrical:  ['dashboard', 'tickets'],
-  executive_civil:       ['dashboard', 'tickets'],
-  supervisor:            ['dashboard', 'devices', 'scada', 'oms', 'tickets', 'console'],
-  quality_assurance:     ['dashboard', 'tickets', 'oms', 'reports'],
-  // Legacy aliases
-  engineer:              ['dashboard', 'devices', 'scada', 'oms', 'reports', 'console'],
-  operator:              ['dashboard', 'reports'],
-};
+/** Page permissions per role (defined in ./modulePermissions, shared with the frontend). */
+export const ROLE_DEFAULT_PERMISSIONS = ROLE_DEFAULT_PAGES as Record<UserRole, PagePermission[]>;
 
-// Full enum for Mongoose schema validation (includes legacy aliases)
-const SCHEMA_ROLES: string[] = [
+// Full enum for Mongoose schema validation (includes legacy aliases). Custom roles may not reuse these slugs.
+export const SCHEMA_ROLES: string[] = [
   'super_admin', 'admin', 'ews', 'ows', 'wua', 'survey',
   'executive_mechanic', 'executive_electrical', 'executive_civil',
   'supervisor', 'quality_assurance',
@@ -166,6 +148,15 @@ export interface IUser extends mongoose.Document {
   purposeType?: PurposeType;
   purposeDescription?: string;
   subpagePermissions: string[];
+  /** true: subpagePermissions is the complete module grant list (see ./modulePermissions). */
+  subpagePermissionsExplicit: boolean;
+  /**
+   * Slug of a custom (non-system) Role whose matrix sets this user's pages and modules. The base
+   * `role` still decides what the user may DO (controls, engineering actions, admin bypass).
+   */
+  customRole?: string | null;
+  /** true: an admin set this user's pages / modules by hand; role matrix changes leave them alone. */
+  permissionsOverride: boolean;
   // ── Email / phone verification ──────────────────────────────────────────
   isEmailVerified: boolean;
   isPhoneVerified: boolean;
@@ -281,6 +272,22 @@ const userSchema = new mongoose.Schema({
     type: [String],
     default: []
   },
+  // false on legacy documents: per-page "no keys = every module of that page" (./modulePermissions).
+  subpagePermissionsExplicit: {
+    type: Boolean,
+    default: false
+  },
+  // Custom role (Role.slug, isSystem false) that sets pages and modules; null = none.
+  customRole: {
+    type: String,
+    default: null,
+    trim: true
+  },
+  // Per-user edit in the Admin Panel: role matrix changes no longer overwrite this user's lists.
+  permissionsOverride: {
+    type: Boolean,
+    default: false
+  },
   // ── Email / phone verification ─────────────────────────────────────────
   isEmailVerified: {
     type: Boolean,
@@ -348,6 +355,15 @@ userSchema.pre('save', async function (next) {
   // Set default permissions for new users if not explicitly provided
   if (this.isNew && (!this.permissions || this.permissions.length === 0)) {
     this.permissions = ROLE_DEFAULT_PERMISSIONS[this.role as UserRole] || ['dashboard'];
+  }
+
+  // Module permissions: new accounts are explicit from the start, with the role's preset unless the
+  // creator already set an explicit list (Admin Panel). Legacy documents keep the per-page fallback.
+  if (this.isNew && !this.subpagePermissionsExplicit) {
+    if (!this.subpagePermissions || this.subpagePermissions.length === 0) {
+      this.subpagePermissions = defaultSubpagesForRole(this.role);
+    }
+    this.subpagePermissionsExplicit = true;
   }
 
   // Hash password before saving (only for local auth, and only if not already hashed)

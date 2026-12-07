@@ -163,7 +163,8 @@ describe('report filters and export helpers', () => {
     assert.match(panel, /<HierarchyScopeFilter \/>/);
     assert.match(panel, /REPORT_FORMATS\.map/);
     assert.ok(!/SAMPLE|mock/i.test(panel), 'no mock data');
-    for (const f of ['../../backend/src/models/User.ts', '../src/hooks/useRole.ts']) {
+    // The module catalogue lives in the shared permission files (User.ts / useRole.ts re-export it).
+    for (const f of ['../../backend/src/models/modulePermissions.ts', '../src/lib/modulePermissions.ts']) {
       assert.match(src(f), /reports: \['reports\.controllers', 'reports\.pump', 'reports\.electrical', 'reports\.oms', 'reports\.rssi'\]/, f);
     }
   });

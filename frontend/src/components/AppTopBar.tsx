@@ -41,6 +41,8 @@ type QuickLink = {
   label: string;
   icon: React.ElementType;
   permission?: PagePermission;
+  /** SCADA module key (Admin Panel › Permissions); when set it decides visibility instead of `permission`. */
+  module?: string;
   description: string;
   keywords: string[];
 };
@@ -69,6 +71,42 @@ const QUICK_LINKS: QuickLink[] = [
     permission: 'scada',
     description: 'Control and monitor valves',
     keywords: ['control', 'valves', 'automation']
+  },
+  {
+    href: '/scada/controllers',
+    label: '4G Controllers',
+    icon: Cpu,
+    permission: 'scada',
+    module: 'scada.controllers',
+    description: 'Live I/O, alarms and commands',
+    keywords: ['controller', '4g', 'telemetry', 'alarms', 'io']
+  },
+  {
+    href: '/scada/hierarchy',
+    label: 'Projects & Sites',
+    icon: FolderKanban,
+    permission: 'scada',
+    module: 'scada.hierarchy',
+    description: 'Projects, plants and sites',
+    keywords: ['project', 'plant', 'site', 'hierarchy']
+  },
+  {
+    href: '/scada/provisioning',
+    label: 'Fleet Provisioning',
+    icon: Rocket,
+    permission: 'scada',
+    module: 'scada.provisioning',
+    description: 'Board pinouts, batch tokens, pending devices',
+    keywords: ['provision', 'commission', 'tokens', 'pending', 'pinout', 'csv']
+  },
+  {
+    href: '/scada/ground-monitoring',
+    label: 'Ground Monitoring',
+    icon: Droplets,
+    permission: 'scada',
+    module: 'scada.ground_monitoring',
+    description: 'Groundwater level and calibration',
+    keywords: ['groundwater', 'water', 'level', 'piezometer']
   },
   {
     href: '/oms',
@@ -122,7 +160,7 @@ export function AppTopBar() {
   const router = useRouter();
   const dispatch = useDispatch<AppDispatch>();
   const { user } = useSelector((s: RootState) => s.auth);
-  const { hasPermission } = useRole();
+  const { hasPermission, canAccessModule } = useRole();
   const meta = getRouteMeta(pathname);
 
   const [commandOpen, setCommandOpen] = useState(false);
@@ -141,8 +179,9 @@ export function AppTopBar() {
   }, []);
 
   const quickLinks = useMemo(
-    () => QUICK_LINKS.filter(link => !link.permission || hasPermission(link.permission)),
-    [hasPermission]
+    () => QUICK_LINKS.filter(link =>
+      link.module ? canAccessModule(link.module) : (!link.permission || hasPermission(link.permission))),
+    [hasPermission, canAccessModule]
   );
 
   const filteredQuickLinks = useMemo(() => {

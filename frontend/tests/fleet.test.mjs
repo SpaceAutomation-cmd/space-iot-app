@@ -168,7 +168,7 @@ describe('provisioning helpers and role gating', () => {
     for (const r of ['supervisor', 'operator', 'viewer', null]) assert.equal(canManageProvisioning(r), false);
     const page = src('../src/app/scada/controllers/page.tsx');
     assert.match(page, /const canProvision = canManageProvisioning\(role\)/);
-    assert.match(page, /\{bulkOpen && canProvision && \(/);
+    assert.match(page, /\{bulkOpen && canUseProvisioning && \(/, 'bulk CSV import also needs the Fleet Provisioning module');
     assert.match(page, /\{resetTarget && canProvision && \(/);
     const prov = src('../src/app/scada/provisioning/page.tsx');
     assert.match(prov, /\{canManage && \(\s*<button[^>]*role="tab"/, 'tokens tab only for engineering roles');
