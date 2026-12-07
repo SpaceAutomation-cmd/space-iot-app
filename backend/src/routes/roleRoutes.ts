@@ -9,9 +9,9 @@ const router = Router();
 router.get('/', auth, getRoles);
 router.get('/:slug', auth, getRole);
 
-// Admin-only writes
-router.post('/', auth, authorize('admin'), createRole);
-router.patch('/:slug', auth, authorize('admin'), updateRole);
-router.delete('/:slug', auth, authorize('admin'), deleteRole);
+// Admin-only writes (admin and super_admin)
+router.post('/', auth, authorize('admin', 'super_admin'), createRole);
+router.patch('/:slug', auth, authorize('admin', 'super_admin'), updateRole);
+router.delete('/:slug', auth, authorize('admin', 'super_admin'), deleteRole);
 
 export default router;

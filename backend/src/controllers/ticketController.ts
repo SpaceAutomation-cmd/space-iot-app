@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { Ticket, WorkflowStage } from '../models/Ticket';
+import { roleAllowed } from '../middleware/authorize';
 
 // ── Workflow configuration ──────────────────────────────────────────────────
 
@@ -12,7 +13,7 @@ const NEXT_STAGE: Partial<Record<WorkflowStage, WorkflowStage>> = {
   final_review: 'completed',
 };
 
-// Who can advance a ticket at each stage (admin always can)
+// Who can advance a ticket at each stage (admin always can; super_admin wherever admin can, see canActAtStage)
 const STAGE_ADVANCE_ROLES: Record<WorkflowStage, string[]> = {
   draft:        ['admin'],
   manager:      ['admin', 'manager', 'ews', 'ows'],
@@ -43,8 +44,8 @@ const ROLE_VISIBLE_STAGES: Record<string, WorkflowStage[]> = {
   document_verification: ['billing', 'final_review', 'completed', 'rejected'],
 };
 
-const canActAtStage = (role: string, stage: WorkflowStage): boolean =>
-  (STAGE_ADVANCE_ROLES[stage] ?? []).includes(role);
+export const canActAtStage = (role: string, stage: WorkflowStage): boolean =>
+  roleAllowed(role, STAGE_ADVANCE_ROLES[stage] ?? []);
 
 // ── Helper: build actor info ────────────────────────────────────────────────
 

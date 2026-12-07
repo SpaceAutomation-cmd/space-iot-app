@@ -5,6 +5,6 @@ import { getLogs } from '../controllers/activityLogController';
 
 const router = Router();
 
-router.get('/', auth, authorize('admin'), getLogs);
+router.get('/', auth, authorize('admin', 'super_admin'), getLogs);
 
 export default router;

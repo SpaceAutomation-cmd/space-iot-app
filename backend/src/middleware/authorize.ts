@@ -3,10 +3,24 @@ import { CONTROL_ROLES, UserRole } from '../models/User';
 import { logActivity } from '../utils/logActivity';
 
 /**
+ * Roles a role list really allows: super_admin can do everything admin can, so a list that allows
+ * 'admin' also allows 'super_admin' (a route written as authorize('admin') must not lock the super
+ * admin out). Other roles are not implied.
+ */
+export const withSuperAdmin = <T extends string>(roles: readonly T[]): T[] =>
+  roles.includes('admin' as T) && !roles.includes('super_admin' as T) ? [...roles, 'super_admin' as T] : [...roles];
+
+/** True if `role` is allowed by `roles` (super_admin counts wherever admin is allowed). */
+export const roleAllowed = (role: string | null | undefined, roles: readonly string[]): boolean =>
+  !!role && withSuperAdmin(roles).includes(role);
+
+/**
  * Authorization middleware factory.
  * Usage: router.get('/route', auth, authorize('admin', 'engineer'), handler)
+ * super_admin passes wherever 'admin' is listed (withSuperAdmin).
  */
 export const authorize = (...roles: UserRole[]) => {
+  const allowed = withSuperAdmin(roles);
   return (req: Request, res: Response, next: NextFunction) => {
     if (!req.user) {
       return res.status(401).json({
@@ -24,12 +38,12 @@ export const authorize = (...roles: UserRole[]) => {
       });
     }
 
-    if (!roles.includes(req.user.role)) {
+    if (!allowed.includes(req.user.role)) {
       return res.status(403).json({
         error: 'Insufficient permissions',
-        message: `This action requires one of the following roles: ${roles.join(', ')}`,
+        message: `This action requires one of the following roles: ${allowed.join(', ')}`,
         code: 'FORBIDDEN',
-        requiredRoles: roles,
+        requiredRoles: allowed,
         currentRole: req.user.role
       });
     }

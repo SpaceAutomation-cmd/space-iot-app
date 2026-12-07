@@ -9,10 +9,10 @@ router.use(auth);
 
 router.get('/', getTeams);
 router.get('/:id', getTeam);
-router.post('/', authorize('admin'), createTeam);
-router.patch('/:id', authorize('admin'), updateTeam);
-router.post('/:id/members', authorize('admin'), addTeamMember);
-router.delete('/:id/members/:userId', authorize('admin'), removeTeamMember);
-router.delete('/:id', authorize('admin'), deleteTeam);
+router.post('/', authorize('admin', 'super_admin'), createTeam);
+router.patch('/:id', authorize('admin', 'super_admin'), updateTeam);
+router.post('/:id/members', authorize('admin', 'super_admin'), addTeamMember);
+router.delete('/:id/members/:userId', authorize('admin', 'super_admin'), removeTeamMember);
+router.delete('/:id', authorize('admin', 'super_admin'), deleteTeam);
 
 export default router;

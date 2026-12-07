@@ -1381,7 +1381,14 @@ export default function AdminPage() {
 
   // ─── Overview Tab ───────────────────────────────────────────────────────────
 
-  const OverviewTab = () => {
+  // ─── Tab renderers ──────────────────────────────────────────────────────────
+  // Plain render functions, CALLED (renderRolesTab()), never used as <RolesTab />. A component declared
+  // inside AdminPage is a new component type on every render, so React unmounted and remounted the
+  // whole tab on each state change: every keystroke in Create Role / Teams / search lost focus.
+  // These functions must not call hooks (they run conditionally); keep state in AdminPage or in a
+  // top-level component (CreateUserModal, EditUserDrawer). tests/adminForms.test.mjs enforces this.
+
+  const renderOverviewTab = () => {
     if (!stats) return null;
 
     const topRoles = ALL_ROLES
@@ -1475,7 +1482,7 @@ export default function AdminPage() {
 
   // ─── Users Tab ──────────────────────────────────────────────────────────────
 
-  const UsersTab = () => (
+  const renderUsersTab = () => (
     <div className="space-y-4">
       {/* Toolbar */}
       <div className="flex flex-col sm:flex-row gap-2">
@@ -1775,7 +1782,7 @@ export default function AdminPage() {
     setRoleFormData(prev => ({ ...prev, permissions: toggleRoleMatrixCell(prev.permissions, row, action) }));
   };
 
-  const RolesTab = () => (
+  const renderRolesTab = () => (
     <div className="space-y-5">
       {/* Header row */}
       <div className="flex items-center justify-between gap-3">
@@ -2016,7 +2023,7 @@ export default function AdminPage() {
 
   // ─── Teams Tab ──────────────────────────────────────────────────────────────
 
-  const TeamsTab = () => (
+  const renderTeamsTab = () => (
     <div className="space-y-5">
       <div className="flex items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">
@@ -2159,7 +2166,7 @@ export default function AdminPage() {
 
   // ─── System Tab ─────────────────────────────────────────────────────────────
 
-  const SystemTab = () => (
+  const renderSystemTab = () => (
     <div className="space-y-6">
       {/* Mode toggle */}
       <div className="rounded-xl border border-border/40 p-5 space-y-4">
@@ -2353,7 +2360,7 @@ export default function AdminPage() {
 
   // ─── Infrastructure Tab ─────────────────────────────────────────────────────
 
-  const InfrastructureTab = () => {
+  const renderInfrastructureTab = () => {
     const onlineMqtt = adminDevices.filter(d => d.status === 'online').length;
     const onlineNet  = adminNetDevices.filter(d => d.status === 'online').length;
     const onlineGw   = adminGateways.filter(g => {
@@ -2774,12 +2781,12 @@ export default function AdminPage() {
                 </div>
               ) : (
                 <>
-                  {activeTab === 'overview'        && <OverviewTab />}
-                  {activeTab === 'users'           && <UsersTab />}
-                  {activeTab === 'infrastructure'  && <InfrastructureTab />}
-                  {activeTab === 'roles'           && <RolesTab />}
-                  {activeTab === 'teams'           && <TeamsTab />}
-                  {activeTab === 'system'          && <SystemTab />}
+                  {activeTab === 'overview'        && renderOverviewTab()}
+                  {activeTab === 'users'           && renderUsersTab()}
+                  {activeTab === 'infrastructure'  && renderInfrastructureTab()}
+                  {activeTab === 'roles'           && renderRolesTab()}
+                  {activeTab === 'teams'           && renderTeamsTab()}
+                  {activeTab === 'system'          && renderSystemTab()}
                 </>
               )}
             </motion.div>
