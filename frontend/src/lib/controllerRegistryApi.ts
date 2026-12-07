@@ -9,7 +9,7 @@ import type { ControllerModelOption } from '@/lib/controllerRegistry';
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number | null; message: string; code?: string; body?: unknown };
 
-async function request<T>(url: string, init: RequestInit = {}): Promise<ApiResult<T>> {
+export async function request<T>(url: string, init: RequestInit = {}): Promise<ApiResult<T>> {
   let res: Response;
   try {
     res = await fetch(url, { ...init, headers: authHeaders(), cache: 'no-store' });
@@ -25,8 +25,12 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<ApiResul
   return { ok: true, data: body as T };
 }
 
+export interface CatalogHints {
+  broker?: { host: string | null; port: number | null; mode: string };
+  bootstrap?: { path: string; available: boolean };
+}
 export const fetchControllerCatalog = () =>
-  request<{ models: ControllerModelOption[] }>(API_ENDPOINTS.CONTROLLER_CATALOG);
+  request<{ models: ControllerModelOption[] } & CatalogHints>(API_ENDPOINTS.CONTROLLER_CATALOG);
 
 export const fetchAssignableProjects = () =>
   request<{ projects: string[]; scope: 'all' | 'own' }>(API_ENDPOINTS.CONTROLLER_PROJECTS);

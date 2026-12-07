@@ -101,6 +101,22 @@ export const API_ENDPOINTS = {
   CONTROLLER_INTERLOCKS: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/interlocks`,
   // Phase 2C report exports: GET ?format=csv|xlsx|pdf|json&projectId&plantId&siteId&controllerId&from&to&utcOffset
   REPORT_CONTROLLERS: (type: 'telemetry' | 'alarms' | 'health') => `${API_BASE_URL}/api/reports/controllers/${type}`,
+  // Fleet commissioning: board profiles (read: all; write: engineer/admin), provisioning batch
+  // tokens (engineer/admin; shown once), arming / reset / revoke and bulk CSV import.
+  BOARD_PROFILES: `${API_BASE_URL}/api/board-profiles`,
+  BOARD_PROFILE: (id: string) => `${API_BASE_URL}/api/board-profiles/${encodeURIComponent(id)}`,
+  BOARD_PROFILE_CLONE: (id: string) => `${API_BASE_URL}/api/board-profiles/${encodeURIComponent(id)}/clone`,
+  PROVISIONING_TOKENS: `${API_BASE_URL}/api/provisioning-tokens`,
+  PROVISIONING_TOKEN_REVOKE: (id: string) => `${API_BASE_URL}/api/provisioning-tokens/${encodeURIComponent(id)}/revoke`,
+  CONTROLLER_ARM: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/arm-provisioning`,
+  CONTROLLER_RESET_PROVISIONING: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/reset-provisioning`,
+  CONTROLLER_REVOKE_PROVISIONING: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/revoke-provisioning`,
+  CONTROLLER_BULK_IMPORT: `${API_BASE_URL}/api/controllers/bulk-import`,
+  // Plug & Approve inbox (engineer / admin / super_admin): devices that bootstrapped with a valid
+  // batch token but are not registered yet. Approve registers + arms; reject dismisses.
+  CONTROLLER_PENDING: `${API_BASE_URL}/api/controllers/pending`,
+  CONTROLLER_PENDING_APPROVE: (id: string) => `${API_BASE_URL}/api/controllers/pending/${encodeURIComponent(id)}/approve`,
+  CONTROLLER_PENDING_REJECT: (id: string) => `${API_BASE_URL}/api/controllers/pending/${encodeURIComponent(id)}/reject`,
   // Phase 2A process alarms: GET list (own controllers; ?deviceId&severity&status&from&to&limit),
   // POST acknowledge / resolve (control roles; resolve refused while the condition is active).
   CONTROLLER_ALARMS: `${API_BASE_URL}/api/controllers/alarms`,

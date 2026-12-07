@@ -8,6 +8,11 @@
  *   - ObjectIds and Dates become strings.
  */
 const SECRET_KEY = /pass(word)?|pwd|otp|token|secret|api[-_]?key|apikey|hash|salt|cookie|authori[sz]ation|credential|private|totp|2fa|mqttpass/i;
+/**
+ * Exact key names that match SECRET_KEY but are not secrets: board pin-map fingerprints
+ * (pinoutHash, expectedPinoutHash, lastReportedPinoutHash) and a provisioning token's database id.
+ */
+const PUBLIC_KEYS = new Set(['pinoutHash', 'expectedPinoutHash', 'lastReportedPinoutHash', 'tokenId']);
 const MAX_DEPTH = 4;
 const MAX_ARRAY = 50;
 const MAX_STRING = 500;
@@ -29,7 +34,7 @@ export function sanitizeForAudit(value: unknown, depth = 0): unknown {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(src as Record<string, unknown>).slice(0, MAX_KEYS)) {
     if (k.startsWith('$') || k === '__proto__' || k === 'constructor' || k === '__v') continue;
-    if (SECRET_KEY.test(k)) { out[k] = REDACTED; continue; }
+    if (SECRET_KEY.test(k) && !PUBLIC_KEYS.has(k)) { out[k] = REDACTED; continue; }
     const clean = sanitizeForAudit(v, depth + 1);
     if (clean !== undefined) out[k] = clean;
   }

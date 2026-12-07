@@ -24,6 +24,10 @@ import {
 } from '../services/controllerProtocol';
 import { controllerAlarmEngine } from '../services/controllerAlarmEngine';
 import crypto from 'crypto';
+import { BoardProfile } from '../models/BoardProfile';
+import { APN_REGEX, normalizeIccid, normalizeMac } from '../services/boardProfiles';
+import { ARM_MAX_MIN, publicMqttEndpoint } from '../services/provisioning';
+import { ENGINEERING_ROLES } from '../middleware/authorize';
 import {
   AI_OPERATORS, INTERLOCK_ACTIONS, INTERLOCK_ID_REGEX, INTERLOCK_REASON_MAX, INTERLOCK_TARGETS, INTERLOCK_TYPES, MAX_INTERLOCKS,
   describeCondition, normalizeRules,
@@ -85,6 +89,12 @@ const fieldSchemas = {
 };
 
 const OPTIONAL_FIELDS = ['simNumber', 'simProvider', 'description', 'installationNotes', 'hardwareVersion', 'firmwareVersion'] as const;
+/** Fleet commissioning hardware identity (MAC / ICCID normalized in the handler). */
+const hwFields = {
+  macAddress: z.string().trim().max(24),
+  simIccid: z.string().trim().max(24),
+  apn: z.string().trim().regex(APN_REGEX, 'APN: letters, digits, . - _ (max 63)'),
+};
 /** Phase 2B hierarchy links (ids of Project / Plant / Site). */
 const hierarchyId = (label: string) => z.string().trim().refine((v) => mongoose.isValidObjectId(v), `${label} must be an id from the project list`);
 const optionalOnCreate = <T extends z.ZodType>(s: T) => z.preprocess(blankToUndefined, s.optional());
@@ -103,6 +113,13 @@ const registerSchema = z.object({
   projectId: z.preprocess((v) => (v === null ? undefined : v), optionalOnCreate(hierarchyId('projectId'))),
   plantId: z.preprocess((v) => (v === null ? undefined : v), optionalOnCreate(hierarchyId('plantId'))),
   siteId: z.preprocess((v) => (v === null ? undefined : v), optionalOnCreate(hierarchyId('siteId'))),
+  // Fleet commissioning: board profile revision + hardware identity.
+  boardProfileId: z.preprocess((v) => (v === null ? undefined : v), optionalOnCreate(hierarchyId('boardProfileId'))),
+  macAddress: optionalOnCreate(hwFields.macAddress),
+  simIccid: optionalOnCreate(hwFields.simIccid),
+  apn: optionalOnCreate(hwFields.apn),
+  // Zero-touch: arm for bootstrap at registration (minutes, 0 = not armed). Engineering roles only.
+  armMinutes: z.preprocess((v) => (v === null ? undefined : v), z.number().int().min(0).max(ARM_MAX_MIN, `armMinutes: 0–${ARM_MAX_MIN}`).optional()),
   siteName: optionalOnCreate(fieldSchemas.siteName),
   simNumber: optionalOnCreate(fieldSchemas.simNumber),
   simProvider: optionalOnCreate(fieldSchemas.simProvider),
@@ -131,6 +148,10 @@ const updateSchema = z.object({
   projectId: clearable(hierarchyId('projectId')),
   plantId: clearable(hierarchyId('plantId')),
   siteId: clearable(hierarchyId('siteId')),
+  boardProfileId: clearable(hierarchyId('boardProfileId')),
+  macAddress: clearable(hwFields.macAddress),
+  simIccid: clearable(hwFields.simIccid),
+  apn: clearable(hwFields.apn),
   siteName: fieldSchemas.siteName.optional(),
   simNumber: clearable(fieldSchemas.simNumber),
   simProvider: clearable(fieldSchemas.simProvider),
@@ -439,6 +460,40 @@ function assignmentFields(a: ResolvedAssignment): Record<string, unknown> {
   };
 }
 
+/**
+ * Board profile + hardware identifiers for a create / update body. Returns the fields to set
+ * (controller.*), the paths to unset, or a rejection. MAC addresses are unique among controllers.
+ */
+async function hardwareFields(body: { boardProfileId?: string | null; macAddress?: string | null; simIccid?: string | null; apn?: string | null }, excludeId?: string):
+  Promise<{ set: Record<string, unknown>; unset: string[] } | Rejection> {
+  const set: Record<string, unknown> = {};
+  const unset: string[] = [];
+  if (body.boardProfileId === null) unset.push('boardProfileId', 'hardwareRevision', 'expectedPinoutHash');
+  else if (body.boardProfileId !== undefined) {
+    const bp: any = await BoardProfile.findById(body.boardProfileId);
+    if (!bp) return { status: 400, code: 'UNKNOWN_BOARD_PROFILE', message: 'Unknown board profile.' };
+    if (bp.status !== 'active') return { status: 409, code: 'BOARD_PROFILE_ARCHIVED', message: `Board profile ${bp.code} ${bp.hardwareRevision} is archived.` };
+    Object.assign(set, { boardProfileId: bp._id, hardwareRevision: bp.hardwareRevision, expectedPinoutHash: bp.pinoutHash });
+  }
+  if (body.macAddress === null) unset.push('macAddress');
+  else if (body.macAddress !== undefined) {
+    const mac = normalizeMac(body.macAddress);
+    if (!mac) return { status: 400, code: 'VALIDATION_ERROR', message: 'macAddress must be a MAC address (e.g. AA:BB:CC:DD:EE:FF).' };
+    const other: any = await NetworkDevice.findOne({ 'controller.macAddress': mac });
+    if (other && String(other._id) !== excludeId) return { status: 409, code: 'DUPLICATE_MAC', message: 'A controller with this MAC address is already registered.' };
+    set.macAddress = mac;
+  }
+  if (body.simIccid === null) unset.push('simIccid');
+  else if (body.simIccid !== undefined) {
+    const iccid = normalizeIccid(body.simIccid);
+    if (!iccid) return { status: 400, code: 'VALIDATION_ERROR', message: 'simIccid must be 18–22 digits.' };
+    set.simIccid = iccid;
+  }
+  if (body.apn === null) unset.push('apn');
+  else if (body.apn !== undefined) set.apn = body.apn;
+  return { set, unset };
+}
+
 const DUPLICATE_KEY: Rejection = { status: 409, code: 'DUPLICATE', message: 'This Controller ID or IMEI is already registered.' };
 const reject = (res: Response, r: Rejection) => res.status(r.status).json({ error: r.message, message: r.message, code: r.code });
 const validationError = (res: Response, err: z.ZodError) =>
@@ -448,6 +503,9 @@ const validationError = (res: Response, err: z.ZodError) =>
 export const getControllerCatalog = (_req: Request, res: Response) => {
   res.json({
     models: CONTROLLER_MODELS.map((id) => ({ id, label: CONTROLLER_MODEL_CATALOG[id].label, io: ioConfigForModel(id) })),
+    // Fleet commissioning hints for the generated config.h (no secrets).
+    broker: { ...publicMqttEndpoint(), mode: mqttMode() },
+    bootstrap: { path: '/api/controllers/bootstrap', available: mqttMode() === 'local' },
   });
 };
 
@@ -464,13 +522,27 @@ export const getAssignableProjects = async (req: Request, res: Response) => {
 /**
  * POST /api/controllers — register a 4G controller (owner + control role).
  * Creates the record ONLY: no MQTT password is generated or returned. Until credentials are
- * issued (POST /:id/credentials/rotate), the broker refuses the controller (no hash to verify).
+ * issued (POST /:id/credentials/rotate or a zero-touch bootstrap), the broker refuses it.
+ * armMinutes > 0 (engineer / admin / super_admin only, like POST /:id/arm-provisioning) registers
+ * it ARMED for zero-touch bootstrap; without a board profile the default library profile is used,
+ * so an armed controller always has an expected pinout hash. MAC / ICCID are optional: when blank
+ * they are captured and locked by the first successful bootstrap.
  */
 export const registerController = async (req: Request, res: Response) => {
   try {
     const parsed = registerSchema.safeParse(req.body ?? {});
     if (!parsed.success) return validationError(res, parsed.error);
     const body = parsed.data;
+    const armFor = body.armMinutes ?? 0;
+    if (armFor > 0 && !(req.user.isActive !== false && ENGINEERING_ROLES.includes(req.user.role))) {
+      void logActivity(req.user, 'ACCESS_DENIED', 'controllers', undefined, undefined, { action: 'arm_provisioning_at_registration', reason: 'role_not_permitted' });
+      return reject(res, { status: 403, code: 'ARMING_NOT_PERMITTED', message: 'Only engineers and administrators can arm controllers for zero-touch provisioning. Register without arming.' });
+    }
+    if (armFor > 0 && body.boardProfileId === undefined) {
+      const fallback: any = await BoardProfile.findOne({ isDefault: true, status: 'active' });
+      if (!fallback) return reject(res, { status: 409, code: 'BOARD_PROFILE_REQUIRED', message: 'Choose a board profile: an armed controller needs an expected pinout.' });
+      body.boardProfileId = String(fallback._id);
+    }
 
     // Project is optional. Phase 2B: a project / plant / site from the hierarchy (ids); legacy
     // clients may still send a free-text project label, which follows the original rules.
@@ -487,6 +559,8 @@ export const registerController = async (req: Request, res: Response) => {
       projectName = project.project;
     }
     const conflict = await findIdentityConflict(body.assetId, body.imei);
+    const hw = await hardwareFields(body);
+    if ('status' in hw) return reject(res, hw);
     if (conflict) return reject(res, conflict);
 
     const registration: Record<string, unknown> = {
@@ -522,6 +596,10 @@ export const registerController = async (req: Request, res: Response) => {
             io: ioConfigForModel(body.model),
             registration,
             rejectedTelemetryCount: 0,
+            ...hw.set,
+            provisioningStatus: armFor > 0 ? 'ARMED' : 'UNPROVISIONED',
+            ...(armFor > 0 ? { provisioningArmedUntil: new Date(Date.now() + armFor * 60_000) } : {}),
+            bootstrapCount: 0,
           },
         });
       } catch (err: any) {
@@ -537,7 +615,14 @@ export const registerController = async (req: Request, res: Response) => {
       assetId: body.assetId, model: body.model, ...(projectName !== undefined ? { project: projectName } : {}),
       ...(linked.projectId ? { projectId: String(linked.projectId) } : {}),
       ...(linked.siteId ? { siteId: String(linked.siteId) } : {}),
+      ...(armFor > 0 ? { armMinutes: armFor } : {}),
     });
+    if (armFor > 0) {
+      const until = device.controller?.provisioningArmedUntil;
+      void logActivity(req.user, 'CONTROLLER_PROVISIONING_ARMED', 'controllers', device.name, String(device._id),
+        { minutes: armFor, until: until ? new Date(until).toISOString() : null, via: 'registration' },
+        { before: { provisioningStatus: null }, after: { provisioningStatus: 'ARMED', provisioningArmedUntil: until ?? null } });
+    }
     res.status(201).json({ controller: publicDevice(device) });
   } catch (error) {
     console.error('registerController error:', error);
@@ -623,6 +708,8 @@ export const updateControllerRegistration = async (req: Request, res: Response) 
       linkedSite = false;
     }
     const conflict = await findIdentityConflict(body.assetId, body.imei, String(device._id));
+    const hw = await hardwareFields(body, String(device._id));
+    if ('status' in hw) return reject(res, hw);
     if (conflict) return reject(res, conflict);
 
     if (body.name !== undefined) $set.name = body.name;
@@ -639,6 +726,8 @@ export const updateControllerRegistration = async (req: Request, res: Response) 
       const path = key === 'description' ? 'description' : `controller.registration.${key}`;
       if (value === null) $unset[path] = ''; else $set[path] = value;
     }
+    for (const [k, v] of Object.entries((hw as { set: Record<string, unknown> }).set)) $set[`controller.${k}`] = v;
+    for (const k of (hw as { unset: string[] }).unset) $unset[`controller.${k}`] = '';
     if (body.latitude === null) $unset['gsm.location'] = '';
     else if (typeof body.latitude === 'number' && typeof body.longitude === 'number') {
       $set['gsm.location'] = { lat: body.latitude, lng: body.longitude };
@@ -1012,6 +1101,11 @@ export const rotateControllerCredentials = async (req: Request, res: Response) =
       { $set: {
         'controller.mqttPasswordHash': mqttPasswordHash,
         [firstIssue ? 'controller.credentialsIssuedAt' : 'controller.credentialsRotatedAt']: new Date(),
+        // Manual (single-device) provisioning: the credential is issued here, not by bootstrap.
+        'controller.provisioningStatus': 'PROVISIONED',
+        'controller.provisionedAt': new Date(),
+        'controller.provisioningArmedUntil': null,
+        'controller.recoveryRequestedAt': null,
       } }
     );
     const controllerId = device.controller.controllerId;

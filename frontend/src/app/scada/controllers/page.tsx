@@ -6,12 +6,14 @@
  * Data: GET /api/controllers (owner-scoped by the backend) + authorized Socket.io room
  * updates. Registration creates/edits the controller RECORD only (no MQTT credentials are
  * issued or shown). No commands or MQTT access exist on this page.
+ * Plug & Approve: engineers / admins also get a "Pending devices" view (devices that bootstrapped
+ * with a valid batch token but are not registered yet) with a live count badge.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useDispatch, useSelector } from 'react-redux';
 import { motion } from 'framer-motion';
-import { Activity, AlertTriangle, CheckCircle2, ClipboardList, Cpu, Plus, RefreshCw, Search, SlidersHorizontal, Radio, X } from 'lucide-react';
+import { Activity, AlertTriangle, CheckCircle2, ClipboardList, Cpu, Plus, PlugZap, RefreshCw, Search, SlidersHorizontal, Radio, X } from 'lucide-react';
 import { MainLayout } from '@/components/MainLayout';
 import { RoleGuard } from '@/components/RoleGuard';
 import { useRole } from '@/hooks/useRole';
@@ -30,8 +32,15 @@ import {
 import { ControllerSummaryCards, LinkFilter } from '@/components/controllers/ControllerSummaryCards';
 import { ControllerList, ControllerListSkeleton, ControllerRow } from '@/components/controllers/ControllerList';
 import { HierarchyScopeFilter } from '@/components/hierarchy/HierarchyScopeFilter';
+import { armedMinutesLeft, canManageProvisioning, effectiveStatus } from '@/lib/provisioning';
+import { ArmProvisioningDialog, ProvisioningTarget, ResetProvisioningDialog } from '@/components/fleet/ProvisioningDialogs';
+import { BulkImportModal } from '@/components/fleet/BulkImportModal';
+import { FileUp } from 'lucide-react';
 import { fetchHierarchyTree, hierarchyScopeReset } from '@/store/slices/hierarchySlice';
 import { isScoped, matchesScope, scopeLabel } from '@/lib/hierarchy';
+import { PendingDevicesInbox } from '@/components/fleet/PendingDevicesInbox';
+import { usePendingInbox } from '@/hooks/usePendingInbox';
+import { badgeText } from '@/lib/pendingInbox';
 
 /** REST refresh while live updates are unavailable (socket down or rooms over the cap). */
 const FALLBACK_REFRESH_MS = 30_000;
@@ -57,7 +66,7 @@ function ControllersListing() {
   const { role } = useRole();
   const canManage = canManageControllers(role);   // UI hint only; the backend enforces roles
   const canDelete = canDeleteControllers(role);   // admin / super_admin; the backend enforces it
-  const [view, setView] = useState<'monitoring' | 'registry'>('monitoring');
+  const [view, setView] = useState<'monitoring' | 'registry' | 'pending'>('monitoring');
   const [editor, setEditor] = useState<{ deviceId?: string } | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -65,6 +74,16 @@ function ControllersListing() {
   const [notice, setNotice] = useState<string | null>(null);
   // Snapshot taken when the dialog opens, so list refreshes cannot change it mid-flow.
   const [credTarget, setCredTarget] = useState<CredentialsTarget | null>(null);
+  // Fleet commissioning (engineer / admin / super_admin; backend-enforced).
+  const canProvision = canManageProvisioning(role);
+  const [armTarget, setArmTarget] = useState<ProvisioningTarget | null>(null);
+  const [resetTarget, setResetTarget] = useState<ProvisioningTarget | null>(null);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const recoveryCount = useMemo(() => allEntries.filter((e) => e.device.controller.recoveryRequestedAt).length, [allEntries]);
+  // Plug & Approve inbox (polls + live room; only for engineering roles).
+  const pendingInbox = usePendingInbox(canProvision);
+  const pendingBadge = badgeText(pendingInbox.count);
+  const isPending = view === 'pending' && canProvision;
 
   // Initial load (read-only GET — never sends anything to a controller).
   useEffect(() => { dispatch(fetchControllers()); }, [dispatch]);
@@ -127,6 +146,13 @@ function ControllersListing() {
       registeredAt: reg?.registeredAt ?? d.createdAt,
       credentials: describeCredentials(d.controller?.credentialsIssuedAt, d.controller?.credentialsRotatedAt),
       presence: e.live.presence,
+      provisioning: (() => {
+        const status = effectiveStatus(d.controller);
+        return {
+          status, minutesLeft: armedMinutesLeft(status, d.controller.provisioningArmedUntil),
+          recoveryRequestedAt: d.controller.recoveryRequestedAt ?? null, hardwareRevision: d.controller.hardwareRevision ?? null,
+        };
+      })(),
     };
   }), [entries, linkById]);
   const visibleRegistry = useMemo(
@@ -147,9 +173,19 @@ function ControllersListing() {
   }, [dispatch]);
   const openCredentials = (id: string) => {
     const row = registryRows.find((r) => r.id === id);
-    if (row) setCredTarget({ id: row.id, name: row.name, assetId: row.assetId, issued: row.credentials.issued });
+    const dev = allEntries.find((e) => e.device._id === id)?.device;
+    if (row) setCredTarget({ id: row.id, name: row.name, assetId: row.assetId, issued: row.credentials.issued, boardProfileId: dev?.controller.boardProfileId ?? null, apn: dev?.controller.apn ?? null });
+  };
+  const provisioningTarget = (id: string): ProvisioningTarget | null => {
+    const dev = allEntries.find((e) => e.device._id === id)?.device;
+    return dev ? {
+      id, name: dev.name, assetId: dev.controller.assetId ?? null, imei: dev.gsm?.imei ?? null,
+      macAddress: dev.controller.macAddress ?? null, simIccid: dev.controller.simIccid ?? null, recoveryRequestedAt: dev.controller.recoveryRequestedAt ?? null,
+    } : null;
   };
   const refreshList = useCallback(() => { dispatch(fetchControllers()); }, [dispatch]);
+  // After an approval / rejection: the new controller appears in the list and the hierarchy counts change.
+  const onPendingChanged = useCallback(() => { dispatch(fetchControllers()); dispatch(fetchHierarchyTree()); }, [dispatch]);
   const closeCredentials = useCallback(() => setCredTarget(null), []);
   const cancelDelete = useCallback(() => { if (!deleteBusy) { setDeleteId(null); setDeleteError(null); } }, [deleteBusy]);
   const confirmDelete = async () => {
@@ -166,6 +202,8 @@ function ControllersListing() {
     dispatch(fetchControllers());
   };
   const isRegistry = view === 'registry';
+  const viewTabs = ([['monitoring', 'Monitoring', Activity], ['registry', 'Registry', ClipboardList], ['pending', 'Pending devices', PlugZap]] as const)
+    .filter(([key]) => key !== 'pending' || canProvision);
   const shownCount = isRegistry ? visibleRegistry.length : visible.length;
 
   const lastLoadedAge = lastLoadedAt ? formatAge(Date.now() - new Date(lastLoadedAt).getTime()) : null;
@@ -219,6 +257,15 @@ function ControllersListing() {
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             Refresh
           </button>
+          {canProvision && (
+            <button
+              type="button"
+              onClick={() => setBulkOpen(true)}
+              className="flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-xl border border-border/50 bg-card/80 hover:border-brand-500/40 transition-colors"
+            >
+              <FileUp className="w-4 h-4" aria-hidden="true" /> Bulk import CSV
+            </button>
+          )}
           {canManage && (
             <button
               type="button"
@@ -240,6 +287,27 @@ function ControllersListing() {
           <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss" className="p-1 rounded-lg text-muted-foreground hover:text-foreground">
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {recoveryCount > 0 && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl border border-red-500/30 bg-red-500/5 text-sm">
+          <span className="flex items-center gap-2 text-red-700 dark:text-red-400">
+            <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            {recoveryCount} controller{recoveryCount === 1 ? ' has' : 's have'} requested recovery (already provisioned, asked for credentials again — e.g. lost NVS or a swapped board).
+            {canProvision ? ' Review and use Reset provisioning.' : ' Ask an engineer to reset provisioning.'}
+          </span>
+          <button type="button" onClick={() => setView('registry')} className="text-xs font-semibold underline underline-offset-2">Show in registry</button>
+        </div>
+      )}
+
+      {canProvision && pendingInbox.count > 0 && !isPending && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl border border-brand-500/30 bg-brand-500/5 text-sm">
+          <span className="flex items-center gap-2 text-brand-700 dark:text-brand-300">
+            <PlugZap className="w-4 h-4 shrink-0" aria-hidden="true" />
+            {pendingInbox.count} new controller{pendingInbox.count === 1 ? ' is' : 's are'} waiting for approval.
+          </span>
+          <button type="button" onClick={() => setView('pending')} className="text-xs font-semibold underline underline-offset-2">Review pending devices</button>
         </div>
       )}
 
@@ -300,8 +368,8 @@ function ControllersListing() {
               <ControllerSummaryCards counts={counts} active={filter} onSelect={setFilter} />
 
               {/* ── Controls ──────────────────────────────────────────── */}
-              <div role="group" aria-label="View" className="inline-flex rounded-xl border border-border/50 bg-card/60 p-1">
-                {([['monitoring', 'Monitoring', Activity], ['registry', 'Registry', ClipboardList]] as const).map(([key, label, Icon]) => (
+              <div role="group" aria-label="View" className="inline-flex flex-wrap rounded-xl border border-border/50 bg-card/60 p-1">
+                {viewTabs.map(([key, label, Icon]) => (
                   <button
                     key={key}
                     type="button"
@@ -310,9 +378,16 @@ function ControllersListing() {
                     className={`flex items-center gap-2 px-3 py-1.5 text-sm rounded-lg transition-colors ${view === key ? 'bg-brand-500/15 text-brand-600 dark:text-brand-400 font-medium' : 'text-muted-foreground hover:text-foreground'}`}
                   >
                     <Icon className="w-4 h-4" aria-hidden="true" /> {label}
+                    {key === 'pending' && pendingBadge && (
+                      <span className="min-w-[1.25rem] px-1.5 py-0.5 rounded-full bg-brand-500 text-white text-[10px] font-semibold leading-none tabular-nums" aria-label={`${pendingInbox.count} waiting`}>{pendingBadge}</span>
+                    )}
                   </button>
                 ))}
               </div>
+              {isPending ? (
+                <PendingDevicesInbox inbox={pendingInbox} onChanged={onPendingChanged} />
+              ) : (
+              <>
               <div className="flex flex-col sm:flex-row gap-3">
                 <div className="relative flex-1">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" aria-hidden="true" />
@@ -381,9 +456,14 @@ function ControllersListing() {
                   canDelete={canDelete}
                   onDelete={(id) => { setDeleteError(null); setDeleteId(id); }}
                   onCredentials={openCredentials}
+                  canProvision={canProvision}
+                  onArm={(id) => setArmTarget(provisioningTarget(id))}
+                  onReset={(id) => setResetTarget(provisioningTarget(id))}
                 />
               ) : (
                 <ControllerList rows={visible} />
+              )}
+              </>
               )}
             </>
           )}
@@ -392,6 +472,15 @@ function ControllersListing() {
 
       {editor && canManage && (editor.deviceId === undefined || editingDevice) && (
         <RegisterControllerModal device={editingDevice} onClose={closeEditor} onSaved={onSaved} />
+      )}
+      {armTarget && canProvision && (
+        <ArmProvisioningDialog target={armTarget} onClose={() => setArmTarget(null)} onDone={(m) => { setArmTarget(null); setNotice(m); dispatch(fetchControllers()); }} />
+      )}
+      {resetTarget && canProvision && (
+        <ResetProvisioningDialog target={resetTarget} onClose={() => setResetTarget(null)} onDone={(m) => { setResetTarget(null); setNotice(m); dispatch(fetchControllers()); }} />
+      )}
+      {bulkOpen && canProvision && (
+        <BulkImportModal onClose={() => setBulkOpen(false)} onImported={(n) => { setNotice(`${n} controller${n === 1 ? '' : 's'} imported.`); setView('registry'); dispatch(fetchControllers()); }} />
       )}
       {credTarget && canManage && (
         <CredentialsDialog target={credTarget} onIssued={refreshList} onClose={closeCredentials} />

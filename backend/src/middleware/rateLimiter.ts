@@ -27,6 +27,14 @@ export const controllerProvisionLimiter = controllerLimiter(
   60 * 60 * 1000, 10, 'provision', 'Too many controller provisioning requests. Try again later.'
 );
 
+/**
+ * Plug & Approve decisions (approve / reject a pending device): 300 per hour per user, so a whole
+ * delivery batch can be approved in one sitting (bulk CSV import allows far more).
+ */
+export const pendingDecisionLimiter = controllerLimiter(
+  60 * 60 * 1000, 300, 'pending_decision', 'Too many approve / reject requests. Try again later.'
+);
+
 /** 4G controller registration edits: 60 per hour per user. */
 export const controllerUpdateLimiter = controllerLimiter(
   60 * 60 * 1000, 60, 'update_registration', 'Too many controller updates. Try again later.'
@@ -57,6 +65,43 @@ export const reportLimiter = rateLimit({
     res.status(429).json({ error: 'Too many requests', message: 'Too many report requests. Try again later.', code: 'RATE_LIMITED' });
   },
 });
+
+/** Positive integer from env, else the default (bootstrap limits). */
+const envMax = (name: string, fallback: number) => {
+  const n = Number(process.env[name]);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+};
+const bootstrapRefusal = (message: string) => (_req: Request, res: any) =>
+  res.status(429).json({ error: 'Too many requests', message, code: 'BOOTSTRAP_RATE_LIMITED' });
+
+/**
+ * Zero-touch bootstrap (no user session), per 15 minutes. Per source IP: BOOTSTRAP_RATE_LIMIT_PER_IP
+ * (default 300 — cellular carriers put many devices behind one CGNAT address). Per IMEI:
+ * BOOTSTRAP_RATE_LIMIT_PER_IMEI (default 20: firmware retries every 60–70 s, ≤ 15 calls per window,
+ * so a device waiting in the Plug & Approve inbox is never throttled and bootstraps on its first
+ * retry after approval). Both apply.
+ */
+export const bootstrapIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: () => envMax('BOOTSTRAP_RATE_LIMIT_PER_IP', 300),
+  keyGenerator: (req) => `ip:${ipKeyGenerator(req.ip ?? '')}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: bootstrapRefusal('Too many bootstrap requests from this network. Retry later.'),
+});
+export const bootstrapImeiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: () => envMax('BOOTSTRAP_RATE_LIMIT_PER_IMEI', 20),
+  keyGenerator: (req) => `imei:${String(req.body?.imei ?? '').replace(/\D/g, '').slice(0, 20) || 'none'}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: bootstrapRefusal('Too many bootstrap requests for this IMEI. Retry later.'),
+});
+
+/** Bulk CSV import (fleet commissioning): 60 batches of ≤ 1000 rows per hour per user. */
+export const bulkImportLimiter = controllerLimiter(
+  60 * 60 * 1000, 60, 'bulk_import', 'Too many bulk import requests. Try again later.'
+);
 
 /** 4G controller credential rotation: 5 per hour per user. */
 export const controllerCredentialLimiter = controllerLimiter(

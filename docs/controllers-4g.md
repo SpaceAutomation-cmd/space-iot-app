@@ -359,6 +359,132 @@ Limits: telemetry ≤ 31 days per report, alarms / health ≤ 366 days; 20,000 r
 capped report says so in its notes. CSV is UTF-8 with BOM and neutralises formula-like text;
 Excel has the data sheet plus an Info sheet (filters, legend, notes); PDF is A4 landscape.
 
+## 5d. Fleet commissioning (board profiles, zero-touch bootstrap, recovery, bulk import)
+
+**Board pinout library** (`/api/board-profiles`; read: everyone, write: super_admin / admin /
+engineer; audited `BOARD_PROFILE_*` with before/after). One profile = one immutable hardware
+revision (`code` + `hardwareRevision`, unique) with a pin map for exactly 4 DI / 4 DO / 2 AI / 2 AO
++ modem UART. The server rejects flash pins (GPIO 6–11), input-only pins (34–39) on DO / AO / modem
+TX / PWRKEY, duplicate GPIOs, non-DAC AO, non-ADC AI and internal pulls on 34–39, and computes
+`pinoutHash` = SHA-256 of the canonical pin map. Once a controller references a revision its pins
+are frozen (`409 PROFILE_IN_USE_CLONE_REQUIRED`): clone it (`POST /:id/clone`) to a new revision.
+Deleting a referenced profile is refused (409). `SPACEIOT_4G_IO v1.0` (this firmware's pin map,
+hash `5d4564064bd0…`) is seeded at startup.
+
+**config.h.** Register / Issue credentials / the library show a generated *Sketch Configuration
+(config.h)* card (Copy / Download) with `BOARD_PROFILE_CODE`, `BOARD_HW_REV`, `BOARD_PINOUT_HASH`
+and every pin, for:
+
+- **zero-touch batch mode:** one file per batch, holding a provisioning token, the bootstrap host, the MQTT host and the APN;
+- **single-device manual mode:** `CTRL_ID` + the one-time `CTRL_MQTT_PASSWORD`.
+
+Download always saves the file as exactly `config.h` (the sketch does `#include "config.h"`): save it
+directly into `firmware/spaceiot_4g_io_controller/config.h` and open `spaceiot_4g_io_controller.ino`
+in Arduino IDE.
+
+**Provisioning batch tokens** (`/api/provisioning-tokens`; super_admin / admin / engineer; audited).
+There is no global fleet secret. A token (`spt_…`, shown once, only `sha256:` stored) has a
+mandatory expiry (5 min – 7 days), a use limit (1–1000), an optional scope (project / plant / site,
+board revision; engineers must scope to a project) and is revocable instantly.
+
+**Arming.** `POST /api/controllers/:id/arm-provisioning { minutes ≤ 1440 }` (default 30) sets
+`ARMED`. Registration can arm in the same call: `POST /api/controllers { …, armMinutes? }` (0–1440,
+`> 0` for super_admin / admin / engineer only, else 403 `ARMING_NOT_PERMITTED`; without a board
+profile the default active profile is used, else 409 `BOARD_PROFILE_REQUIRED`; audited
+`CONTROLLER_PROVISIONING_ARMED` with `via: 'registration'`). The Register dialog sends 1440
+("Auto-arm for 24 hours", checked by default for those roles). Status lifecycle: `UNPROVISIONED → ARMED → PROVISIONED`; Reset → `REPROVISION_ARMED →
+PROVISIONED`; Revoke → `REVOKED`. Issuing credentials manually also marks the controller PROVISIONED.
+
+**Bootstrap** `POST /api/controllers/bootstrap` (device-facing; mounted before CORS and auth;
+rate limited per IP `BOOTSTRAP_RATE_LIMIT_PER_IP` (300) and per IMEI `BOOTSTRAP_RATE_LIMIT_PER_IMEI`
+(20 — a device retrying every 60–70 s makes ≤ 15 calls, so one waiting for approval is never
+throttled) per 15 min; local Aedes broker only). Header `X-Provisioning-Token`, body
+`{ imei, macAddress, iccid?, boardProfileCode, hardwareRevision, pinoutHash, firmwareVersion? }`.
+Checks, in order — every refusal is audited and consumes no token use:
+
+| Check | Refusal |
+|---|---|
+| token valid, unexpired, unrevoked, uses left | 401 `INVALID_PROVISIONING_TOKEN` |
+| controller registered with this IMEI | 404 `CONTROLLER_PENDING_APPROVAL` (listed in the Plug & Approve inbox, see below); 404 `CONTROLLER_NOT_REGISTERED` when the entry was rejected or the inbox is full |
+| stored MAC / ICCID match (empty = captured and locked now, audited `CONTROLLER_HARDWARE_IDENTITY_CAPTURED`) | 409 `HARDWARE_IDENTITY_MISMATCH` (also when the reported MAC belongs to another controller) |
+| token scope covers the controller | 403 `TOKEN_SCOPE_MISMATCH` |
+| board code / revision / pinoutHash match the controller's profile | 409 `HARDWARE_PROFILE_MISMATCH` |
+| controller not already PROVISIONED | 409 `ALREADY_PROVISIONED` (sets `recoveryRequestedAt`, audited `BOOTSTRAP_RECOVERY_REQUESTED`; **no credentials**) |
+| ARMED / REPROVISION_ARMED and window open | 409 `PROVISIONING_NOT_ARMED` |
+
+On success the token use and the controller claim are both atomic (a failed claim refunds the use);
+a new per-device password is generated (scrypt hash stored) and the response is
+`{ ctrlId, mqttPassword, mqttHost, mqttPort, apn, topics }` (`Cache-Control: no-store`; host / port
+from `CONTROLLER_MQTT_PUBLIC_HOST` / `_PORT`).
+
+**Reset Provisioning** (`POST /:id/reset-provisioning { reason, macAddress?, imei?, simIccid?,
+armMinutes? }`, super_admin / admin / engineer): removes the MQTT password hash, closes the live MQTT
+session, records swapped hardware identifiers, clears `recoveryRequestedAt` and arms
+`REPROVISION_ARMED`; audited with the reason and before/after. `POST /:id/revoke-provisioning
+{ reason }` revokes without re-arming.
+
+**Bulk import** `POST /api/controllers/bulk-import { rows ≤ 1000, dryRun? }` (super_admin / admin /
+engineer; 60 batches / hour). Columns: `controllerId, name, imei, macAddress, simIccid, projectCode,
+plantCode, siteCode, boardProfileCode, hardwareRevision, apn, armMinutes`. Each row is validated
+(formats, duplicates in the file and in the fleet, hierarchy codes in the caller's scope, active
+board revision; blank board = default profile); `dryRun` only reports; otherwise valid rows are
+created (owned by the caller; `armMinutes` blank = ARMED for 24 h, `0` = not armed, 1–1440 =
+that window) and invalid rows skipped. Audited
+(`CONTROLLER_BULK_IMPORT[_VALIDATED]`). The UI parses the CSV and sends ≤ 1000-row batches.
+
+**Plug & Approve** (`/api/controllers/pending`, super_admin / admin / engineer). A device flashed
+with a zero-touch `config.h` whose IMEI is not registered passes every token / rate-limit /
+board-scope check, is upserted into the `PendingController` inbox (one entry per IMEI: reported MAC,
+ICCID, board code / revision / pinoutHash, firmware, token + token scope, first / last seen,
+attempts, IP) and gets 404 `CONTROLLER_PENDING_APPROVAL` — **no token use is consumed and no
+credentials are issued**; the firmware keeps retrying every ~60 s. Entries expire 7 days after the
+last attempt (TTL). Flood caps: per token `min(100, uses left)`, per token owner 500 (then 404
+`CONTROLLER_NOT_REGISTERED`, audited `pending_inbox_full`). A token scoped to another board revision
+refuses with 403 and creates no entry. Socket room `provisioning:pending-inbox` receives
+`pendingControllersChanged { kind, at }` (no device data) on new / approved / rejected entries.
+
+- `GET /pending` — open entries in the caller's scope (admins: all; engineers: token project in their
+  projects, or tokens they own), newest first, with `board.valid` / `issue`
+  (`PROFILE_UNKNOWN` / `PROFILE_ARCHIVED` / `PINOUT_MISMATCH`) and `macAlreadyRegistered`.
+- `POST /pending/:id/approve { name, controllerId?, projectId?, plantId?, siteId?, apn?, armMinutes? }`
+  (300 decisions / hour / user) — the batch token must still be active (409
+  `PROVISIONING_TOKEN_UNUSABLE`), the pinout must match an active profile exactly (409
+  `HARDWARE_PROFILE_MISMATCH`), the location defaults to and must stay inside the token scope (409
+  `TOKEN_SCOPE_MISMATCH`), and IMEI / MAC / Controller ID must be free (409 `DUPLICATE_*`). Creates a
+  controller owned by the approver with the reported identifiers, `expectedPinoutHash`, Controller ID
+  `4G-<imei>` unless given, `ARMED` for `armMinutes` (default 1440). The next retry bootstraps
+  normally. Audited `CONTROLLER_PENDING_APPROVED` (before / after).
+- `POST /pending/:id/reject { reason? }` — marks it REJECTED (the device then gets 404
+  `CONTROLLER_NOT_REGISTERED`; the entry expires after 7 days). Audited `CONTROLLER_PENDING_REJECTED`.
+
+UI: *4G Controllers › Pending devices* and *SCADA › Provisioning › Pending devices* (count badge,
+live room + 30 s polling). *Approve & Connect* locks IMEI / MAC / ICCID / board profile; the user
+enters only the name and Project → Plant → Site.
+
+**Firmware (zero-touch).**
+
+1. **Boot:** credentials are read from NVS (`Preferences "spaceiot"`).
+2. **Bootstrap:** when none are stored, the firmware brings up the PDP context and reads the ESP32 station MAC, the IMEI (`AT+GSN`) and the ICCID (`AT+QCCID`). It then POSTs over HTTPS with `AT+QHTTP*` (SSL context 1, `UFS:cacert.pem`, SNI).
+3. **Store:** on 200 it saves the credentials to NVS and connects to MQTT over TLS.
+4. **Refusals:** each refusal has its own serial diagnostic code. The firmware retries after about 60 s.
+
+   | Code | Meaning |
+   |---|---|
+   | 80 | Failed |
+   | 81 | Not registered (includes waiting in the Plug & Approve inbox) |
+   | 82 | Already provisioned |
+   | 83 | Profile mismatch |
+   | 84 | Identity mismatch |
+   | 85 | Not armed |
+   | 86 | Bad token |
+   | 87 | Scope |
+   | 88 | Rate limited |
+   | 89 | Identifiers unreadable |
+5. **Recovery:** after 3 consecutive MQTT credential refusals (an operator reset the credentials), the firmware erases NVS and bootstraps again. If the unit is still PROVISIONED, this only raises *Recovery requested* in the registry.
+
+Secrets are never printed; the HTTP exchange is not echoed to the serial log. The `AT+QHTTP*`
+sequence is compile-verified; confirm it on the target modem firmware before a field rollout.
+
 ## 6. Socket.io
 
 - `joinController(deviceId, ack)` — joins `controller:{deviceId}` only if the user is
@@ -367,6 +493,8 @@ Excel has the data sheet plus an Info sheet (filters, legend, notes); PDF is A4 
 - Server → room only: `controllerTelemetry` (incl. `protocolVersion`, optional `rssiDbm`/`csq`/`operator`/`supplyMv`), `controllerStatus`,
   `controllerCommandUpdate` (incl. ACKNOWLEDGED / REJECTED, `ackedAt`, `rejectCode`),
   `controllerPresence` (D3.3, `{ deviceId, presence }`), `controllerDeleted` (`{ deviceId }`). Never broadcast globally.
+- `joinProvisioningInbox(ack)` / `leaveProvisioningInbox()` — Plug & Approve inbox room, only for
+  active, verified super_admin / admin / engineer users; carries `pendingControllersChanged { kind, at }`.
 
 ## 7. Link state thresholds
 

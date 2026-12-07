@@ -62,7 +62,27 @@ export interface INetworkDeviceController {
   lastRejectedAt?: Date;
   /** MQTT connection presence (D3.3, local broker). Written at most once per 10 s. No IPs, no secrets. */
   presence?: StoredPresence;
+  // ── Fleet commissioning ──
+  boardProfileId?: mongoose.Types.ObjectId;
+  hardwareRevision?: string;
+  /** pinoutHash of the assigned board profile; bootstrap refuses a different reported hash. */
+  expectedPinoutHash?: string;
+  /** Normalized "AA:BB:CC:DD:EE:FF" (ESP32 base MAC). Unique among controllers. */
+  macAddress?: string;
+  simIccid?: string;
+  apn?: string;
+  provisioningStatus?: ProvisioningStatus;
+  provisioningArmedUntil?: Date | null;
+  provisionedAt?: Date | null;
+  bootstrapCount?: number;
+  /** A provisioned unit asked for credentials again (e.g. NVS lost); needs Reset Provisioning. */
+  recoveryRequestedAt?: Date | null;
+  lastReportedFirmwareVersion?: string;
+  lastReportedPinoutHash?: string;
 }
+
+export const PROVISIONING_STATUSES = ['UNPROVISIONED', 'ARMED', 'PROVISIONED', 'REPROVISION_ARMED', 'REVOKED'] as const;
+export type ProvisioningStatus = (typeof PROVISIONING_STATUSES)[number];
 
 export interface INetworkDevice extends mongoose.Document {
   name: string;
@@ -266,6 +286,20 @@ const controllerSchema = new mongoose.Schema<INetworkDeviceController>(
     lastRejectReason: { type: String, maxlength: 120 },
     lastRejectedAt: { type: Date },
     presence: { type: controllerPresenceSchema },
+    // Fleet commissioning
+    boardProfileId: { type: mongoose.Schema.Types.ObjectId, ref: 'BoardProfile' },
+    hardwareRevision: { type: String, trim: true, maxlength: 24 },
+    expectedPinoutHash: { type: String, match: /^[0-9a-f]{64}$/ },
+    macAddress: { type: String, match: /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/ },
+    simIccid: { type: String, match: /^\d{18,22}$/ },
+    apn: { type: String, trim: true, maxlength: 63 },
+    provisioningStatus: { type: String, enum: PROVISIONING_STATUSES },
+    provisioningArmedUntil: { type: Date, default: undefined },
+    provisionedAt: { type: Date },
+    bootstrapCount: { type: Number, min: 0 },
+    recoveryRequestedAt: { type: Date, default: undefined },
+    lastReportedFirmwareVersion: { type: String, trim: true, maxlength: 40 },
+    lastReportedPinoutHash: { type: String, maxlength: 64 },
   },
   { _id: false }
 );
@@ -379,6 +413,13 @@ networkDeviceSchema.index(
   { 'controller.assetId': 1 },
   { unique: true, partialFilterExpression: { 'controller.assetId': { $type: 'string' } } }
 );
+// Fleet commissioning: unique ESP32 MAC among controllers; profile references (delete guard).
+networkDeviceSchema.index(
+  { 'controller.macAddress': 1 },
+  { unique: true, partialFilterExpression: { 'controller.macAddress': { $type: 'string' } } }
+);
+networkDeviceSchema.index({ 'controller.boardProfileId': 1 }, { sparse: true });
+networkDeviceSchema.index({ 'controller.simIccid': 1 }, { sparse: true });
 // Hierarchy filters and delete protection (Phase 2B). Sparse: unlinked controllers are not indexed.
 networkDeviceSchema.index({ 'controller.registration.projectId': 1 }, { sparse: true });
 networkDeviceSchema.index({ 'controller.registration.plantId': 1 }, { sparse: true });

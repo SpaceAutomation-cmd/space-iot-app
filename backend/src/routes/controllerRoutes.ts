@@ -10,6 +10,10 @@ import {
   deleteController, updateControllerInterlocks,
 } from '../controllers/controllerDeviceController';
 import { acknowledgeControllerAlarm, listControllerAlarms, resolveControllerAlarm } from '../controllers/controllerAlarmController';
+import { armProvisioning, bulkImportControllers, resetProvisioning, revokeProvisioning } from '../controllers/provisioningController';
+import { approvePendingController, listPendingControllers, rejectPendingController } from '../controllers/pendingInboxController';
+import { requireEngineeringAccess } from '../middleware/authorize';
+import { bulkImportLimiter, pendingDecisionLimiter } from '../middleware/rateLimiter';
 
 /**
  * /api/controllers — 4G I/O controllers.
@@ -28,6 +32,12 @@ router.get('/catalog', getControllerCatalog);
 router.get('/projects', getAssignableProjects);
 router.get('/activity', listControllerActivity);   // own controllers only; must stay above '/:id'
 router.get('/alarms', listControllerAlarms);         // own controllers only; must stay above '/:id'
+// Fleet commissioning: bulk CSV import (≤ 1000 rows per request; the UI chunks larger files).
+router.post('/bulk-import', requireEngineeringAccess('controllers', 'bulk_import'), bulkImportLimiter, bulkImportControllers);
+// Plug & Approve inbox (engineer / admin / super_admin, scoped). Must stay above '/:id'.
+router.get('/pending', requireEngineeringAccess('controllers', 'pending_list'), listPendingControllers);
+router.post('/pending/:id/approve', requireEngineeringAccess('controllers', 'pending_approve'), pendingDecisionLimiter, approvePendingController);
+router.post('/pending/:id/reject', requireEngineeringAccess('controllers', 'pending_reject'), pendingDecisionLimiter, rejectPendingController);
 router.post('/alarms/:alarmId/acknowledge', requireControlRole('alarm_acknowledge'), controllerUpdateLimiter, acknowledgeControllerAlarm);
 router.post('/alarms/:alarmId/resolve', requireControlRole('alarm_resolve'), controllerUpdateLimiter, resolveControllerAlarm);
 router.post('/', requireControlRole('register'), controllerProvisionLimiter, registerController);
@@ -42,6 +52,10 @@ router.put('/:id/interlocks', loadOwnedController, requireEngineeringRole('updat
 router.get('/:id/commands', loadOwnedController, listControllerCommands);
 router.get('/:id/telemetry', loadOwnedController, getControllerTelemetry);
 router.post('/:id/commands', loadOwnedController, requireControlRole('command'), controllerCommandLimiter, issueControllerCommand);
+// Fleet commissioning: arming window, Reset Provisioning (recovery / hardware swap), revoke.
+router.post('/:id/arm-provisioning', loadOwnedController, requireEngineeringAccess('controllers', 'arm_provisioning'), controllerUpdateLimiter, armProvisioning);
+router.post('/:id/reset-provisioning', loadOwnedController, requireEngineeringAccess('controllers', 'reset_provisioning'), controllerCredentialLimiter, resetProvisioning);
+router.post('/:id/revoke-provisioning', loadOwnedController, requireEngineeringAccess('controllers', 'revoke_provisioning'), controllerCredentialLimiter, revokeProvisioning);
 router.post('/:id/credentials/rotate', loadOwnedController, requireControlRole('rotate_credentials'), controllerCredentialLimiter, rotateControllerCredentials);
 
 export default router;

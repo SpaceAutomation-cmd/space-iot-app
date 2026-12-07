@@ -6,6 +6,9 @@
  * Phase 2B: assignment uses the real Project → Plant → Site hierarchy (cascading selects from
  * GET /api/hierarchy/tree, already scoped to what the caller may assign). When no site exists yet
  * a site name can be typed instead. Legacy free-text project labels are kept until changed.
+ * Plug & Approve quick register: the default board profile is preselected and, for engineering
+ * roles, "Auto-arm for 24 hours" is on by default (sends armMinutes; the backend checks the role).
+ * MAC / ICCID are optional and locked on first boot (trust on first use).
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -20,7 +23,12 @@ import {
   COMMUNICATION_TYPES, EMPTY_REGISTRATION_FORM, ControllerModelOption, RegistrationErrors, RegistrationField,
   RegistrationFormValues, buildRegistrationPayload, formatIoSummary, validateRegistrationForm,
 } from '@/lib/controllerRegistry';
-import { fetchControllerCatalog, registerControllerApi, updateControllerApi } from '@/lib/controllerRegistryApi';
+import { CatalogHints, fetchControllerCatalog, registerControllerApi, updateControllerApi } from '@/lib/controllerRegistryApi';
+import { BoardProfileView, ProvisioningMode, pickProfile } from '@/lib/boardProfiles';
+import { listBoardProfilesApi } from '@/lib/provisioningApi';
+import { API_BASE_URL } from '@/lib/config';
+import { ConfigHCard } from '@/components/fleet/ConfigHCard';
+import { AUTO_ARM_LABEL, TOFU_IDENTITY_HINT, canManageProvisioning, withAutoArm } from '@/lib/provisioning';
 
 /** Select value for "keep the legacy free-text project label". */
 const LEGACY = '__legacy__';
@@ -40,6 +48,10 @@ export function formValuesFromDevice(d: ControllerDevice): RegistrationFormValue
     plantId: r?.plantId ?? '',
     siteId: r?.siteId ?? '',
     siteName: r?.siteName ?? '',
+    boardProfileId: d.controller.boardProfileId ?? '',
+    macAddress: d.controller.macAddress ?? '',
+    simIccid: d.controller.simIccid ?? '',
+    apn: d.controller.apn ?? '',
     simNumber: r?.simNumber ?? '',
     simProvider: r?.simProvider ?? '',
     description: d.description ?? '',
@@ -72,8 +84,16 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
   const dispatch = useDispatch<AppDispatch>();
   const { tree, loaded: treeLoaded, error: treeError } = useSelector((s: RootState) => s.hierarchy);
   const { role } = useRole();
+  // Fleet commissioning: board profiles + broker hints for the generated config.h (secrets stay in state).
+  const [profiles, setProfiles] = useState<BoardProfileView[] | null>(null);
+  const [hints, setHints] = useState<CatalogHints>({});
+  const [cfgMode, setCfgMode] = useState<ProvisioningMode>('zero-touch');
+  const [batchToken, setBatchToken] = useState('');
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // Quick register: auto-arm (24 h) is on by default for engineering roles.
+  const canArm = canManageProvisioning(role);
+  const [autoArm, setAutoArm] = useState(true);
   const firstFieldRef = useRef<HTMLInputElement>(null);
 
   // Load the model catalogue and a fresh hierarchy tree (GET only).
@@ -85,10 +105,17 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
       if (cancelled) return;
       if (!cat.ok) { setLoadError(cat.message); return; }
       setModels(cat.data.models);
+      setHints({ broker: cat.data.broker, bootstrap: cat.data.bootstrap });
+      const bp = await listBoardProfilesApi();
+      if (cancelled) return;
+      const list = bp.ok ? bp.data.profiles.map(pickProfile).filter((x): x is BoardProfileView => x !== null) : [];
+      setProfiles(list);
+      // New registrations start on the default active profile (the firmware's own pin map).
+      if (!device) setValues((v) => (v.boardProfileId ? v : { ...v, boardProfileId: list.find((x) => x.isDefault && x.status === 'active')?.id ?? '' }));
       setValues((v) => ({ ...v, model: v.model || cat.data.models[0]?.id || '' }));
     })();
     return () => { cancelled = true; };
-  }, [dispatch]);
+  }, [dispatch, device]);
   // A single project in scope is preselected for new registrations.
   useEffect(() => {
     if (isEdit || !tree || tree.projects.length !== 1) return;
@@ -104,6 +131,11 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
   }, [onClose, saving]);
 
   const selectedModel = models?.find((m) => m.id === values.model) ?? null;
+  const selectedProfile = profiles?.find((p) => p.id === values.boardProfileId) ?? null;
+  /** Host the device calls for bootstrap: the API origin when absolute, otherwise this site. */
+  const bootstrapHost = () => {
+    try { return new URL(API_BASE_URL).host || null; } catch { return typeof window !== 'undefined' ? window.location.host : null; }
+  };
   // Hierarchy selects. A linked node that is not in the caller's tree (scope changed) stays visible.
   const projectSelect = values.projectId || (values.project ? LEGACY : '');
   const plants = plantsFor(tree, values.projectId);
@@ -144,11 +176,17 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
     if (Object.keys(found).length) return;
     const payload = buildRegistrationPayload(values, initial);
     if (isEdit && Object.keys(payload).length === 0) { onClose(); return; }
+    // New registrations: armed for 24 h by default (engineering roles only; the backend enforces it).
+    const armed = !isEdit && autoArm && canArm;
     setSaving(true);
-    const result = isEdit ? await updateControllerApi(device!._id, payload) : await registerControllerApi(payload);
+    const result = isEdit ? await updateControllerApi(device!._id, payload) : await registerControllerApi(withAutoArm(payload, role, autoArm));
     setSaving(false);
     if (!result.ok) { setSubmitError(result.message); return; }
-    onSaved(isEdit ? `Controller "${values.name.trim()}" updated.` : `Controller "${values.name.trim()}" registered.`);
+    onSaved(isEdit
+      ? `Controller "${values.name.trim()}" updated.`
+      : armed
+        ? `Controller "${values.name.trim()}" registered and armed for 24 hours — flash config.h and power it on; it connects by itself.`
+        : `Controller "${values.name.trim()}" registered.`);
   };
 
   const field = (name: RegistrationField, label: string, opts: { required?: boolean; hint?: string; children?: React.ReactNode; className?: string } = {}) => (
@@ -290,6 +328,60 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
             )}
 
             <fieldset className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <legend className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-2">Board &amp; hardware identity</legend>
+              {field('boardProfileId', 'Board profile / hardware revision', {
+                hint: selectedProfile ? `Pinout ${selectedProfile.pinoutHash.slice(0, 12)} — bootstrap refuses firmware built for another revision.` : 'Choose the PCB revision this controller is built on.',
+                children: (
+                  <select id={`${titleId}-boardProfileId`} value={values.boardProfileId} onChange={set('boardProfileId')} disabled={!profiles} className={selectCls}>
+                    <option value="">{profiles ? 'No board profile' : 'Loading…'}</option>
+                    {profiles?.filter((p) => p.status === 'active' || p.id === values.boardProfileId).map((p) => (
+                      <option key={p.id} value={p.id}>{p.code} {p.hardwareRevision}{p.isDefault ? ' (default)' : ''}{p.status === 'archived' ? ' — archived' : ''}</option>
+                    ))}
+                  </select>
+                ),
+              })}
+              {field('macAddress', 'ESP32 MAC address', { hint: `${TOFU_IDENTITY_HINT}. When set, bootstrap must report the same MAC.` })}
+              {field('simIccid', 'SIM ICCID', { hint: `${TOFU_IDENTITY_HINT}. 18–22 digits (AT+QCCID).` })}
+              {field('apn', 'APN', { hint: 'Optional; returned to the device at bootstrap.' })}
+            </fieldset>
+
+            {selectedProfile && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div role="radiogroup" aria-label="Provisioning mode" className="inline-flex rounded-lg border border-border/50 p-0.5 text-xs">
+                    {(['zero-touch', 'manual'] as const).map((m) => (
+                      <button key={m} type="button" role="radio" aria-checked={cfgMode === m} onClick={() => setCfgMode(m)}
+                        className={`px-2.5 py-1 rounded-md ${cfgMode === m ? 'bg-brand-500/15 text-brand-700 dark:text-brand-300 font-medium' : 'text-muted-foreground'}`}>
+                        {m === 'zero-touch' ? 'Zero-touch batch' : 'Single-device manual'}
+                      </button>
+                    ))}
+                  </div>
+                  {cfgMode === 'zero-touch' && (
+                    <input aria-label="Provisioning token (optional)" value={batchToken} onChange={(e) => setBatchToken(e.target.value)} placeholder="spt_… batch token (optional)"
+                      autoComplete="off" spellCheck={false} className={`${inputCls} !w-auto flex-1 min-w-[12rem] font-mono text-xs`} />
+                  )}
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  {cfgMode === 'zero-touch'
+                    ? (!isEdit && canArm && autoArm
+                      ? 'One file for the whole batch. The controller is armed for 24 hours on registration, so the flashed device fetches its own credentials on first boot. The token is not saved here.'
+                      : 'One file for the whole batch. After registering, arm the controller in the Registry; the device then fetches its own credentials. The token is not saved here.')
+                    : 'CTRL_ID and the one-time MQTT password are filled in by "Issue credentials" after registration.'}
+                  {hints.bootstrap && !hints.bootstrap.available && cfgMode === 'zero-touch' ? ' Zero-touch needs the local MQTT broker (MQTT_MODE=local) on this server.' : ''}
+                </p>
+                <ConfigHCard compact input={{
+                  profile: selectedProfile, mode: cfgMode,
+                  ctrlId: device?.controller.controllerId ?? null,
+                  provisioningToken: cfgMode === 'zero-touch' ? batchToken.trim() || null : null,
+                  bootstrapHost: bootstrapHost(),
+                  mqttHost: hints.broker?.host ?? null, mqttPort: hints.broker?.port ?? null,
+                  apn: values.apn.trim() || null,
+                  controllerLabel: [values.name.trim(), values.assetId.trim()].filter(Boolean).join(' · ') || null,
+                }} />
+              </div>
+            )}
+
+            <fieldset className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <legend className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-2">SIM &amp; hardware (optional)</legend>
               {field('simNumber', 'SIM number')}
               {field('simProvider', 'SIM provider')}
@@ -307,10 +399,23 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
               })}
             </fieldset>
 
+            {!isEdit && canArm && (
+              <label className="flex items-start gap-2.5 px-3 py-2.5 rounded-xl border border-brand-500/25 bg-brand-500/5 text-sm cursor-pointer">
+                <input type="checkbox" checked={autoArm} onChange={(e) => setAutoArm(e.target.checked)} className="mt-0.5 h-4 w-4 accent-brand-500" />
+                <span>
+                  <span className="font-medium text-foreground">{AUTO_ARM_LABEL}</span>
+                  <span className="block text-xs text-muted-foreground">
+                    The flashed controller fetches its own MQTT credentials on first boot (zero-touch, valid batch token required). MAC and ICCID are locked on that first boot if left empty. The window closes by itself.
+                  </span>
+                </span>
+              </label>
+            )}
             {!isEdit && (
               <p className="flex items-start gap-2 text-xs text-muted-foreground">
                 <KeyRound className="w-3.5 h-3.5 mt-0.5 shrink-0" aria-hidden="true" />
-                Registering creates the controller record only. No MQTT credentials are issued here, so the controller cannot connect until credentials are issued separately.
+                {canArm && autoArm
+                  ? 'No MQTT credentials are shown here. The device receives its own password over the bootstrap API while armed; manual devices use "Issue credentials" in the Registry instead.'
+                  : 'Registering creates the controller record only. No MQTT credentials are issued here, so the controller cannot connect until it is armed or credentials are issued separately.'}
               </p>
             )}
           </div>

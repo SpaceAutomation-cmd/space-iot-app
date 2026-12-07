@@ -11,8 +11,11 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { AlertTriangle, Check, Copy, Eye, EyeOff, KeyRound, Loader2, X } from 'lucide-react';
-import { issueCredentialsApi, IssuedCredentials } from '@/lib/controllerRegistryApi';
+import { CatalogHints, fetchControllerCatalog, issueCredentialsApi, IssuedCredentials } from '@/lib/controllerRegistryApi';
 import { maskSecret } from '@/lib/controllerRegistry';
+import { BoardProfileView, pickProfile } from '@/lib/boardProfiles';
+import { listBoardProfilesApi } from '@/lib/provisioningApi';
+import { ConfigHCard } from '@/components/fleet/ConfigHCard';
 
 export interface CredentialsTarget {
   id: string;
@@ -20,6 +23,9 @@ export interface CredentialsTarget {
   assetId: string | null;
   /** Credentials already exist → this is a rotation. */
   issued: boolean;
+  /** Fleet commissioning: the controller's board revision and APN, for the manual-mode config.h. */
+  boardProfileId?: string | null;
+  apn?: string | null;
 }
 
 interface Props {
@@ -44,6 +50,21 @@ export function CredentialsDialog({ target, onIssued, onClose }: Props) {
   const [copied, setCopied] = useState<string | null>(null);
   const [stored, setStored] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Manual-mode config.h (single device): profile list + broker hints, loaded once a password exists.
+  const [profiles, setProfiles] = useState<BoardProfileView[] | null>(null);
+  const [profileId, setProfileId] = useState(target.boardProfileId ?? '');
+  const [hints, setHints] = useState<CatalogHints>({});
+  useEffect(() => {
+    if (!result || profiles) return;
+    void (async () => {
+      const [bp, cat] = await Promise.all([listBoardProfilesApi(), fetchControllerCatalog()]);
+      const list = bp.ok ? bp.data.profiles.map(pickProfile).filter((p): p is BoardProfileView => p !== null) : [];
+      setProfiles(list);
+      setProfileId((id) => id || list.find((p) => p.isDefault)?.id || '');
+      if (cat.ok) setHints({ broker: cat.data.broker });
+    })();
+  }, [result, profiles]);
+  const profile = profiles?.find((p) => p.id === profileId) ?? null;
 
   // Drop the secret from memory on close/unmount.
   const close = useCallback(() => {
@@ -93,7 +114,7 @@ export function CredentialsDialog({ target, onIssued, onClose }: Props) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy && !result) close(); }}>
-      <div role="alertdialog" aria-modal="true" aria-labelledby={titleId} className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl border border-border/50 bg-card/95 shadow-xl p-5 space-y-4">
+      <div role="alertdialog" aria-modal="true" aria-labelledby={titleId} className={`w-full ${result ? "max-w-2xl" : "max-w-lg"} max-h-[92vh] overflow-y-auto rounded-2xl border border-border/50 bg-card/95 shadow-xl p-5 space-y-4`}>
         <header className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
             <div className="p-2 rounded-lg bg-brand-500/10 border border-brand-500/20 shrink-0">
@@ -180,6 +201,25 @@ export function CredentialsDialog({ target, onIssued, onClose }: Props) {
                 <ul className="space-y-0.5 font-mono">
                   {result.broker.permissions.map((p) => <li key={p.topic} className="break-all">{p.allow}: {p.topic}</li>)}
                 </ul>
+              </div>
+            )}
+            {profiles && (
+              <div className="space-y-2">
+                {!target.boardProfileId && (
+                  <label className="flex items-center gap-2 text-xs">
+                    <span className="text-muted-foreground">Board revision for config.h:</span>
+                    <select value={profileId} onChange={(e) => setProfileId(e.target.value)} className="px-2 py-1 text-xs rounded-lg border border-border/50 bg-card dark:[color-scheme:dark]">
+                      {profiles.filter((p) => p.status === 'active').map((p) => <option key={p.id} value={p.id}>{p.code} {p.hardwareRevision}</option>)}
+                    </select>
+                  </label>
+                )}
+                {profile && (
+                  <ConfigHCard compact input={{
+                    profile, mode: 'manual', ctrlId: result.credentials.username, mqttPassword: result.credentials.password,
+                    mqttHost: hints.broker?.host ?? null, mqttPort: hints.broker?.port ?? null, apn: target.apn ?? null,
+                    controllerLabel: [target.name, target.assetId].filter(Boolean).join(' · '),
+                  }} />
+                )}
               </div>
             )}
             {error && <p role="alert" className="text-sm text-red-700 dark:text-red-400">{error}</p>}

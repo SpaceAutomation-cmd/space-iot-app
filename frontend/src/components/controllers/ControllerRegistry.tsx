@@ -7,7 +7,8 @@
  */
 import { useEffect, useId, useState } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, Eye, KeyRound, Loader2, Pencil, Trash2 } from 'lucide-react';
+import { AlertTriangle, Eye, KeyRound, Loader2, Pencil, Rocket, RotateCcw, Trash2 } from 'lucide-react';
+import { STATUS_INFO, type ProvisioningStatus } from '@/lib/provisioning';
 import type { CredentialStatus } from '@/lib/controllerRegistry';
 import type { ControllerLinkState } from '@/lib/controllerStatus';
 import { formatAge } from '@/lib/controllerStatus';
@@ -31,6 +32,34 @@ export interface RegistryRow {
   registeredAt: string;
   credentials: CredentialStatus;   // from public timestamps only
   presence: ControllerPresence;    // MQTT connection (D3.3), separate from `link`
+  /** Fleet commissioning lifecycle (no secrets). */
+  provisioning?: { status: ProvisioningStatus; minutesLeft: number; recoveryRequestedAt: string | null; hardwareRevision: string | null };
+}
+
+const TONE: Record<string, string> = {
+  muted: 'border-slate-500/30 text-muted-foreground',
+  info: 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300',
+  success: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+  warning: 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300',
+  danger: 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300',
+};
+
+/** Provisioning badge + "Recovery requested" alert (a provisioned unit asked for credentials again). */
+export function ProvisioningBadge({ p }: { p: NonNullable<RegistryRow['provisioning']> }) {
+  const info = STATUS_INFO[p.status];
+  return (
+    <div className="mt-1.5 space-y-1">
+      <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[11px] font-semibold ${TONE[info.tone]}`} title={info.hint}>
+        <Rocket className="w-3 h-3" aria-hidden="true" /> {info.label}{p.minutesLeft > 0 ? ` · ${p.minutesLeft} min` : ''}
+      </span>
+      {p.hardwareRevision && <span className="ml-1 text-[11px] font-mono text-muted-foreground">{p.hardwareRevision}</span>}
+      {p.recoveryRequestedAt && (
+        <p role="status" className="flex items-center gap-1 text-[11px] font-semibold text-red-700 dark:text-red-400" title="A provisioned controller asked for credentials again (e.g. NVS lost). Reset Provisioning to re-issue.">
+          <AlertTriangle className="w-3 h-3" aria-hidden="true" /> Recovery requested {new Date(p.recoveryRequestedAt).toLocaleString()}
+        </p>
+      )}
+    </div>
+  );
 }
 
 const date = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
@@ -51,16 +80,20 @@ function AuthFailureHint({ presence }: { presence: ControllerPresence }) {
   );
 }
 
-type ActionHandlers = { onEdit: (id: string) => void; onDelete: (id: string) => void; onCredentials: (id: string) => void };
-/** canManage: control roles (edit, credentials). canDelete: admin / super_admin only. */
-type Permissions = { canManage: boolean; canDelete: boolean };
+type ActionHandlers = {
+  onEdit: (id: string) => void; onDelete: (id: string) => void; onCredentials: (id: string) => void;
+  onArm?: (id: string) => void; onReset?: (id: string) => void;
+};
+/** canManage: control roles (edit, credentials). canDelete: admin / super_admin. canProvision: engineer / admin / super_admin. */
+type Permissions = { canManage: boolean; canDelete: boolean; canProvision?: boolean };
 
 function CredentialLine({ status, bare = false }: { status: CredentialStatus; bare?: boolean }) {
   const cls = status.issued ? 'text-muted-foreground' : 'text-amber-700 dark:text-amber-400';
   return <p className={`text-[11px] ${bare ? '' : 'mt-1'} ${cls}`}>{bare ? '' : 'Credentials: '}{status.label}</p>;
 }
 
-function Actions({ row, canManage, canDelete, onEdit, onDelete, onCredentials }: { row: RegistryRow } & Permissions & ActionHandlers) {
+function Actions({ row, canManage, canDelete, canProvision, onEdit, onDelete, onCredentials, onArm, onReset }: { row: RegistryRow } & Permissions & ActionHandlers) {
+  const status = row.provisioning?.status;
   const btn = 'inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg border border-border/50 hover:bg-muted/40 transition-colors';
   return (
     <div className="flex flex-wrap items-center gap-1.5 justify-end">
@@ -77,6 +110,16 @@ function Actions({ row, canManage, canDelete, onEdit, onDelete, onCredentials }:
           </button>
         </>
       )}
+      {canProvision && status && onArm && (status === 'UNPROVISIONED' || status === 'REVOKED' || status === 'ARMED' || status === 'REPROVISION_ARMED') && (
+        <button type="button" onClick={() => onArm(row.id)} className={btn} aria-label={`Arm provisioning for ${row.name}`}>
+          <Rocket className="w-3.5 h-3.5" aria-hidden="true" /> {status === 'ARMED' || status === 'REPROVISION_ARMED' ? 'Extend arming' : 'Arm'}
+        </button>
+      )}
+      {canProvision && onReset && (
+        <button type="button" onClick={() => onReset(row.id)} className={`${btn} ${row.provisioning?.recoveryRequestedAt ? 'border-red-500/40 text-red-700 dark:text-red-400' : ''}`} aria-label={`Reset provisioning for ${row.name}`}>
+          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" /> Reset provisioning
+        </button>
+      )}
       {canDelete && (
         <button type="button" onClick={() => onDelete(row.id)} className={`${btn} text-red-700 dark:text-red-400 hover:bg-red-500/10`} aria-label={`Delete ${row.name}`}>
           <Trash2 className="w-3.5 h-3.5" aria-hidden="true" /> Delete
@@ -86,7 +129,7 @@ function Actions({ row, canManage, canDelete, onEdit, onDelete, onCredentials }:
   );
 }
 
-export function ControllerRegistry({ rows, canManage, canDelete, onEdit, onDelete, onCredentials }: { rows: RegistryRow[] } & Permissions & ActionHandlers) {
+export function ControllerRegistry({ rows, ...ap }: { rows: RegistryRow[] } & Permissions & ActionHandlers) {
   return (
     <>
       {/* ── Table (xl and up) ─────────────────────────────────────────── */}
@@ -105,7 +148,7 @@ export function ControllerRegistry({ rows, canManage, canDelete, onEdit, onDelet
           </thead>
           <tbody>
             {rows.map((row) => (
-              <tr key={row.id} className="border-b border-border/30 last:border-0 align-top">
+              <tr key={row.id} className={`border-b border-border/30 last:border-0 align-top ${row.provisioning?.recoveryRequestedAt ? 'bg-red-500/[0.04] shadow-[inset_3px_0_0_rgb(239_68_68_/_0.6)]' : ''}`}>
                 <td className="px-4 py-3 min-w-[180px]">
                   <p className="font-medium text-foreground break-words">{row.name}</p>
                   <p className="font-mono text-[12px] text-muted-foreground mt-0.5">{row.assetId ?? <span className="font-sans text-amber-700 dark:text-amber-400">Registration incomplete</span>}</p>
@@ -128,8 +171,9 @@ export function ControllerRegistry({ rows, canManage, canDelete, onEdit, onDelet
                   <CredentialLine status={row.credentials} />
                   <div className="mt-1.5"><ControllerPresenceBadge presence={row.presence} /></div>
                   <AuthFailureHint presence={row.presence} />
+                  {row.provisioning && <ProvisioningBadge p={row.provisioning} />}
                 </td>
-                <td className="px-4 py-3"><Actions row={row} canManage={canManage} canDelete={canDelete} onEdit={onEdit} onDelete={onDelete} onCredentials={onCredentials} /></td>
+                <td className="px-4 py-3"><Actions row={row} {...ap} /></td>
               </tr>
             ))}
           </tbody>
@@ -139,7 +183,7 @@ export function ControllerRegistry({ rows, canManage, canDelete, onEdit, onDelet
       {/* ── Cards (below xl) ──────────────────────────────────────────── */}
       <ul className="xl:hidden grid grid-cols-1 md:grid-cols-2 gap-3">
         {rows.map((row) => (
-          <li key={row.id} className="rounded-xl border border-border/50 bg-card/70 p-4 flex flex-col gap-3">
+          <li key={row.id} className={`rounded-xl border bg-card/70 p-4 flex flex-col gap-3 ${row.provisioning?.recoveryRequestedAt ? 'border-red-500/50' : 'border-border/50'}`}>
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="font-semibold leading-snug break-words">{row.name}</p>
@@ -157,8 +201,9 @@ export function ControllerRegistry({ rows, canManage, canDelete, onEdit, onDelet
               <dt className="text-muted-foreground">Registered</dt><dd className="text-right tabular-nums">{date(row.registeredAt)}</dd>
               <dt className="text-muted-foreground">MQTT credentials</dt><dd className="text-right"><CredentialLine status={row.credentials} bare /></dd>
               <dt className="text-muted-foreground">MQTT connection</dt><dd className="text-right"><ControllerPresenceBadge presence={row.presence} /><AuthFailureHint presence={row.presence} /></dd>
+              {row.provisioning && <><dt className="text-muted-foreground">Provisioning</dt><dd className="text-right"><ProvisioningBadge p={row.provisioning} /></dd></>}
             </dl>
-            <Actions row={row} canManage={canManage} canDelete={canDelete} onEdit={onEdit} onDelete={onDelete} onCredentials={onCredentials} />
+            <Actions row={row} {...ap} />
           </li>
         ))}
       </ul>

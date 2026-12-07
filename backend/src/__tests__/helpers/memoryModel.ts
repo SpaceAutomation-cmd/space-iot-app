@@ -1,7 +1,7 @@
 /**
  * Minimal in-memory stand-in for Mongoose model statics, for unit tests without a database.
- * Supports the query operators used by the controller code: equality, $in, $lte, $lt,
- * $gte, $exists, dotted paths, and $set / $inc updates. Queries are chainable
+ * Supports the query operators used by the controller code: equality, $in, $nin, $ne, $lte, $lt,
+ * $gte, $gt, $exists, dotted paths, and $set / $inc updates. Queries are chainable
  * (.sort/.limit/.select) and awaitable.
  */
 import mongoose from 'mongoose';
@@ -25,11 +25,15 @@ export function matches(doc: any, filter: Record<string, any> = {}): boolean {
           case '$lte': return value !== undefined && norm(value) <= norm(arg);
           case '$lt': return value !== undefined && norm(value) < norm(arg);
           case '$gte': return value !== undefined && norm(value) >= norm(arg);
+          case '$gt': return value !== undefined && value !== null && norm(value) > norm(arg);
+          case '$ne': return String(norm(value)) !== String(norm(arg));
+          case '$nin': return !(arg as any[]).map(norm).map(String).includes(String(norm(value)));
           case '$exists': return arg ? value !== undefined : value === undefined;
           default: throw new Error(`memoryModel: unsupported operator ${op}`);
         }
       });
     }
+    if (cond === null) return value === null || value === undefined;   // MongoDB: null matches missing
     return String(norm(value)) === String(norm(cond));
   });
 }
@@ -100,6 +104,7 @@ export function memoryCollection(uniqueKeys: string[][] = []): MemoryCollection 
     findOne: (filter: any) => new FakeQuery(() => col.docs.find((d) => matches(d, filter)) ?? null),
     findById: (id: any) => new FakeQuery(() => col.docs.find((d) => String(d._id) === String(id)) ?? null),
     exists: async (filter: any) => (col.docs.some((d) => matches(d, filter)) ? { _id: 'x' } : null),
+    countDocuments: async (filter: any) => col.docs.filter((d) => matches(d, filter)).length,
     create: async (input: any) => {
       const doc = wrap({ _id: new mongoose.Types.ObjectId(), createdAt: new Date(), updatedAt: new Date(), ...JSON.parse(JSON.stringify(input, (_k, v) => v)) , ...restoreTypes(input) });
       dupCheck(doc);

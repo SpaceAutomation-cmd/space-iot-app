@@ -90,6 +90,11 @@ export interface RegistrationFormValues {
   plantId: string;
   siteId: string;
   siteName: string;
+  /** Fleet commissioning: board profile revision (id) and hardware identity. */
+  boardProfileId: string;
+  macAddress: string;
+  simIccid: string;
+  apn: string;
   simNumber: string;
   simProvider: string;
   description: string;
@@ -105,6 +110,7 @@ export type RegistrationErrors = Partial<Record<RegistrationField, string>>;
 
 export const EMPTY_REGISTRATION_FORM: RegistrationFormValues = {
   name: '', assetId: '', model: '', communicationType: '4G', imei: '', project: '', projectId: '', plantId: '', siteId: '', siteName: '',
+  boardProfileId: '', macAddress: '', simIccid: '', apn: '',
   simNumber: '', simProvider: '', description: '', latitude: '', longitude: '',
   installationNotes: '', hardwareVersion: '', firmwareVersion: '',
 };
@@ -148,6 +154,10 @@ export function validateRegistrationForm(v: RegistrationFormValues): Registratio
     errors.communicationType = 'Communication type must be 4G or GSM.';
   }
   if (!errors.imei && !isValidImei(v.imei.trim())) errors.imei = 'IMEI must be 15 digits with a valid check digit.';
+  const macHex = v.macAddress.trim().replace(/[:\-.\s]/g, '');
+  if (v.macAddress.trim() && (!/^[0-9A-Fa-f]{12}$/.test(macHex) || /^(0{12}|[Ff]{12})$/.test(macHex))) errors.macAddress = 'MAC address like A4:CF:12:34:56:78.';
+  if (v.simIccid.trim() && !/^\d{18,22}$/.test(v.simIccid.trim().replace(/\s/g, '').replace(/[Ff]$/, ''))) errors.simIccid = 'ICCID: 18–22 digits.';
+  if (v.apn.trim() && !/^[A-Za-z0-9][A-Za-z0-9.\-_]{0,62}$/.test(v.apn.trim())) errors.apn = 'APN: letters, digits, . - _ (max 63).';
   if (v.simNumber.trim() && !SIM_NUMBER_PATTERN.test(v.simNumber.trim())) {
     errors.simNumber = 'SIM number must be 6–19 digits (optional leading +).';
   }
@@ -162,7 +172,7 @@ export function validateRegistrationForm(v: RegistrationFormValues): Registratio
 }
 
 const TEXT_FIELDS: RegistrationField[] = [
-  'name', 'assetId', 'communicationType', 'imei', 'project', 'siteName',
+  'name', 'assetId', 'communicationType', 'imei', 'project', 'siteName', 'boardProfileId', 'macAddress', 'simIccid', 'apn',
   'simNumber', 'simProvider', 'description', 'installationNotes', 'hardwareVersion', 'firmwareVersion',
 ];
 

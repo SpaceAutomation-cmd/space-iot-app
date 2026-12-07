@@ -47,6 +47,10 @@ import crypto from 'crypto';
 import controllerRoutes from './routes/controllerRoutes';
 import hierarchyRoutes from './routes/hierarchyRoutes';
 import reportRoutes from './routes/reportRoutes';
+import bootstrapRoutes from './routes/bootstrapRoutes';
+import boardProfileRoutes from './routes/boardProfileRoutes';
+import provisioningTokenRoutes from './routes/provisioningTokenRoutes';
+import { ensureDefaultBoardProfile } from './controllers/boardProfileController';
 import { controllerService, commandsEnabled, verifyControllerLogin } from './services/controllerService';
 import { controllerAlarmEngine } from './services/controllerAlarmEngine';
 import { isSmtpConfigured, sendAlarmEmail } from './services/emailService';
@@ -56,6 +60,8 @@ import { createCorsOriginCheck } from './utils/corsPolicy';
 import { attachControllerPresence } from './services/controllerPresence';
 import { readMqttTlsConfig, startMqttTlsListener } from './services/mqttTlsListener';
 import { registerControllerSocketHandlers } from './sockets/controllerSocket';
+import { registerProvisioningSocketHandlers } from './sockets/provisioningSocket';
+import { provisioningInbox } from './services/provisioningInbox';
 import { registerResourceSocketHandlers } from './sockets/resourceSocket';
 import { subscribeControllerState, mqttJsSubscriber, controllerSubscriptionEnabled } from './services/controllerSubscription';
 
@@ -107,6 +113,10 @@ const corsOptions = {
 // This endpoint must be accessible from any HTTP client (no browser requirement).
 app.use('/api/devices/register', express.json());
 app.post('/api/devices/register', registerDevice);
+// 4G controller zero-touch bootstrap (fleet commissioning) — also device-facing, no Origin header.
+app.use('/api/controllers/bootstrap', bootstrapRoutes);
+// Bulk CSV import sends up to 1000 rows; give only this route a larger JSON limit (default 100 kb).
+app.use('/api/controllers/bulk-import', express.json({ limit: '1mb' }));
 
 // Health check endpoint BEFORE CORS (for Railway/load balancers without Origin header)
 app.get('/api/health', async (req, res) => {
@@ -719,6 +729,8 @@ io.on('connection', (socket) => {
 
   // 4G controller rooms — ownership-checked joins only.
   registerControllerSocketHandlers(socket);
+  // Plug & Approve inbox — engineering roles only; content-free "changed" signals.
+  registerProvisioningSocketHandlers(socket);
 
   // Device / network-device / manifold / TTN rooms and manifold status — ownership-checked
   // (sockets/resourceSocket.ts). Room names and payloads are unchanged.
@@ -798,6 +810,8 @@ app.use('/api/console/dashboards', consoleDashboardRoutes);
 app.use('/api/controllers', controllerRoutes);
 app.use('/api/hierarchy', hierarchyRoutes);
 app.use('/api/reports', reportRoutes);
+app.use('/api/board-profiles', boardProfileRoutes);
+app.use('/api/provisioning-tokens', provisioningTokenRoutes);
 
 // ============================================================
 // ===== SERVER STARTUP =====
@@ -808,6 +822,13 @@ async function startServer() {
   try {
     console.log('Connecting to MongoDB...');
     await mongoose.connect(config.mongodbUri);
+    // Fleet commissioning: seed the firmware's own board profile (SPACEIOT_4G_IO v1.0) once.
+    try {
+      const seeded = await ensureDefaultBoardProfile();
+      if (seeded === 'created') console.log('[BoardProfiles] Seeded default profile SPACEIOT_4G_IO v1.0');
+    } catch (err) {
+      console.error('[BoardProfiles] Could not seed the default board profile:', err);
+    }
     // Phase 2C: keep the legacy DeviceData TTL in line with DEVICE_DATA_RETENTION_DAYS (metadata only).
     try {
       const retention = await syncDeviceDataRetention(DeviceData.collection as any, mongoose.connection.db as any);
@@ -842,6 +863,7 @@ async function startServer() {
     emit: (room, event, data) => { io.to(room).emit(event, data); },
     notify: isSmtpConfigured() ? (alarm, recipient) => sendAlarmEmail(recipient.email, alarm) : null,
   });
+  provisioningInbox.init((room, event, data) => { io.to(room).emit(event, data); });
   controllerService.init({
     isBrokerConnected,
     alarms: controllerAlarmEngine,

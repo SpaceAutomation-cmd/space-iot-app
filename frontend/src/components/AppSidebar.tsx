@@ -9,7 +9,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard, Radio, Activity, Map, BarChart3,
   Ticket, FileText, ShieldAlert, LogOut, ChevronLeft,
-  Menu, X, Settings, LayoutGrid, Cpu, FolderKanban,
+  Menu, X, Settings, LayoutGrid, Cpu, FolderKanban, Rocket,
 } from 'lucide-react';
 import { RootState, AppDispatch } from '@/store/store';
 import { logoutUser } from '@/store/slices/authSlice';
@@ -25,6 +25,7 @@ const PRIMARY_NAV = [
   { label: 'SCADA',     href: '/scada',     icon: Activity,        permission: 'scada'     as PagePermission },
   { label: '4G Controllers', href: '/scada/controllers', icon: Cpu, permission: 'scada' as PagePermission },
   { label: 'Projects & Sites', href: '/scada/hierarchy', icon: FolderKanban, permission: 'scada' as PagePermission },
+  { label: 'Provisioning', href: '/scada/provisioning', icon: Rocket, permission: 'scada' as PagePermission },
   { label: 'OMS',       href: '/oms',       icon: Map,             permission: 'oms'       as PagePermission },
   { label: 'Reports',   href: '/reports',   icon: BarChart3,       permission: 'reports'   as PagePermission },
 ];

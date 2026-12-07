@@ -1,10 +1,21 @@
 /*
-  SpaceIoT 4G I/O controller firmware — protocol v2
-  Hardware: ESP32 DevKit + Quectel EC200U (UART2), 4 DI / 4 DO / 2 AI / 2 AO
-  Derived from the prototype All_IOs_inputs_working.ino (same pins, same telemetry fields).
+  SpaceIoT 4G I/O controller firmware — protocol v2, fleet commissioning
+  Hardware: ESP32 + Quectel EC200U-CN (UART2), 4 DI / 4 DO / 2 AI / 2 AO.
+  Pins and board identity come from config.h, generated from the board profile in SpaceIoT
+  (BOARD_PROFILE_CODE / BOARD_HW_REV / BOARD_PINOUT_HASH + PIN_* / *_INIT defines).
 
-  MQTT (per-controller identity, see docs/controllers-4g.md):
-    client ID = username = CTRL_ID, password = one-time password issued by SpaceIoT
+  Provisioning (see docs/controllers-4g.md):
+    - MANUAL: CTRL_ID + CTRL_MQTT_PASSWORD compiled in (from "Issue credentials").
+    - ZERO-TOUCH: credentials live in NVS (Preferences "spaceiot"). When none are stored, the
+      controller reads its ESP32 MAC, modem IMEI (AT+GSN) and SIM ICCID (AT+QCCID) and calls
+      POST https://BOOTSTRAP_HOST/api/controllers/bootstrap with the X-Provisioning-Token header and
+      its board profile metadata. 200 → CTRL_ID + MQTT password saved to NVS. Refusals are
+      reported with distinct diagnostic codes and retried after ~60 s. If the broker keeps refusing
+      the stored password (credentials reset by an operator), the stored credentials are erased and
+      the controller bootstraps again.
+
+  MQTT (per-controller identity):
+    client ID = username = CTRL_ID, password = its own MQTT password
     publish   controllers/<CTRL_ID>/state  {"di":[..4],"do":[..4],"ai_v":[..2],"ao_v":[..2],
                                             "uptime_s":N,"fw":"..","proto":2,"csq":N,"rssi_dbm":N,
                                             "op":"<operator>","vbat_mv":N}   (op/vbat_mv when known)
@@ -12,40 +23,69 @@
     subscribe controllers/<CTRL_ID>/cmd    {"id":"<commandId>","ch":"DO1".."AO2","v":<number>}
 
   Safety:
-    - All outputs are driven LOW / 0 V before the modem is touched, on every boot.
+    - All outputs are driven to their OFF level before the modem is touched, on every boot.
     - Commands are applied only from the authorized command topic, only with a well-formed
       command ID, only for known channels and in-range values; anything else is rejected (ACK).
     - A repeated command ID is never applied twice.
     - Clean MQTT session, QoS 0 subscription: the broker never replays old commands on reconnect.
     - Optional fail-safe (FAILSAFE_AFTER_S) drives outputs to safe state after link loss.
-    - The MQTT password is never printed (modem echo off + masked logging).
+    - Secrets (MQTT password, provisioning token, bootstrap response) are never printed.
 */
 #include <Arduino.h>
+#include <Preferences.h>
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
+#include <esp_mac.h>
+
+// Values used by config.h (defined before it is included).
+#define PROVISIONING_MANUAL     1
+#define PROVISIONING_ZERO_TOUCH 2
+#define DI_PULL_NONE 0
+#define DI_PULL_UP   1
+#define DI_PULL_DOWN 2
 
 #if __has_include("config.h")
 #include "config.h"
 #else
-#error "Copy config.example.h to config.h and fill in this controller's values (see docs/controllers-4g.md)."
+#error "Generate config.h in SpaceIoT (Sketch Configuration card) or copy config.example.h to config.h (see docs/controllers-4g.md)."
 #endif
 
-#define FW_VERSION "spaceiot-4gio-2.1.0"
+#define FW_VERSION "spaceiot-4gio-3.0.0"
 #define PROTO_VERSION 2
+
+#if !defined(BOARD_PROFILE_CODE) || !defined(BOARD_HW_REV) || !defined(BOARD_PINOUT_HASH)
+#error "config.h must define BOARD_PROFILE_CODE, BOARD_HW_REV and BOARD_PINOUT_HASH (generate it from the board profile)."
+#endif
+#if !defined(PROVISIONING_MODE) || (PROVISIONING_MODE != PROVISIONING_MANUAL && PROVISIONING_MODE != PROVISIONING_ZERO_TOUCH)
+#error "config.h must set PROVISIONING_MODE to PROVISIONING_MANUAL or PROVISIONING_ZERO_TOUCH."
+#endif
 
 constexpr bool hasPlaceholder(const char *s) {
   return *s == 0 ? false
     : (s[0] == 'R' && s[1] == 'E' && s[2] == 'P' && s[3] == 'L' && s[4] == 'A' && s[5] == 'C' && s[6] == 'E') || hasPlaceholder(s + 1);
 }
-static_assert(!hasPlaceholder(CTRL_ID) && !hasPlaceholder(CTRL_MQTT_PASSWORD) && !hasPlaceholder(MQTT_HOST),
-              "config.h still contains REPLACE placeholders");
+constexpr size_t cstrlen(const char *s) { return *s ? 1 + cstrlen(s + 1) : 0; }
+static_assert(cstrlen(BOARD_PINOUT_HASH) == 64, "BOARD_PINOUT_HASH must be the 64-character hash from the board profile");
+static_assert(!hasPlaceholder(MQTT_HOST), "config.h: MQTT_HOST still contains a REPLACE placeholder");
+#if PROVISIONING_MODE == PROVISIONING_MANUAL
+static_assert(!hasPlaceholder(CTRL_ID) && !hasPlaceholder(CTRL_MQTT_PASSWORD), "config.h still contains REPLACE placeholders");
 static_assert(sizeof(CTRL_ID) == 21, "CTRL_ID must be the MQTT identity: c4g- followed by 16 hex characters");
+#else
+static_assert(!hasPlaceholder(PROVISIONING_TOKEN) && !hasPlaceholder(BOOTSTRAP_HOST), "config.h: set PROVISIONING_TOKEN and BOOTSTRAP_HOST");
+static_assert(cstrlen(PROVISIONING_TOKEN) == 47, "PROVISIONING_TOKEN must be the spt_… batch token (47 characters)");
+#endif
 
-// ── Pins (prototype map) ────────────────────────────────────────────────────
-static const uint8_t DI_PINS[4] = {32, 33, 36, 39};
-static const uint8_t DO_PINS[4] = {18, 19, 21, 22};
-static const uint8_t AI_PINS[2] = {34, 35};
-static const uint8_t AO_PINS[2] = {25, 26};
+// ── Pins (from the board profile) ───────────────────────────────────────────
+static const uint8_t DI_PINS[] = DI_PINS_INIT;
+static const uint8_t DI_PULL[] = DI_PULL_INIT;
+static const uint8_t DI_ACTIVE_LOW[] = DI_ACTIVE_LOW_INIT;
+static const uint8_t DO_PINS[] = DO_PINS_INIT;
+static const uint8_t DO_ACTIVE_LOW[] = DO_ACTIVE_LOW_INIT;
+static const uint8_t AI_PINS[] = AI_PINS_INIT;
+static const uint8_t AO_PINS[] = AO_PINS_INIT;
+static_assert(sizeof(DI_PINS) == 4 && sizeof(DI_PULL) == 4 && sizeof(DI_ACTIVE_LOW) == 4, "4 DI channels expected (protocol v2)");
+static_assert(sizeof(DO_PINS) == 4 && sizeof(DO_ACTIVE_LOW) == 4, "4 DO channels expected (protocol v2)");
+static_assert(sizeof(AI_PINS) == 2 && sizeof(AO_PINS) == 2, "2 AI and 2 AO channels expected (protocol v2)");
 static const float AO_FULL_SCALE_V = 3.3f;
 
 // ── Timing ──────────────────────────────────────────────────────────────────
@@ -55,14 +95,19 @@ static const uint32_t SIGNAL_INTERVAL_MS = 30000;
 static const uint32_t REG_TIMEOUT_MS = 180000;       // network registration budget per attempt
 static const uint32_t BACKOFF_MIN_MS = 5000;
 static const uint32_t BACKOFF_MAX_MS = 300000;
+static const uint32_t BOOTSTRAP_RETRY_MS = 60000;    // refused / failed bootstrap: retry after ~60 s
 static const uint8_t MODEM_RESET_AFTER_FAILS = 6;
+static const uint8_t AUTH_REFUSALS_BEFORE_REBOOTSTRAP = 3;
 static const uint8_t MQTT_IDX = 0;
-
-static const char TOPIC_STATE[] = "controllers/" CTRL_ID "/state";
-static const char TOPIC_CMD[] = "controllers/" CTRL_ID "/cmd";
-static const char TOPIC_ACK[] = "controllers/" CTRL_ID "/ack";
+static const uint8_t HTTP_SSL_CONTEXT = 1;
 
 HardwareSerial Modem(2);
+Preferences nvs;
+
+// ── Identity / endpoint (compiled in for manual mode, from NVS for zero-touch) ──
+static String ctrlId, mqttPass, mqttHost = MQTT_HOST, cellApn = CELL_APN;
+static uint16_t mqttPort = MQTT_PORT;
+static String topicState, topicCmd, topicAck;
 
 // ── State ───────────────────────────────────────────────────────────────────
 static bool diState[4], doState[4];
@@ -72,10 +117,11 @@ static String operatorName;          // from AT+COPS?; empty = not reported
 static int supplyMv = 0;             // from AT+CBC; 0 = not reported
 static bool mqttReady = false;
 static bool telemetryDirty = true;
+static bool quietLog = false;        // true while secrets may cross the UART (bootstrap response)
 static uint16_t msgId = 1;
 static String rxLine, lastResponse;
 static uint32_t nextAttemptAt = 0, backoffMs = BACKOFF_MIN_MS, linkLostAt = 0;
-static uint8_t consecutiveFails = 0;
+static uint8_t consecutiveFails = 0, authRefusals = 0;
 static bool failsafeApplied = false;
 
 // Command IDs already applied (never apply the same ID twice).
@@ -87,7 +133,20 @@ struct PendingAck { char id[37]; bool ok; char code[24]; };
 static PendingAck ackQueue[4];
 static uint8_t ackCount = 0;
 
-enum Diag : uint8_t { D_OK = 0, D_MODEM = 10, D_SIM = 20, D_REG = 30, D_PDP = 40, D_MQTT_OPEN = 50, D_MQTT_CONN = 60, D_MQTT_SUB = 70 };
+enum Diag : uint8_t {
+  D_OK = 0, D_MODEM = 10, D_SIM = 20, D_REG = 30, D_PDP = 40, D_MQTT_OPEN = 50, D_MQTT_CONN = 60, D_MQTT_SUB = 70,
+  // Bootstrap (zero-touch)
+  D_BOOT_FAILED = 80,            // HTTP/TLS/network error or unexpected response
+  D_BOOT_NOT_REGISTERED = 81,    // 404 CONTROLLER_NOT_REGISTERED — register this IMEI in SpaceIoT
+  D_BOOT_ALREADY_PROVISIONED = 82, // 409 ALREADY_PROVISIONED — an operator must Reset Provisioning
+  D_BOOT_PROFILE_MISMATCH = 83,  // 409 HARDWARE_PROFILE_MISMATCH — wrong config.h for this PCB revision
+  D_BOOT_IDENTITY_MISMATCH = 84, // 409 HARDWARE_IDENTITY_MISMATCH — MAC / ICCID differ from the record
+  D_BOOT_NOT_ARMED = 85,         // 409 PROVISIONING_NOT_ARMED — arm the controller in SpaceIoT
+  D_BOOT_BAD_TOKEN = 86,         // 401 — token invalid, expired, revoked or used up
+  D_BOOT_SCOPE = 87,             // 403 TOKEN_SCOPE_MISMATCH — token not valid for this controller
+  D_BOOT_RATE_LIMITED = 88,      // 429
+  D_BOOT_IDENTIFIERS = 89,       // could not read IMEI / MAC from the hardware
+};
 static Diag lastDiag = D_OK;
 
 static uint64_t uptimeSeconds() { return (uint64_t)(esp_timer_get_time() / 1000000ULL); } // no 49-day wrap
@@ -100,7 +159,7 @@ static void consumeModemChar(char c) {
   if (c == '\r') return;
   if (c == '\n') {
     if (rxLine.length()) {
-      if (rxLine.indexOf("QMTCONN=") < 0) Serial.println(rxLine);   // never log a connect line
+      if (!quietLog && rxLine.indexOf("QMTCONN=") < 0) Serial.println(rxLine);   // never log a connect line or secrets
       handleUrc(rxLine);
     }
     rxLine = "";
@@ -113,15 +172,19 @@ static void consumeModemChar(char c) {
 
 static void pumpModem() { while (Modem.available()) consumeModemChar((char)Modem.read()); }
 
-/** Send an AT command and wait (bounded) for `wanted`. URCs keep being handled; WDT is fed. */
+/**
+ * Send an AT command and wait (bounded) for `wanted`. A wanted URC prefix ending in "," or ": "
+ * waits for its line end. URCs keep being handled; the WDT is fed.
+ */
 static bool sendAndWait(const String &cmd, const String &wanted, uint32_t timeoutMs, bool secret = false) {
   lastResponse = "";
   if (cmd.length()) {
     Serial.print(">> ");
-    Serial.println(secret ? String("AT+QMTCONN=<redacted>") : cmd);
+    Serial.println(secret ? String("<redacted AT command>") : cmd);
     Modem.print(cmd);
     Modem.print("\r\n");
   }
+  const bool prefix = wanted.endsWith(",") || wanted.endsWith(": ");
   const uint32_t started = millis();
   while (millis() - started < timeoutMs) {
     while (Modem.available()) {
@@ -130,7 +193,7 @@ static bool sendAndWait(const String &cmd, const String &wanted, uint32_t timeou
       if (lastResponse.length() < 1024) lastResponse += c;
       int at = lastResponse.indexOf(wanted);
       if (at >= 0) {
-        if (!wanted.endsWith(",")) return true;                       // exact token
+        if (!prefix) return true;                                     // exact token
         if (lastResponse.indexOf('\n', at) >= 0) return true;         // prefix: wait for line end
       }
       if (lastResponse.indexOf("ERROR") >= 0) return false;
@@ -150,7 +213,7 @@ static String query(const String &cmd, uint32_t ms) {
 // ── Outputs ─────────────────────────────────────────────────────────────────
 static void writeDo(uint8_t ch, bool on) {
   doState[ch] = on;
-  digitalWrite(DO_PINS[ch], on ? HIGH : LOW);
+  digitalWrite(DO_PINS[ch], (on != (DO_ACTIVE_LOW[ch] != 0)) ? HIGH : LOW);
   telemetryDirty = true;
 }
 
@@ -243,8 +306,8 @@ static void handleUrc(const String &line) {
     mqttReady = false;
     return;
   }
-  if (!line.startsWith("+QMTRECV:")) return;
-  String marker = String("\"") + TOPIC_CMD + "\",";
+  if (!line.startsWith("+QMTRECV:") || !topicCmd.length()) return;
+  String marker = String("\"") + topicCmd + "\",";
   int at = line.indexOf(marker);
   if (at < 0) return;                           // only the authorized command topic is honoured
   int lenEnd = line.indexOf(',', at + marker.length());
@@ -258,7 +321,7 @@ static void handleUrc(const String &line) {
 
 // ── Telemetry ───────────────────────────────────────────────────────────────
 static void sampleInputs() {
-  for (uint8_t i = 0; i < 4; ++i) diState[i] = digitalRead(DI_PINS[i]) == HIGH;
+  for (uint8_t i = 0; i < 4; ++i) diState[i] = (digitalRead(DI_PINS[i]) == HIGH) != (DI_ACTIVE_LOW[i] != 0);
   for (uint8_t i = 0; i < 2; ++i) aiVoltage[i] = (analogReadMilliVolts(AI_PINS[i]) / 1000.0f) * AI_TERMINAL_SCALE[i];
 }
 
@@ -280,7 +343,7 @@ static String buildTelemetry() {
   return j;
 }
 
-static bool publish(const char *topic, const String &payload) {
+static bool publish(const String &topic, const String &payload) {
   uint16_t id = msgId++;
   if (msgId == 0) msgId = 1;
   String cmd = "AT+QMTPUBEX=" + String(MQTT_IDX) + "," + String(id) + ",0,0,\"" + topic + "\"," + String(payload.length());
@@ -333,6 +396,195 @@ static void readSignal() {
   supplyMv = (mv >= 2500 && mv <= 30000) ? (int)mv : 0;
 }
 
+// ── Identity & NVS ──────────────────────────────────────────────────────────
+static bool validCtrlId(const String &id) {
+  if (id.length() != 20 || !id.startsWith("c4g-")) return false;
+  for (uint8_t i = 4; i < 20; ++i) if (!isxdigit((unsigned char)id[i]) || isupper((unsigned char)id[i])) return false;
+  return true;
+}
+
+static void setIdentity(const String &id, const String &pass) {
+  ctrlId = id;
+  mqttPass = pass;
+  topicState = "controllers/" + ctrlId + "/state";
+  topicCmd = "controllers/" + ctrlId + "/cmd";
+  topicAck = "controllers/" + ctrlId + "/ack";
+}
+
+static bool haveCredentials() { return validCtrlId(ctrlId) && mqttPass.length() >= 16; }
+
+#if PROVISIONING_MODE == PROVISIONING_ZERO_TOUCH
+static void loadStoredCredentials() {
+  nvs.begin("spaceiot", true);
+  String id = nvs.getString("ctrl_id", ""), pw = nvs.getString("mqtt_pw", "");
+  String host = nvs.getString("mqtt_host", ""), apn = nvs.getString("apn", "");
+  uint16_t port = nvs.getUShort("mqtt_port", 0);
+  String storedHash = nvs.getString("pinout", "");
+  nvs.end();
+  if (validCtrlId(id) && pw.length() >= 16) {
+    setIdentity(id, pw);
+    if (host.length()) mqttHost = host;
+    if (port) mqttPort = port;
+    if (apn.length()) cellApn = apn;
+    if (storedHash.length() && storedHash != BOARD_PINOUT_HASH) Serial.println("warning: stored credentials were issued for a different pinout");
+    Serial.println("credentials loaded from NVS for " + ctrlId);
+  } else {
+    Serial.println("no stored credentials: zero-touch bootstrap needed");
+  }
+}
+
+static void saveCredentials(const String &id, const String &pw, const String &host, uint16_t port, const String &apn) {
+  nvs.begin("spaceiot", false);
+  nvs.putString("ctrl_id", id);
+  nvs.putString("mqtt_pw", pw);
+  if (host.length()) nvs.putString("mqtt_host", host); else nvs.remove("mqtt_host");
+  if (port) nvs.putUShort("mqtt_port", port); else nvs.remove("mqtt_port");
+  if (apn.length()) nvs.putString("apn", apn); else nvs.remove("apn");
+  nvs.putString("pinout", BOARD_PINOUT_HASH);
+  nvs.end();
+}
+
+static void eraseCredentials() {
+  nvs.begin("spaceiot", false);
+  nvs.clear();
+  nvs.end();
+  ctrlId = ""; mqttPass = ""; topicState = ""; topicCmd = ""; topicAck = "";
+  mqttHost = MQTT_HOST; mqttPort = MQTT_PORT; cellApn = CELL_APN;
+  Serial.println("stored credentials erased: will bootstrap again");
+}
+
+static String readImei() {
+  String r = query("AT+GSN", 3000);
+  for (int i = 0; i + 15 <= (int)r.length(); ++i) {
+    bool all = true;
+    for (int k = 0; k < 15 && all; ++k) all = isdigit((unsigned char)r[i + k]);
+    if (all && (i + 15 == (int)r.length() || !isdigit((unsigned char)r[i + 15]))) return r.substring(i, i + 15);
+  }
+  return "";
+}
+
+static String readIccid() {
+  String r = query("AT+QCCID", 3000);       // +QCCID: 89911012345678901234
+  int at = r.indexOf("+QCCID: ");
+  if (at < 0) return "";
+  String v;
+  for (int i = at + 8; i < (int)r.length() && v.length() < 22; ++i) {
+    char c = r[i];
+    if (isdigit((unsigned char)c)) v += c; else if (c == 'F' || c == 'f') continue; else break;
+  }
+  return v.length() >= 18 ? v : "";
+}
+
+static String readMac() {
+  uint8_t m[6];
+  if (esp_read_mac(m, ESP_MAC_WIFI_STA) != ESP_OK) return "";
+  char buf[18];
+  snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
+  return String(buf);
+}
+
+/** Read the HTTP response body (AT+QHTTPREAD) without logging it: it may contain the password. */
+static String readHttpBody(uint32_t timeoutMs) {
+  Modem.print("AT+QHTTPREAD=80\r\n");
+  String raw;
+  const uint32_t started = millis();
+  while (millis() - started < timeoutMs && raw.indexOf("+QHTTPREAD:") < 0 && raw.length() < 2048) {
+    while (Modem.available() && raw.length() < 2048) raw += (char)Modem.read();
+    feedWdt();
+    delay(2);
+  }
+  int s = raw.indexOf("CONNECT");
+  int b = s >= 0 ? raw.indexOf('{', s) : -1;
+  int e = raw.lastIndexOf('}');
+  return (b >= 0 && e > b) ? raw.substring(b, e + 1) : "";
+}
+
+// uint8_t (not Diag) in signatures: the Arduino prototype generator places prototypes before the enum.
+static uint8_t bootstrapDiag(int httpCode, const String &body) {
+  String code = jsonString(body, "code");
+  if (httpCode == 404) return D_BOOT_NOT_REGISTERED;
+  if (httpCode == 401) return D_BOOT_BAD_TOKEN;
+  if (httpCode == 403) return D_BOOT_SCOPE;
+  if (httpCode == 429) return D_BOOT_RATE_LIMITED;
+  if (code == "ALREADY_PROVISIONED") return D_BOOT_ALREADY_PROVISIONED;
+  if (code == "HARDWARE_PROFILE_MISMATCH") return D_BOOT_PROFILE_MISMATCH;
+  if (code == "HARDWARE_IDENTITY_MISMATCH") return D_BOOT_IDENTITY_MISMATCH;
+  if (code == "PROVISIONING_NOT_ARMED") return D_BOOT_NOT_ARMED;
+  return D_BOOT_FAILED;
+}
+
+/**
+ * POST /api/controllers/bootstrap over HTTPS (EC200U QHTTP, TLS with BOOTSTRAP_TLS_CA_FILE).
+ * Needs an active PDP context. Returns true and stores credentials in NVS on 200.
+ */
+static bool bootstrap() {
+  String imei = readImei(), mac = readMac(), iccid = readIccid();
+  if (imei.length() != 15 || !mac.length()) { lastDiag = D_BOOT_IDENTIFIERS; Serial.println("diag 89: cannot read IMEI/MAC"); return false; }
+  Serial.println("bootstrap: IMEI " + imei + " MAC " + mac + (iccid.length() ? " ICCID " + iccid : String(" (no ICCID)")) +
+                 " board " BOARD_PROFILE_CODE " " BOARD_HW_REV);
+
+  const String ssl = String(HTTP_SSL_CONTEXT);
+  if (!sendAndWait("AT+QHTTPCFG=\"contextid\",1", "OK", 5000) ||
+      !sendAndWait("AT+QHTTPCFG=\"requestheader\",1", "OK", 5000) ||
+      !sendAndWait("AT+QHTTPCFG=\"responseheader\",0", "OK", 5000) ||
+      !sendAndWait("AT+QHTTPCFG=\"sslctxid\"," + ssl, "OK", 5000) ||
+      !sendAndWait("AT+QSSLCFG=\"sslversion\"," + ssl + ",3", "OK", 5000) ||
+      !sendAndWait("AT+QSSLCFG=\"ciphersuite\"," + ssl + ",0xFFFF", "OK", 5000) ||
+      !sendAndWait("AT+QSSLCFG=\"seclevel\"," + ssl + ",1", "OK", 5000) ||
+      !sendAndWait("AT+QSSLCFG=\"cacert\"," + ssl + ",\"" BOOTSTRAP_TLS_CA_FILE "\"", "OK", 5000) ||
+      !sendAndWait("AT+QSSLCFG=\"sni\"," + ssl + ",1", "OK", 5000)) {
+    lastDiag = D_BOOT_FAILED; return false;
+  }
+  String url = String("https://") + BOOTSTRAP_HOST + ":" + String(BOOTSTRAP_PORT) + BOOTSTRAP_PATH;
+  if (!sendAndWait("AT+QHTTPURL=" + String(url.length()) + ",80", "CONNECT", 10000)) { lastDiag = D_BOOT_FAILED; return false; }
+  Modem.print(url);
+  if (!sendAndWait("", "OK", 10000)) { lastDiag = D_BOOT_FAILED; return false; }
+
+  String body = String("{\"imei\":\"") + imei + "\",\"macAddress\":\"" + mac + "\"" +
+                (iccid.length() ? ",\"iccid\":\"" + iccid + "\"" : String("")) +
+                ",\"boardProfileCode\":\"" BOARD_PROFILE_CODE "\",\"hardwareRevision\":\"" BOARD_HW_REV "\"" +
+                ",\"pinoutHash\":\"" BOARD_PINOUT_HASH "\",\"firmwareVersion\":\"" FW_VERSION "\"}";
+  String req = String("POST ") + BOOTSTRAP_PATH + " HTTP/1.1\r\nHost: " + BOOTSTRAP_HOST +
+               "\r\nContent-Type: application/json\r\nX-Provisioning-Token: " PROVISIONING_TOKEN +
+               "\r\nContent-Length: " + String(body.length()) + "\r\nConnection: close\r\n\r\n" + body;
+
+  quietLog = true;   // nothing below is echoed to Serial (token in the request, password in the response)
+  bool ok = sendAndWait("AT+QHTTPPOST=" + String(req.length()) + ",80,80", "CONNECT", 15000, true);
+  if (ok) { Modem.print(req); ok = sendAndWait("", "+QHTTPPOST: ", 90000); }
+  // +QHTTPPOST: <err>,<httpcode>,<content_length>
+  int httpCode = 0;
+  int at = lastResponse.indexOf("+QHTTPPOST: ");
+  if (ok && at >= 0) {
+    int c1 = lastResponse.indexOf(',', at);
+    int err = lastResponse.substring(at + 12, c1 >= 0 ? c1 : at + 13).toInt();
+    if (err == 0 && c1 >= 0) httpCode = lastResponse.substring(c1 + 1).toInt();
+  }
+  String resp = httpCode ? readHttpBody(20000) : String("");
+  quietLog = false;
+  pumpModem();
+
+  if (httpCode == 200) {
+    String id = jsonString(resp, "ctrlId"), pw = jsonString(resp, "mqttPassword");
+    String host = jsonString(resp, "mqttHost"), apn = jsonString(resp, "apn");
+    float port = 0;
+    jsonNumber(resp, "mqttPort", port);
+    if (!validCtrlId(id) || pw.length() < 16 || pw.length() > 64) { lastDiag = D_BOOT_FAILED; Serial.println("diag 80: bootstrap response invalid"); return false; }
+    saveCredentials(id, pw, host, (uint16_t)port, apn);
+    setIdentity(id, pw);
+    if (host.length()) mqttHost = host;
+    if (port > 0 && port < 65536) mqttPort = (uint16_t)port;
+    if (apn.length()) cellApn = apn;
+    Serial.println("bootstrap OK: provisioned as " + ctrlId + " (credentials stored in NVS)");
+    lastDiag = D_OK;
+    return true;
+  }
+  lastDiag = httpCode ? (Diag)bootstrapDiag(httpCode, resp) : D_BOOT_FAILED;
+  String code = jsonString(resp, "code");
+  Serial.printf("diag %u: bootstrap refused (HTTP %d %s)\n", lastDiag, httpCode, code.c_str());
+  return false;
+}
+#endif
+
 // ── Connection sequence ─────────────────────────────────────────────────────
 static bool waitRegistered() {
   const uint32_t started = millis();
@@ -350,20 +602,23 @@ static void closeMqtt() {
   if (sendAndWait("AT+QMTCLOSE=" + String(MQTT_IDX), "OK", 5000)) sendAndWait("", "+QMTCLOSE: " + String(MQTT_IDX) + ",", 5000);
 }
 
-static bool connectAll() {
-  const String idx = String(MQTT_IDX);
+/** Modem, SIM, registration and PDP context (shared by bootstrap and MQTT). */
+static bool bringUpNetwork() {
   if (!sendAndWait("AT", "OK", 3000)) { lastDiag = D_MODEM; return false; }
-  sendAndWait("ATE0", "OK", 2000);                                   // no command echo (password!)
+  sendAndWait("ATE0", "OK", 2000);                                   // no command echo (secrets!)
   if (!sendAndWait("AT+CPIN?", "+CPIN: READY", 5000)) { lastDiag = D_SIM; return false; }
   if (!waitRegistered()) { lastDiag = D_REG; return false; }
   readSignal();
-
   String ctx = query("AT+QIACT?", 3000);
   if (ctx.indexOf("+QIACT: 1,1,") < 0) {
-    String apn = String("AT+QICSGP=1,1,\"") + CELL_APN + "\",\"" + CELL_APN_USER + "\",\"" + CELL_APN_PASS + "\",0";
+    String apn = String("AT+QICSGP=1,1,\"") + cellApn + "\",\"" + CELL_APN_USER + "\",\"" + CELL_APN_PASS + "\",0";
     if (!sendAndWait(apn, "OK", 10000) || !sendAndWait("AT+QIACT=1", "OK", 75000)) { lastDiag = D_PDP; return false; }
   }
+  return true;
+}
 
+static bool connectMqtt() {
+  const String idx = String(MQTT_IDX);
   closeMqtt();
 #if MQTT_USE_TLS
   const String ssl = String(MQTT_SSL_CONTEXT);
@@ -385,22 +640,25 @@ static bool connectAll() {
     lastDiag = D_MQTT_OPEN; return false;
   }
 
-  if (!sendAndWait("AT+QMTOPEN=" + idx + ",\"" MQTT_HOST "\"," + String(MQTT_PORT), "OK", 10000) ||
+  if (!sendAndWait("AT+QMTOPEN=" + idx + ",\"" + mqttHost + "\"," + String(mqttPort), "OK", 10000) ||
       !sendAndWait("", "+QMTOPEN: " + idx + ",", 75000) ||
       lastResponse.indexOf("+QMTOPEN: " + idx + ",0") < 0) {
     Serial.println("diag 50: QMTOPEN failed (DNS/TLS/port/network)");
     lastDiag = D_MQTT_OPEN; return false;
   }
 
-  String conn = "AT+QMTCONN=" + idx + ",\"" CTRL_ID "\",\"" CTRL_ID "\",\"" CTRL_MQTT_PASSWORD "\"";
+  String conn = "AT+QMTCONN=" + idx + ",\"" + ctrlId + "\",\"" + ctrlId + "\",\"" + mqttPass + "\"";
   if (!sendAndWait(conn, "OK", 10000, true) || !sendAndWait("", "+QMTCONN: " + idx + ",", 30000) ||
       lastResponse.indexOf("+QMTCONN: " + idx + ",0,0") < 0) {
     // ret_code 4 = bad username/password, 5 = not authorized (check credentials / broker ACL)
-    Serial.println("diag 60: MQTT CONNECT refused or timed out");
+    bool authRefused = lastResponse.indexOf("+QMTCONN: " + idx + ",0,4") >= 0 || lastResponse.indexOf("+QMTCONN: " + idx + ",0,5") >= 0;
+    if (authRefused) ++authRefusals;
+    Serial.printf("diag 60: MQTT CONNECT refused or timed out%s\n", authRefused ? " (credentials refused)" : "");
     lastDiag = D_MQTT_CONN; return false;
   }
+  authRefusals = 0;
 
-  if (!sendAndWait(String("AT+QMTSUB=") + idx + ",1,\"" + TOPIC_CMD + "\",0", "OK", 10000) ||
+  if (!sendAndWait(String("AT+QMTSUB=") + idx + ",1,\"" + topicCmd + "\",0", "OK", 10000) ||
       !sendAndWait("", "+QMTSUB: " + idx + ",1,", 30000) ||
       lastResponse.indexOf("+QMTSUB: " + idx + ",1,0") < 0) {
     Serial.println("diag 70: command subscription refused (broker ACL)");
@@ -410,8 +668,27 @@ static bool connectAll() {
   return true;
 }
 
+/** One connection attempt: network → (zero-touch) bootstrap when needed → MQTT. */
+static bool connectAll() {
+  if (!bringUpNetwork()) return false;
+#if PROVISIONING_MODE == PROVISIONING_ZERO_TOUCH
+  if (authRefusals >= AUTH_REFUSALS_BEFORE_REBOOTSTRAP) { eraseCredentials(); authRefusals = 0; }
+  if (!haveCredentials() && !bootstrap()) return false;
+#endif
+  return connectMqtt();
+}
+
+static bool isBootstrapDiag(uint8_t d) { return d >= D_BOOT_FAILED && d <= D_BOOT_IDENTIFIERS; }
+
 static void scheduleRetry() {
   ++consecutiveFails;
+  if (isBootstrapDiag(lastDiag)) {
+    // Bootstrap refusals need an operator (arm, reset, fix config.h): retry after ~60 s.
+    uint32_t wait = BOOTSTRAP_RETRY_MS + esp_random() % 10000;
+    nextAttemptAt = millis() + wait;
+    Serial.printf("bootstrap not completed (diag %u); retry in %lu s\n", lastDiag, (unsigned long)(wait / 1000));
+    return;
+  }
   uint32_t jitter = esp_random() % (backoffMs / 4 + 1);
   nextAttemptAt = millis() + backoffMs + jitter;
   Serial.printf("connect failed (diag %u, attempt %u); retry in %lu s\n", lastDiag, consecutiveFails, (unsigned long)((backoffMs + jitter) / 1000));
@@ -424,11 +701,15 @@ static void scheduleRetry() {
 
 // ── Arduino entry points ────────────────────────────────────────────────────
 void setup() {
-  // Safe outputs FIRST, before anything that can fail or take time.
-  for (uint8_t i = 0; i < 4; ++i) { pinMode(DO_PINS[i], OUTPUT); digitalWrite(DO_PINS[i], LOW); }
+  // Safe outputs FIRST, before anything that can fail or take time (OFF level per active-low flag).
+  for (uint8_t i = 0; i < 4; ++i) { pinMode(DO_PINS[i], OUTPUT); digitalWrite(DO_PINS[i], DO_ACTIVE_LOW[i] ? HIGH : LOW); }
   for (uint8_t i = 0; i < 2; ++i) dacWrite(AO_PINS[i], 0);
-  for (uint8_t i = 0; i < 4; ++i) pinMode(DI_PINS[i], (DI_PINS[i] == 36 || DI_PINS[i] == 39) ? INPUT : INPUT_PULLDOWN);
+  for (uint8_t i = 0; i < 4; ++i) pinMode(DI_PINS[i], DI_PULL[i] == DI_PULL_UP ? INPUT_PULLUP : DI_PULL[i] == DI_PULL_DOWN ? INPUT_PULLDOWN : INPUT);
   for (uint8_t i = 0; i < 2; ++i) { pinMode(AI_PINS[i], INPUT); analogSetPinAttenuation(AI_PINS[i], ADC_11db); }
+#if MODEM_PWRKEY_PIN >= 0
+  pinMode(MODEM_PWRKEY_PIN, OUTPUT);
+  digitalWrite(MODEM_PWRKEY_PIN, LOW);
+#endif
 
   Serial.begin(115200);
   Modem.begin(MODEM_BAUD, SERIAL_8N1, MODEM_RX_PIN, MODEM_TX_PIN);
@@ -441,7 +722,13 @@ void setup() {
 #endif
   esp_task_wdt_add(NULL);
 
-  Serial.println("\nSpaceIoT 4G I/O controller " FW_VERSION " id " CTRL_ID);
+  Serial.println("\nSpaceIoT 4G I/O controller " FW_VERSION " board " BOARD_PROFILE_CODE " " BOARD_HW_REV);
+#if PROVISIONING_MODE == PROVISIONING_MANUAL
+  setIdentity(CTRL_ID, CTRL_MQTT_PASSWORD);
+  Serial.println("manual provisioning, id " + ctrlId);
+#else
+  loadStoredCredentials();
+#endif
   linkLostAt = millis();
   nextAttemptAt = millis() + 3000;   // let the modem boot
 }
@@ -482,7 +769,7 @@ void loop() {
     String body = String("{\"id\":\"") + a.id + "\",\"st\":\"" + (a.ok ? "ok" : "rejected") + "\"";
     if (a.code[0]) body += String(",\"code\":\"") + a.code + "\"";
     body += "}";
-    if (!publish(TOPIC_ACK, body)) { mqttReady = false; nextAttemptAt = millis() + BACKOFF_MIN_MS; return; }
+    if (!publish(topicAck, body)) { mqttReady = false; nextAttemptAt = millis() + BACKOFF_MIN_MS; return; }
   }
 
   static uint32_t lastTelemetry = 0, lastSignal = 0;
@@ -491,7 +778,7 @@ void loop() {
   lastTelemetry = millis();
   telemetryDirty = false;
   sampleInputs();
-  if (!publish(TOPIC_STATE, buildTelemetry())) {
+  if (!publish(topicState, buildTelemetry())) {
     Serial.println("telemetry publish failed; reconnecting");
     mqttReady = false;
     nextAttemptAt = millis() + BACKOFF_MIN_MS;

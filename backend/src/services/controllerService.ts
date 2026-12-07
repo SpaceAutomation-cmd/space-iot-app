@@ -952,6 +952,20 @@ export class ControllerService implements PresenceSink {
     });
   }
 
+  /**
+   * Close the controller's current broker session (local Aedes only), e.g. after its credentials
+   * were revoked by Reset Provisioning. A reconnect then needs the NEW password, so the closed
+   * session cannot resume. Returns whether a live session was closed.
+   */
+  disconnectSession(controllerId: string): boolean {
+    const client: any = this.presence.get(controllerId)?.current?.client;
+    if (!client || typeof client.close !== 'function') return false;
+    try { client.close(); return true; } catch (err) {
+      console.error('[Controllers] could not close controller session:', err);
+      return false;
+    }
+  }
+
   /** Cancel open commands for a device being deleted. */
   /**
    * After the device document is deleted: cancel open commands, drop live state, and close the

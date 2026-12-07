@@ -83,3 +83,22 @@ export const requireEquipmentControlRole = (module: string, action: string) =>
       code: 'FORBIDDEN',
     });
   };
+
+/** super_admin / admin / engineer — engineering configuration (board profiles, provisioning). */
+export const ENGINEERING_ROLES: readonly UserRole[] = ['super_admin', 'admin', 'engineer'] as UserRole[];
+
+/**
+ * Require an engineering role. Runs after `auth`; refusals are audited in `module`.
+ * Used by fleet commissioning (board profiles, provisioning tokens, arming, bulk import).
+ */
+export const requireEngineeringAccess = (module: string, action: string) =>
+  (req: Request, res: Response, next: NextFunction) => {
+    if (!req.user) return res.status(401).json({ error: 'Authentication required', code: 'NOT_AUTHENTICATED' });
+    if (req.user.isActive !== false && ENGINEERING_ROLES.includes(req.user.role)) return next();
+    void logActivity(req.user, 'ACCESS_DENIED', module, undefined, req.params?.id, { action, reason: 'role_not_permitted' });
+    return res.status(403).json({
+      error: 'Insufficient permissions',
+      message: 'Only engineers and administrators can do this',
+      code: 'FORBIDDEN',
+    });
+  };

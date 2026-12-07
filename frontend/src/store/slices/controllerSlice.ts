@@ -98,6 +98,20 @@ export interface ControllerDevice {
     registration?: ControllerRegistrationInfo;
     channels?: ControllerChannels;      // tags / units / scaling / DO feedback (display only)
     interlocks?: InterlockRule[];       // Phase 2C DO interlocks & permissives (enforced by the backend)
+    // Fleet commissioning (hardware identity + provisioning lifecycle; no secrets)
+    boardProfileId?: string;
+    hardwareRevision?: string;
+    expectedPinoutHash?: string;
+    macAddress?: string;
+    simIccid?: string;
+    apn?: string;
+    provisioningStatus?: string;
+    provisioningArmedUntil?: string | null;
+    provisionedAt?: string | null;
+    bootstrapCount?: number;
+    recoveryRequestedAt?: string | null;
+    lastReportedFirmwareVersion?: string;
+    lastReportedPinoutHash?: string;
   };
   createdAt: string;
   updatedAt: string;
@@ -254,10 +268,25 @@ function pickDevice(d: ControllerDevice): ControllerDevice {
       ...(d.controller?.registration ? { registration: pickRegistration(d.controller.registration) } : {}),
       ...(d.controller?.channels ? { channels: pickChannels(d.controller.channels) } : {}),
       ...(Array.isArray(d.controller?.interlocks) ? { interlocks: pickInterlocks(d.controller.interlocks) } : {}),
+      ...pickFleet(d.controller as unknown as Record<string, unknown>),
     },
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,
   };
+}
+
+/** Fleet commissioning fields, typed copies only. */
+function pickFleet(c: Record<string, unknown> | undefined): Partial<ControllerDevice['controller']> {
+  if (!c) return {};
+  const out: Record<string, unknown> = {};
+  for (const k of ['boardProfileId', 'hardwareRevision', 'expectedPinoutHash', 'macAddress', 'simIccid', 'apn', 'provisioningStatus', 'lastReportedFirmwareVersion', 'lastReportedPinoutHash'] as const) {
+    if (typeof c[k] === 'string') out[k] = c[k];
+  }
+  for (const k of ['provisioningArmedUntil', 'provisionedAt', 'recoveryRequestedAt'] as const) {
+    if (typeof c[k] === 'string' || c[k] === null) out[k] = c[k];
+  }
+  if (typeof c.bootstrapCount === 'number') out.bootstrapCount = c.bootstrapCount;
+  return out as Partial<ControllerDevice['controller']>;
 }
 
 const boolArr = (v: unknown): boolean[] => (Array.isArray(v) ? v.map((x) => x === true) : []);
