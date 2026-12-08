@@ -490,7 +490,7 @@ ol.steps li::before{content:counter(s);position:absolute;left:12px;top:11px;widt
 <section id="cal" class="hidden">
 
   <div class="card step">
-    <div class="step-head"><span class="step-num">1</span><div><h3>Connect to the field device</h3><p class="note">Use the same topic root configured in the ESP32 firmware. Save each borewell as a site profile to switch between field units from the header. Calibration telemetry is temporary and is never sent to Google Sheets.</p></div></div>
+    <div class="step-head"><span class="step-num">1</span><div><h3>Connect to the field device</h3><p class="note">Use the same topic root configured in the ESP32 firmware. Save each borewell as a site profile to switch between field units from the header. The dashboard connects to the active site automatically and reconnects if the link drops; Disconnect pauses that for this browser tab. Calibration telemetry is temporary and is never sent to Google Sheets.</p></div></div>
     <div class="step-body">
       <div class="row">
         <div class="field narrow" style="flex-basis:240px"><label for="siteName">Site / borewell name</label><input id="siteName" placeholder="e.g. Borewell 3 — Plant North"></div>
@@ -498,7 +498,7 @@ ol.steps li::before{content:counter(s);position:absolute;left:12px;top:11px;widt
         <button class="primary" id="connect"><svg class="i"><use href="#i-link"/></svg>Connect</button>
       </div>
       <div class="inline-status">
-        <span class="muted">Connection status:</span><span id="connCal" class="status idle">Disconnected</span>
+        <span class="muted">Broker connection:</span><span id="connCal" class="status idle">Disconnected</span>
         <span style="flex:1"></span>
         <button id="saveSite"><svg class="i"><use href="#i-save"/></svg>Save site profile</button>
         <button id="deleteSite" class="danger"><svg class="i"><use href="#i-trash"/></svg>Delete site</button>
@@ -680,15 +680,272 @@ function eventStatus(s,kind=''){
   const log=$('eventLog');
   if(log){const li=document.createElement('li');li.textContent=stamp+' — '+s;log.prepend(li);while(log.children.length>8)log.lastChild.remove();}
 }
-function setConn(s,ok){
-  const state=ok?'good':(/connecting/i.test(s)?'connecting':(/fail|lost|unavailable|did not load/i.test(s)?'bad':'idle'));
-  ['conn','connCal'].forEach(id=>{const el=$(id);if(el){el.textContent=s;el.className='status '+state;}});
-  const ind=$('deviceInd');if(ind)ind.className='device-ind '+state;
-  if(!ok)$('sig').classList.add('stale');
+/* ---------- Device liveness (pure helpers, no DOM) ----------
+   The header pill reports whether the FIELD CONTROLLER is alive, not whether this tab is connected:
+   - an explicit state on ROOT/status (or /online, /lwt, /availability): "online"/"offline" as plain
+     text, a JSON string/boolean, or JSON {state|status|online|connected|availability}. A controller
+     with an MQTT last will on that topic gets "offline" published by the broker when its session dies;
+   - any live (non-retained) controller message means "seen now";
+   - the controller stays Online while its last message is younger than its reporting interval plus a
+     grace period (25 %, at least 5 min), so a unit that reports hourly is not Offline between readings;
+   - retained messages (replayed by the broker on subscribe, age unknown) fill in the signal and the
+     active configuration, but only count as liveness when they carry a device timestamp. */
+const LIVE_STREAM_MS=30000; // the controller streams telemetry every ~2 s while it is awake
+function expectedGapMs(intervalMin){
+  const iv=Number(intervalMin),m=Number.isFinite(iv)&&iv>0?Math.min(iv,1440):60;
+  return m*60e3+Math.max(5*60e3,m*60e3*0.25);
+}
+function statusWord(v){
+  if(v===true||v===1)return 'online';
+  if(v===false||v===0)return 'offline';
+  const s=String(v??'').trim().toLowerCase();
+  if(['online','connected','up','alive','true','1'].includes(s))return 'online';
+  if(['offline','disconnected','down','dead','lost','false','0'].includes(s))return 'offline';
+  return null;
+}
+function readStatusPayload(payload){
+  const text=String(payload??'').trim();let d;
+  try{d=JSON.parse(text);}catch(e){return {state:statusWord(text),data:null};}
+  if(d&&typeof d==='object'&&!Array.isArray(d)){
+    for(const k of ['state','status','online','connected','availability'])if(k in d){const w=statusWord(d[k]);if(w)return {state:w,data:d};}
+    return {state:null,data:d};
+  }
+  return {state:statusWord(d),data:null};
+}
+function deviceTimestamp(d,now){
+  if(!d||typeof d!=='object')return null;
+  for(const k of ['ts','timestamp','time_unix','epoch','unix_time','sent_at','updated_at']){
+    const v=d[k];if(v==null||v===''||typeof v==='boolean')continue;
+    const n=Number(v);let t=null;
+    if(Number.isFinite(n))t=n>1e12?n:n>1e9?n*1000:null; // epoch ms or s; small numbers are not wall-clock times
+    else{const p=Date.parse(String(v));if(Number.isFinite(p))t=p;}
+    if(t!=null&&t<=now+10*60e3)return t;
+  }
+  return null;
+}
+/* s = {status:'online'|'offline'|null, statusAt (0 when retained), lastLiveAt, retainedTs, intervalMin, watchSince} */
+function deviceLiveness(s,now){
+  const win=expectedGapMs(s.intervalMin),live=s.lastLiveAt||0;
+  if(s.status==='offline'&&(s.statusAt||0)>=live)return {state:'offline',reason:'lwt',win};
+  if(live){const age=now-live;return age<=win?{state:'online',reason:age<=LIVE_STREAM_MS?'live':'idle',win,age}:{state:'offline',reason:'stale',win,age};}
+  const listening=s.watchSince?now-s.watchSince:0;
+  if(s.status==='online')return listening<=win?{state:'online',reason:'status',win}:{state:'offline',reason:'silent',win,age:listening};
+  if(s.retainedTs){const age=now-s.retainedTs;return age<=win?{state:'online',reason:'retained',win,age}:{state:'offline',reason:'stale',win,age};}
+  if(s.watchSince&&listening>win)return {state:'offline',reason:'silent',win,age:listening};
+  return {state:'unknown',reason:'waiting',win};
+}
+function fmtAge(ms){ms=Math.max(0,Number(ms)||0);if(ms<60e3)return Math.round(ms/1000)+' s';const m=Math.round(ms/60e3);return m<120?m+' min':Math.floor(m/60)+' h '+(m%60)+' min';}
+function livenessText(lv){
+  const limit='limit '+fmtAge(lv.win);
+  switch(lv.reason){
+    case 'live':return 'Live telemetry received '+fmtAge(lv.age)+' ago';
+    case 'idle':return 'Between scheduled reports: last controller message '+fmtAge(lv.age)+' ago ('+limit+')';
+    case 'status':return 'Controller status is online (retained); waiting for its next report ('+limit+')';
+    case 'retained':return 'Last retained controller report is '+fmtAge(lv.age)+' old ('+limit+')';
+    case 'lwt':return 'Controller reported offline on its status topic (MQTT last will)';
+    case 'stale':return 'No controller message for '+fmtAge(lv.age)+' ('+limit+')';
+    case 'silent':return 'No controller message during '+fmtAge(lv.age)+' of listening ('+limit+')';
+    default:return 'Broker connected; waiting for the first controller message ('+limit+')';
+  }
+}
+
+/* ---------- MQTT session: auto-connect, backoff reconnect, manual disconnect ---------- */
+const RECONNECT_MIN_MS=2000,RECONNECT_MAX_MS=60000,MANUAL_OFF_KEY='gwm.manualDisconnect';
+const STATUS_TOPICS=['/status','/online','/lwt','/availability'],OWN_TOPICS=['/ota/data','/calibration/cmd'];
+function backoffDelay(attempt,rand){return Math.round(Math.min(RECONNECT_MAX_MS,RECONNECT_MIN_MS*Math.pow(2,Math.min(attempt,10))*(0.85+0.3*rand)));}
+const tabSession={get(k){try{return sessionStorage.getItem(k);}catch(e){return null;}},set(k,v){try{if(v==null)sessionStorage.removeItem(k);else sessionStorage.setItem(k,v);}catch(e){}}};
+let manualOff=tabSession.get(MANUAL_OFF_KEY)==='1'; // Disconnect pressed in this tab: no auto-connect until Connect
+let broker='idle',brokerText='Disconnected',connectSeq=0,reconnectTimer=null,reconnectAttempt=0,deviceShown='';
+const dev={status:null,statusAt:0,lastLiveAt:0,retainedTs:0,intervalMin:null,watchSince:0};
+const normTopic=t=>String(t??'').trim().replace(/\/+$/,'');
+function brokerActive(){return broker==='connected'||broker==='connecting'||broker==='reconnecting';}
+function setBroker(state,text){
+  broker=state;brokerText=text;
+  const cls={connected:'good',connecting:'connecting',reconnecting:'connecting',failed:'bad',unavailable:'bad'}[state]||'idle';
+  $('connCal').textContent=text;$('connCal').className='status '+cls;
+  renderConnectButton();renderLiveness();
+}
+function renderConnectButton(){
+  const off=!brokerActive()||normTopic($('topic').value)!==root; // an edited topic offers Connect to it
+  $('connect').innerHTML='<svg class="i"><use href="#i-'+(off?'link':'x')+'"/></svg>'+(off?'Connect':'Disconnect');
+  $('connect').className=off?'primary':'';
+}
+function renderLiveness(){
+  const lv=deviceLiveness({...dev,intervalMin:dev.intervalMin??Number($('intervalMinutes').value)},Date.now());
+  let text,cls,title;
+  if(broker==='connected'){
+    text=lv.state==='online'?'Device Online':lv.state==='offline'?'Device Offline':'Checking device…';
+    cls=lv.state==='online'?'good':lv.state==='offline'?'bad':'connecting';
+    title=livenessText(lv);
+  }else{
+    text={connecting:'Connecting…',reconnecting:'Reconnecting…',failed:'Broker error',unavailable:'MQTT unavailable'}[broker]||'Disconnected';
+    cls={connecting:'connecting',reconnecting:'connecting',failed:'bad',unavailable:'bad'}[broker]||'idle';
+    title='MQTT broker: '+brokerText;
+  }
+  const el=$('conn');if(el.textContent!==text)el.textContent=text;el.className='status '+cls;el.title=title;
+  $('deviceInd').className='device-ind '+cls;
+  $('sig').classList.toggle('stale',!(broker==='connected'&&lv.state==='online'));
+  if(broker==='connected'&&lv.state!=='unknown'&&lv.state!==deviceShown){
+    deviceShown=lv.state;eventStatus('Field controller is '+lv.state+' — '+livenessText(lv)+'.');
+  }
+}
+function clearReconnect(){if(reconnectTimer){clearTimeout(reconnectTimer);reconnectTimer=null;}}
+function teardown(){
+  connectSeq++;clearReconnect();
+  const c=client;client=null;
+  if(c){c.onConnectionLost=()=>{};c.onMessageArrived=()=>{};try{if(c.isConnected())c.disconnect();}catch(e){}}
+}
+function resetDevice(){
+  Object.assign(dev,{status:null,statusAt:0,lastLiveAt:0,retainedTs:0,intervalMin:null,watchSince:0});deviceShown='';
+  latest=null;lastTelemetryAt=0;installValuesLoaded=false;pendingInstall={wire:null,corr:null};
+  $('sig').dataset.level='0';$('csqText').textContent='Signal —';
+  ['devUptime','devCsq','devFw','devLast','otaCurFw','otaEnabled'].forEach(id=>$(id).textContent='—');
+  ['wireLive','correctionLive','scheduleLive'].forEach(id=>$(id).textContent='Waiting for telemetry');
+  $('active').textContent='Waiting for device confirmation';
+  $('commitState').textContent='Not sent';$('commitState').className='status idle';
+}
+function scheduleReconnect(){
+  clearReconnect();
+  if(manualOff||!root)return;
+  const delay=backoffDelay(reconnectAttempt++,Math.random());
+  setBroker('reconnecting','Reconnecting in '+Math.ceil(delay/1000)+' s');
+  reconnectTimer=setTimeout(()=>{reconnectTimer=null;connectTo(root,{retry:true});},delay);
+}
+function connectTo(topicRoot,{manual=false,retry=false}={}){
+  const r=normTopic(topicRoot);
+  if(typeof Paho==='undefined'||!Paho.Client){
+    teardown();setBroker('unavailable','MQTT library did not load — check internet access and reload');
+    eventStatus('Paho MQTT library is unavailable. Check whether the browser can load cdnjs.cloudflare.com.');
+    if(manual)alert('The MQTT library did not load. Check your internet connection and reload the dashboard.');
+    return false;
+  }
+  if(!r||/[#+]/.test(r)){
+    const why=r?'The MQTT topic root cannot contain # or +.':'Enter the MQTT topic root.';
+    if(manual){alert(why);return false;}
+    teardown();resetDevice();root='';setBroker('failed','No valid topic root');
+    eventStatus('Automatic connection skipped: '+why+' Set it for this site in Field Calibration.');
+    return false;
+  }
+  teardown();
+  if(r!==root)resetDevice(); // another site/topic: forget the previous controller's state
+  root=r;
+  if(manual){manualOff=false;tabSession.set(MANUAL_OFF_KEY,null);}
+  if(!retry)reconnectAttempt=0; // a fresh connect (load, site switch, Connect) starts the backoff again
+  const seq=connectSeq;
+  setBroker(retry?'reconnecting':'connecting',retry?'Reconnecting… (retry '+reconnectAttempt+')':'Connecting…');
+  eventStatus((retry?'Reconnecting':'Connecting')+' to broker.emqx.io over secure WebSocket for '+r+'/# …');
+  const clientId='gwmv2-dashboard-'+Math.random().toString(16).slice(2,12);
+  let c;
+  try{c=new Paho.Client('broker.emqx.io',8084,'/mqtt',clientId);}
+  catch(e){eventStatus('MQTT client error: '+e.message);scheduleReconnect();return false;}
+  client=c;
+  c.onConnectionLost=info=>{
+    if(seq!==connectSeq)return;
+    client=null;eventStatus('MQTT connection lost'+(info&&info.errorMessage?': '+info.errorMessage:'')+'. Reconnecting automatically.');
+    scheduleReconnect();
+  };
+  c.onMessageArrived=message=>{if(seq===connectSeq)handleMessage(message);};
+  try{
+    c.connect({
+      useSSL:true,
+      timeout:15,
+      keepAliveInterval:30,
+      onSuccess:()=>{
+        if(seq!==connectSeq){try{c.disconnect();}catch(e){}return;}
+        setBroker('connecting','Subscribing to '+r+'/# …');
+        c.subscribe(r+'/#',{
+          qos:0,
+          onSuccess:()=>{
+            if(seq!==connectSeq)return;
+            reconnectAttempt=0;dev.watchSince=Date.now();
+            setBroker('connected','Connected to broker');
+            eventStatus('Connected and subscribed to '+r+'/#. Waiting for field-device messages.');
+          },
+          onFailure:error=>{
+            if(seq!==connectSeq)return;
+            teardown();setBroker('failed','Subscription failed');
+            eventStatus('MQTT connected, but topic subscription failed: '+(error&&error.errorMessage||'unknown error'));
+            if(manual)alert('MQTT connected, but subscription failed. Check the topic and broker permissions.');
+          }
+        });
+      },
+      onFailure:error=>{
+        if(seq!==connectSeq)return;
+        client=null;
+        const msg=error&&error.errorMessage||'unknown error';
+        eventStatus('MQTT connection failed: '+msg+'. Retrying automatically.');
+        if(manual)alert('Could not connect to the MQTT broker: '+msg+'\n\nThe dashboard keeps retrying in the background.');
+        scheduleReconnect();
+      }
+    });
+  }catch(e){client=null;eventStatus('MQTT connect error: '+e.message);scheduleReconnect();return false;}
+  return true;
+}
+function disconnectByUser(){
+  manualOff=true;tabSession.set(MANUAL_OFF_KEY,'1');
+  teardown();reconnectAttempt=0;setBroker('idle','Disconnected');
+  eventStatus('Disconnected. Automatic connection is paused in this browser tab until you press Connect.');
+}
+/* Connect / Disconnect toggle. Connect always uses the topic typed in Step 1. */
+$('connect').addEventListener('click',()=>{
+  if(brokerActive()&&normTopic($('topic').value)===root)disconnectByUser();
+  else connectTo($('topic').value,{manual:true});
+});
+$('topic').addEventListener('input',renderConnectButton);
+window.addEventListener('online',()=>{if(reconnectTimer){clearReconnect();connectTo(root,{retry:true});}});
+function noteInterval(d){
+  if(!d||typeof d!=='object')return;
+  const iv=Number(d.interval_minutes);
+  if(d.schedule_mode==='daily'&&!(iv>0))dev.intervalMin=1440;else if(iv>0)dev.intervalMin=Math.min(iv,1440);
+}
+function noteSeen(retained,d){
+  // A live message that arrives after an "offline" status proves the controller is back (arrival order,
+  // not clock time: both can land in the same millisecond).
+  if(!retained){dev.lastLiveAt=Date.now();if(dev.status==='offline')dev.status=null;return;}
+  const t=deviceTimestamp(d,Date.now());if(t&&t>dev.retainedTs)dev.retainedTs=t;
+}
+function onStatusMessage(payload,retained){
+  const {state,data}=readStatusPayload(payload);
+  if(!state&&!data){eventStatus('Received an unrecognised controller status: '+String(payload).slice(0,60));return;}
+  if(data){noteInterval(data);noteInterval(data.config);}
+  // Retained = older than any live message. A replay of the state we already hold (after a broker
+  // reconnect) keeps the time we first saw it, so a live "offline" is not undone by its retained copy.
+  if(state){if(!(retained&&dev.status===state))dev.statusAt=retained?0:Date.now();dev.status=state;}
+  if(state!=='offline')noteSeen(retained,data);
+  if(data)onStatus(data);
+  renderLiveness();
+}
+function handleMessage(message){
+  const topic=message.destinationName;
+  if(OWN_TOPICS.some(s=>topic===root+s))return; // our own commands / firmware chunks echoed back by root/#
+  const retained=!!message.retained;
+  let payload;
+  try{payload=message.payloadString;}catch(e){eventStatus('Received a non-text MQTT message on '+topic);return;}
+  try{
+    if(STATUS_TOPICS.some(s=>topic===root+s)){onStatusMessage(payload,retained);return;}
+    let d;
+    try{d=JSON.parse(payload);}
+    catch(e){
+      if(topic===root+'/config/ack'&&payload.startsWith('CONFIG_ACK=')){noteSeen(retained,null);onAckText(payload);renderLiveness();}
+      else eventStatus('Received a non-JSON MQTT message on '+topic);
+      return;
+    }
+    if(!d||typeof d!=='object')return;
+    const isLive=topic===root||topic===root+'/telemetry';
+    if(!isLive&&![root+'/config/ack',root+'/calibration/ack',root+'/ota/status'].includes(topic))return;
+    noteInterval(d);noteSeen(retained,d);
+    if(isLive)onLive(d,retained);
+    else if(topic===root+'/config/ack')onAck(d);
+    // A retained command reply belongs to an earlier session: show it, do not act on it.
+    else if(topic===root+'/calibration/ack'){if(retained)eventStatus('Last calibration acknowledgement (retained): '+(d.state||'unknown'));else onCalAck(d);}
+    else if(retained){if(d.firmware)$('otaCurFw').textContent=String(d.firmware);}
+    else onOtaStatus(d);
+    renderLiveness();
+  }catch(e){eventStatus('Could not process the MQTT message on '+topic+': '+e.message);}
 }
 function send(payload){
   if(!client || !client.isConnected()){
-    alert('Connect the dashboard to the field device first.');
+    alert('The dashboard is not connected to the MQTT broker ('+brokerText+'). Wait for it to connect, or press Connect in Field Calibration.');
     return false;
   }
   const message=new Paho.Message(payload);
@@ -697,65 +954,6 @@ function send(payload){
   try{client.send(message);eventStatus('Command sent: '+payload);return true;}
   catch(e){eventStatus('Command send failed: '+e.message);alert('Command send failed: '+e.message);return false;}
 }
-function connect(){
-  if(typeof Paho==='undefined' || !Paho.Client){
-    setConn('MQTT library did not load — check internet access and reload',false);
-    eventStatus('Paho MQTT library is unavailable. Check whether the browser can load cdnjs.cloudflare.com.');
-    alert('The MQTT library did not load. Check your internet connection and reload the dashboard.');
-    return;
-  }
-  root=$('topic').value.trim().replace(/\/+$/,'');
-  if(!root){alert('Enter the MQTT topic root.');return;}
-  if(client && client.isConnected()) client.disconnect();
-  setConn('Connecting…',false);
-  eventStatus('Connecting to broker.emqx.io over secure WebSocket…');
-  const clientId='gwmv2-dashboard-'+Math.random().toString(16).slice(2,12);
-  client=new Paho.Client('broker.emqx.io',8084,'/mqtt',clientId);
-  client.onConnectionLost=info=>{
-    setConn('Disconnected',false);
-    eventStatus('MQTT connection lost'+(info.errorMessage?': '+info.errorMessage:''));
-  };
-  client.onMessageArrived=message=>{
-    const topic=message.destinationName;
-    if(topic===root+'/ota/data')return; // our own firmware chunks echoed back by root/#
-    const payload=message.payloadString;
-    try{
-      const d=JSON.parse(payload);
-      if(topic===root || topic===root+'/telemetry') onLive(d);
-      else if(topic===root+'/status') onStatus(d);
-      else if(topic===root+'/config/ack') onAck(d);
-      else if(topic===root+'/calibration/ack') onCalAck(d);
-      else if(topic===root+'/ota/status') onOtaStatus(d);
-    }catch(e){
-      if(topic===root+'/config/ack' && payload.startsWith('CONFIG_ACK=')) onAckText(payload);
-      else eventStatus('Received a non-JSON MQTT message on '+topic);
-    }
-  };
-  client.connect({
-    useSSL:true,
-    timeout:15,
-    keepAliveInterval:30,
-    onSuccess:()=>{
-      setConn('Connected',true);
-      eventStatus('MQTT connected. Subscribing to '+root+'/#');
-      client.subscribe(root+'/#',{
-        qos:0,
-        onSuccess:()=>eventStatus('Connected and subscribed. Waiting for field-device messages.'),
-        onFailure:error=>{
-          setConn('Subscription failed',false);
-          eventStatus('MQTT connected, but topic subscription failed: '+(error.errorMessage||'unknown error'));
-          alert('MQTT connected, but subscription failed. Check the topic and broker permissions.');
-        }
-      });
-    },
-    onFailure:error=>{
-      setConn('Connection failed',false);
-      eventStatus('MQTT connection failed: '+(error.errorMessage||'unknown error'));
-      alert('Could not connect to the MQTT broker: '+(error.errorMessage||'unknown error'));
-    }
-  });
-}
-$('connect').addEventListener('click', connect);
 
 function onAck(d){$('commitState').textContent=d.accepted?'Configuration confirmed':'Configuration rejected';$('commitState').className='status '+(d.accepted?'good':'bad');if(d.accepted){$('active').textContent=(d.schedule_mode==='daily'&&!Number(d.interval_minutes))?`Daily at ${d.time1||'—'} & ${d.time2||'—'} · Wire ${Number(d.wire_length_m).toFixed(3)} m · Correction ${Number(d.correction_m).toFixed(3)} m`:`Every ${Number(d.interval_minutes||60)} minute(s) · Wire ${Number(d.wire_length_m).toFixed(3)} m · Correction ${Number(d.correction_m).toFixed(3)} m`;$('wire').value=Number(d.wire_length_m).toFixed(3);$('corr').value=Number(d.correction_m).toFixed(3);if(d.interval_minutes)$('intervalMinutes').value=String(d.interval_minutes);installValuesLoaded=true;recalcPreview();eventStatus('ESP32 confirmed and saved the interval schedule and calibration settings.')}else eventStatus('ESP32 rejected configuration: '+(d.reason||'unknown reason'));}
 function onAckText(t){$('commitState').textContent=t;$('commitState').className='status good';}
@@ -806,8 +1004,9 @@ function recalcPreview(){
   if(!Number.isFinite(head)||head<0||head>60||!Number.isFinite(bgl)||bgl<0||bgl>1000){$('previewBGL').textContent='Invalid';$('previewState').textContent='Calculated water head/BGL is outside the valid range';return;}
   $('previewBGL').textContent=bgl.toFixed(3)+' m';$('previewState').textContent='Live preview · recalculated from latest ESP32 voltage and your edited values';
 }
-function onLive(d){
-  latest=d;lastTelemetryAt=Date.now();
+/* retained = replayed by the broker on subscribe: fills the display, but is not "live" for alarms or calibration. */
+function onLive(d,retained){
+  latest=d;if(!retained)lastTelemetryAt=Date.now();
   $('liveV').textContent=Number.isFinite(Number(d.level_voltage_v))?Number(d.level_voltage_v).toFixed(5)+' V':'—';
   $('liveBGL').textContent=d.measurement_valid?Number(d.water_level_bgl_m).toFixed(3)+' m':'Invalid';
   $('deviceBGL').textContent=d.measurement_valid?Number(d.water_level_bgl_m).toFixed(3)+' m':'Invalid';
@@ -828,8 +1027,8 @@ function onLive(d){
     if(!installValuesLoaded)$('corr').value=actual.toFixed(3);
   }
   installValuesLoaded=true;
-  if(d.calibration_running){calStartedSeen=true;clearCalStartWait();$('calState').textContent='ESP32 confirms calibration is running';if(!countTimer)startCountdown();}
-  updateSignal(d.csq);updateDeviceFacts(d);updateScheduleLive(d);otaOnTelemetry(d);
+  if(!retained&&d.calibration_running){calStartedSeen=true;clearCalStartWait();$('calState').textContent='ESP32 confirms calibration is running';if(!countTimer)startCountdown();}
+  updateSignal(d.csq);updateDeviceFacts(d,retained);updateScheduleLive(d);otaOnTelemetry(d,retained);
   recalcPreview();
   evaluateAlarm();
 }
@@ -1081,8 +1280,12 @@ function updateSignal(csq){
   el.dataset.level=String(lvl);el.classList.remove('stale');$('csqText').textContent=txt;$('devCsq').textContent=txt.replace('Signal ','');
 }
 function fmtUptime(s){s=Number(s);if(!Number.isFinite(s))return '—';const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?`${d}d ${h}h ${m}m`:h?`${h}h ${m}m`:`${m}m ${Math.floor(s%60)}s`;}
-function updateDeviceFacts(d){$('devUptime').textContent=fmtUptime(d.uptime_s);if(d.firmware)$('devFw').textContent=String(d.firmware);$('devLast').textContent=new Date().toLocaleTimeString();}
-setInterval(()=>{if(lastTelemetryAt&&Date.now()-lastTelemetryAt>20000){$('sig').classList.add('stale');}},5000);
+function updateDeviceFacts(d,retained){
+  $('devUptime').textContent=fmtUptime(d.uptime_s);if(d.firmware)$('devFw').textContent=String(d.firmware);
+  const t=retained?deviceTimestamp(d,Date.now()):Date.now();
+  $('devLast').textContent=!t?'retained (time not reported)':retained?new Date(t).toLocaleString():new Date(t).toLocaleTimeString();
+}
+setInterval(renderLiveness,5000); // ages the device state: Online → Offline once the reporting window passes
 
 /* ---------- Remote field actions ---------- */
 function finishReadNow(){if(readNowTimer){clearTimeout(readNowTimer);readNowTimer=null;}$('readNow').disabled=false;}
@@ -1107,11 +1310,17 @@ function renderSites(){
   const s=currentSite();$('siteNameHdr').textContent=s.name;$('siteName').value=s.name;$('topic').value=s.topic;$('printSite').textContent=s.name;
 }
 function persistSites(){store.set('gwm.sites',sites);store.set('gwm.activeSite',activeSite);}
+/* Listen to the active site's topic root, unless Disconnect was pressed in this tab. */
+function followActiveSite(){
+  const t=normTopic(currentSite().topic);
+  if(manualOff){if(t!==root){teardown();resetDevice();root='';}renderConnectButton();renderLiveness();return;}
+  if(t!==root||!brokerActive())connectTo(t);
+  else renderConnectButton();
+}
 $('siteSelect').onchange=()=>{
   activeSite=Number($('siteSelect').value);persistSites();renderSites();
-  latest=null;lastTelemetryAt=0;$('sig').classList.add('stale');$('csqText').textContent='Signal —';$('sig').dataset.level='0';
   eventStatus('Switched to site “'+currentSite().name+'”.');
-  if(client&&client.isConnected())connect();
+  followActiveSite();
   evaluateAlarm();
 };
 $('saveSite').onclick=()=>{
@@ -1121,11 +1330,13 @@ $('saveSite').onclick=()=>{
   let i=sites.findIndex(s=>s.name.toLowerCase()===name.toLowerCase());
   if(i<0){sites.push({name,topic});i=sites.length-1;}else sites[i]={name,topic};
   activeSite=i;persistSites();renderSites();eventStatus('Site profile “'+name+'” saved.');
+  followActiveSite();
 };
 $('deleteSite').onclick=()=>{
   if(sites.length<=1)return alert('At least one site profile must remain.');
   const s=currentSite();if(!confirm('Delete the site profile “'+s.name+'” from this browser?'))return;
   sites.splice(activeSite,1);activeSite=0;persistSites();renderSites();eventStatus('Site profile “'+s.name+'” deleted.');
+  followActiveSite();evaluateAlarm();
 };
 
 /* ---------- Schedule reported by controller ---------- */
@@ -1270,10 +1481,10 @@ async function onOtaStatus(d){
       break;
   }
 }
-function otaOnTelemetry(d){
+function otaOnTelemetry(d,retained){
   if(d.firmware)$('otaCurFw').textContent=String(d.firmware);
   if(d.ota_enabled!=null)$('otaEnabled').textContent=d.ota_enabled?'enabled':'disabled — set OTA_KEY';
-  if(ota.phase==='rebooting'&&Number(d.uptime_s)<900){
+  if(!retained&&ota.phase==='rebooting'&&Number(d.uptime_s)<900){
     const fw=String(d.firmware||'?');
     otaFinish(true,fw===ota.prevFw?`Controller restarted on firmware ${fw} (version string unchanged — increase FW_VERSION in new builds)`:`Update complete — controller now runs firmware ${fw}`);
     $('otaProgress').style.width='100%';
@@ -1303,4 +1514,8 @@ $('city').value=store.get('gwm.city','')||'';$('savedCity').textContent=$('city'
 updateFilterUI();renderAnalytics();renderChart();evaluateAlarm();
 loadHistory();setInterval(loadHistory,60000);
 setInterval(()=>{if(filter&&filter.mode!=='custom'&&!(filter.mode==='preset'&&filter.key==='all'))applyFilter();},30000);
+/* Connect to the active site straight away (page load, refresh, return to the page, new tab), so the
+   signal, the active configuration and the device state arrive without pressing Connect. */
+if(manualOff){setBroker('idle','Disconnected');eventStatus('Automatic connection is paused in this browser tab (Disconnect was pressed). Press Connect in Field Calibration to resume.');}
+else connectTo(currentSite().topic);
 </script></body></html>
