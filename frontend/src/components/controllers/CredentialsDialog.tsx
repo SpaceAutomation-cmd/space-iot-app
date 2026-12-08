@@ -37,6 +37,20 @@ interface Props {
 
 const inputCls = 'w-full px-3 py-2 text-sm bg-card/80 border border-border/50 rounded-xl outline-none focus:border-brand-500/40 focus:ring-1 focus:ring-brand-500/20';
 
+/**
+ * Module-level (audit P3): defined inside CredentialsDialog it was a new component type on every
+ * render, so each re-render (e.g. the "Copied" state flip) unmounted and remounted the button and
+ * dropped keyboard focus from it.
+ */
+function CopyButton({ label, value, copied, onCopy }: { label: string; value: string; copied: boolean; onCopy: (label: string, value: string) => void }) {
+  return (
+    <button type="button" onClick={() => onCopy(label, value)} aria-label={`Copy ${label}`} className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-lg border border-border/50 hover:bg-muted/40 shrink-0">
+      {copied ? <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+      {copied ? 'Copied' : 'Copy'}
+    </button>
+  );
+}
+
 export function CredentialsDialog({ target, onIssued, onClose }: Props) {
   const titleId = useId();
   const rotating = target.issued;
@@ -105,13 +119,6 @@ export function CredentialsDialog({ target, onIssued, onClose }: Props) {
     }
   };
 
-  const CopyButton = ({ label, value }: { label: string; value: string }) => (
-    <button type="button" onClick={() => copy(label, value)} aria-label={`Copy ${label}`} className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-lg border border-border/50 hover:bg-muted/40 shrink-0">
-      {copied === label ? <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
-      {copied === label ? 'Copied' : 'Copy'}
-    </button>
-  );
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy && !result) close(); }}>
       <div role="alertdialog" aria-modal="true" aria-labelledby={titleId} className={`w-full ${result ? "max-w-2xl" : "max-w-lg"} max-h-[92vh] overflow-y-auto rounded-2xl border border-border/50 bg-card/95 shadow-xl p-5 space-y-4`}>
@@ -178,7 +185,7 @@ export function CredentialsDialog({ target, onIssued, onClose }: Props) {
             <dl className="space-y-3 text-sm">
               <div>
                 <dt className="text-xs text-muted-foreground mb-1">Username / Client ID</dt>
-                <dd className="flex items-center gap-2"><code className="flex-1 min-w-0 break-all px-3 py-2 rounded-xl bg-muted/30 font-mono text-[13px]">{result.credentials.username}</code><CopyButton label="username" value={result.credentials.username} /></dd>
+                <dd className="flex items-center gap-2"><code className="flex-1 min-w-0 break-all px-3 py-2 rounded-xl bg-muted/30 font-mono text-[13px]">{result.credentials.username}</code><CopyButton label="username" value={result.credentials.username} copied={copied === 'username'} onCopy={copy} /></dd>
               </div>
               <div>
                 <dt className="text-xs text-muted-foreground mb-1">Password</dt>
@@ -190,7 +197,7 @@ export function CredentialsDialog({ target, onIssued, onClose }: Props) {
                     {revealed ? <EyeOff className="w-3.5 h-3.5" aria-hidden="true" /> : <Eye className="w-3.5 h-3.5" aria-hidden="true" />}
                     {revealed ? 'Hide' : 'Reveal'}
                   </button>
-                  <CopyButton label="password" value={result.credentials.password} />
+                  <CopyButton label="password" value={result.credentials.password} copied={copied === 'password'} onCopy={copy} />
                 </dd>
               </div>
             </dl>

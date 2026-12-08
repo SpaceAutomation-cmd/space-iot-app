@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Signal } from 'lucide-react';
 import { Socket } from 'socket.io-client';
-import { NetworkDevice } from '@/store/slices/networkDeviceSlice';
+import { NetworkDevice, NetworkDeviceStatus } from '@/store/slices/networkDeviceSlice';
 import { CardShell, KvRow, MiniTag, SignalBar } from './DeviceShared';
 import { createAuthenticatedSocket } from '@/lib/socket';
 
@@ -18,7 +18,11 @@ interface GSMLiveData {
   networkType?: string;
   voltage?: number;
   location?: { lat: number; lng: number };
+  /** From the `networkDeviceStatus` socket event (gsm/{id}/online); overrides the loaded status. */
+  status?: NetworkDeviceStatus;
 }
+
+const LIVE_STATUSES: readonly NetworkDeviceStatus[] = ['online', 'offline', 'error', 'provisioning'];
 
 const NETWORK_COLORS: Record<string, string> = {
   '2G':  'bg-gray-500/10 text-gray-400 border border-gray-500/20',
@@ -55,6 +59,11 @@ export function GSMCard({ device, onEdit, onDelete }: Props) {
       setLive((prev) => ({ ...prev, location: payload.location }));
     });
 
+    socket.on('networkDeviceStatus', (payload: { deviceId: string; status: string }) => {
+      const status = LIVE_STATUSES.find((s) => s === payload.status);
+      if (status) setLive((prev) => ({ ...prev, status }));
+    });
+
     return () => {
       socket.disconnect();
       socketRef.current = null;
@@ -83,7 +92,7 @@ export function GSMCard({ device, onEdit, onDelete }: Props) {
       protocolLabel="GSM"
       name={device.name}
       subtitle={subtitle}
-      status={device.status}
+      status={live.status ?? device.status}
       lastSeen={device.lastSeen}
       onEdit={() => onEdit(device)}
       onDelete={() => onDelete(device)}

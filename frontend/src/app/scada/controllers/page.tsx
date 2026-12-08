@@ -31,6 +31,7 @@ import {
 } from '@/lib/controllerStatus';
 import { ControllerSummaryCards, LinkFilter } from '@/components/controllers/ControllerSummaryCards';
 import { ControllerList, ControllerListSkeleton, ControllerRow } from '@/components/controllers/ControllerList';
+import { ControllerConfigBanner } from '@/components/controllers/ControllerConfigBanner';
 import { HierarchyScopeFilter } from '@/components/hierarchy/HierarchyScopeFilter';
 import { armedMinutesLeft, canManageProvisioning, effectiveStatus } from '@/lib/provisioning';
 import { ArmProvisioningDialog, ProvisioningTarget, ResetProvisioningDialog } from '@/components/fleet/ProvisioningDialogs';
@@ -350,6 +351,9 @@ function ControllersListing() {
               </button>
             </div>
           )}
+
+          {/* Server switches (audit P1-7): why everything is offline / commands are refused. */}
+          <ControllerConfigBanner />
 
           {firstLoad ? (
             <>

@@ -5,6 +5,7 @@ import { Device } from '../models/Device';
 import { DeviceData } from '../models/DeviceData';
 import { logActivity } from '../utils/logActivity';
 import { generateApiKey, hashApiKey, verifyApiKey } from '../utils/apiKeys';
+import { controlAckEvent } from '../utils/realtimeEvents';
 
 // ─── Pair Code Store ──────────────────────────────────────────────────────────
 // In-memory map; single-use, 10-minute expiry. Survives restarts poorly —
@@ -221,7 +222,7 @@ export const controlDevice = async (req: Request, res: Response) => {
 
     const io = req.app.get('io');
     if (io) {
-      io.to(`device_${device._id}`).emit('controlAck', { payload });
+      io.to(`device_${device._id}`).emit('controlAck', controlAckEvent(String(device._id), payload));
     }
 
     res.json({ message: 'Control command sent successfully' });

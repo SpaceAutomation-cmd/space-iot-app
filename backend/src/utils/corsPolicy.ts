@@ -37,6 +37,18 @@ export function corsAllowlist(env: NodeJS.ProcessEnv, isProduction: boolean): st
 
 export type CorsOriginCallback = (err: Error | null, allow?: boolean) => void;
 
+/**
+ * Socket.IO `cors` options: the same origin check as the Express API, so an origin the API accepts
+ * (www, a configured preview) is never refused by the long-polling transport, and vice versa.
+ */
+export function socketCorsOptions(env: NodeJS.ProcessEnv, isProduction: boolean) {
+  return {
+    origin: createCorsOriginCheck(env, isProduction),
+    methods: ['GET', 'POST'],
+    credentials: true,
+  };
+}
+
 /** Origin check for the `cors` middleware. */
 export function createCorsOriginCheck(env: NodeJS.ProcessEnv, isProduction: boolean) {
   const allowed = new Set(corsAllowlist(env, isProduction));

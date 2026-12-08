@@ -19,6 +19,17 @@ export interface ReportPreview {
 
 type Result<T> = { ok: true; data: T } | { ok: false; message: string };
 
+/**
+ * Row count from the X-Report-Rows response header; null when the header is missing, empty or not a
+ * non-negative integer (audit P3: `Number(null)` is 0, so a missing header used to read "0 rows").
+ */
+export function reportRowCount(header: string | null): number | null {
+  const v = header?.trim();
+  if (!v || !/^\d+$/.test(v)) return null;
+  const n = Number(v);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
 async function get(r: ReportRequest): Promise<Response | { error: string }> {
   try {
     // GET without a body: no Content-Type. apiFetch adds the Authorization header.
@@ -69,8 +80,7 @@ export async function downloadReport(r: ReportRequest): Promise<Result<{ filenam
   } finally {
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
-  const rows = Number(res.headers.get('X-Report-Rows'));
-  return { ok: true, data: { filename, rows: Number.isFinite(rows) ? rows : null } };
+  return { ok: true, data: { filename, rows: reportRowCount(res.headers.get('X-Report-Rows')) } };
 }
 
 export const formatLabel = (f: keyof typeof FORMAT_LABELS) => FORMAT_LABELS[f];

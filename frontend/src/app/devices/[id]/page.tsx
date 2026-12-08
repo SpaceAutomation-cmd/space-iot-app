@@ -205,6 +205,20 @@ export default function DeviceScadaPage() {
       if (pt.inputs.length)  setInputs(pt.inputs);
     });
 
+    // A control command was published for this device (from this or another session):
+    // { deviceId, payload: { relay, state } | { setpoint } | { value }, timestamp }
+    socket.on('controlAck', (ack: { deviceId: string; payload?: Record<string, unknown> }) => {
+      if (String(ack.deviceId) !== id || !ack.payload) return;
+      const { relay, state, setpoint: sp } = ack.payload;
+      if (typeof state === 'boolean') {
+        if (relay === 'all') setRelays(prev => prev.map(() => state));
+        else if (typeof relay === 'number' && Number.isInteger(relay)) {
+          setRelays(prev => (relay >= 0 && relay < prev.length ? prev.map((r, i) => (i === relay ? state : r)) : prev));
+        }
+      }
+      if (typeof sp === 'number' && Number.isFinite(sp)) setSetpoint(sp);
+    });
+
     return () => {
       socket.emit('leaveDevice', id);
       socket.disconnect();

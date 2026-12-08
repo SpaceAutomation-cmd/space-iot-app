@@ -19,6 +19,8 @@ import {
   updateValveAlarmConfig,
   updateValveMode,
   updateValveStatus,
+  updateManifoldStatus,
+  commandAcknowledged,
   updateDeviceSensorData,
 } from '@/store/slices/manifoldSlice';
 import type { DeviceSensorData } from '@/store/slices/manifoldSlice';
@@ -672,12 +674,17 @@ export default function ManifoldDetailPage() {
   }, [dispatch, manifoldId]);
 
   // ── WebSocket ─────────────────────────────────────────────
+  // Keyed on the manifold CODE (the room name the backend emits to), not on the selectedManifold
+  // object: every manifoldStatus / manifoldOnline event rewrites that object, which used to tear the
+  // socket down and reconnect (and re-request status) on each event.
+  const manifoldCode = selectedManifold?.manifoldId ?? null;
   useEffect(() => {
-    if (!selectedManifold) return;
+    if (!manifoldCode) return;
     const socket = createAuthenticatedSocket();
 
+    // Rooms don't survive a reconnect: (re)join on every connect.
     socket.on('connect', () => {
-      socket.emit('joinManifold', selectedManifold.manifoldId);
+      socket.emit('joinManifold', manifoldCode);
       socket.emit('requestManifoldStatus', manifoldId);
     });
 
@@ -689,19 +696,27 @@ export default function ManifoldDetailPage() {
       }
     );
 
-    // LoRa uplink sensor data (PT1/PT2/battery/solar/tamper)
-    // Backend may emit either of these event names when it receives a TTN uplink
-    const handleTelemetry = (data: DeviceSensorData) => {
+    // Online/offline flips of the manifold controller: { manifoldId, isOnline, status }
+    socket.on('manifoldOnline', (data: Parameters<typeof updateManifoldStatus>[0]) => {
+      dispatch(updateManifoldStatus(data));
+    });
+
+    // Valve command acknowledged by the controller: { commandId, manifoldId, timestamp }
+    socket.on('commandAcknowledged', (data: Parameters<typeof commandAcknowledged>[0]) => {
+      dispatch(commandAcknowledged(data));
+    });
+
+    // Sensor readings (PT1/PT2/battery/solar/tamper/rssi) from the manifold's linked device.
+    // The backend emits only deviceTelemetry (the former deviceUplink listener never fired).
+    socket.on('deviceTelemetry', (data: DeviceSensorData) => {
       dispatch(updateDeviceSensorData(data));
-    };
-    socket.on('deviceTelemetry', handleTelemetry);
-    socket.on('deviceUplink', handleTelemetry);
+    });
 
     return () => {
-      socket.emit('leaveManifold', selectedManifold.manifoldId);
+      socket.emit('leaveManifold', manifoldCode);
       socket.disconnect();
     };
-  }, [dispatch, manifoldId, selectedManifold]);
+  }, [dispatch, manifoldId, manifoldCode]);
 
   // ── Real-time TTN socket (uplinks, device status, gateway updates) ────────
   // useSocketTTN joins the TTN application room and dispatches addUplink /

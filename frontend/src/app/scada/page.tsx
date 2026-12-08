@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -13,6 +13,8 @@ import {
   sendValveCommand,
   updateValveMode,
   updateValveStatus,
+  updateManifoldStatus,
+  commandAcknowledged,
   updateDeviceSensorData,
   acknowledgeAlarm,
   resolveAlarm,
@@ -492,33 +494,66 @@ export default function ScadaPage() {
 
   const { manifolds, valves, sensorData, loading } = useSelector((s: RootState) => s.manifolds);
 
-  useEffect(() => {
-    if (manifolds.length === 0 && !loading) dispatch(fetchManifolds({}));
-  }, [dispatch, manifolds.length, loading]);
+  // Audit P1-6: load the manifold list ONCE per visit (and on Retry). The old effect refetched
+  // whenever the list was empty and nothing was loading, so a 4G-only site (zero manifolds) or a
+  // failing API refetched in an endless loop.
+  const [listError, setListError] = useState<string | null>(null);
+  const loadManifolds = useCallback(async () => {
+    setListError(null);
+    const result = await dispatch(fetchManifolds({}));
+    if (fetchManifolds.rejected.match(result)) setListError(result.error.message || 'Failed to load manifolds');
+  }, [dispatch]);
 
   useEffect(() => {
-    if (manifolds.length > 0 && !selectedManifoldId) {
-      const firstId = manifolds[0]._id;
-      setSelectedManifoldId(firstId);
-      dispatch(fetchManifoldDetail(firstId));
-    }
-  }, [manifolds, selectedManifoldId, dispatch]);
+    void loadManifolds();
+  }, [loadManifolds]);
+
+  // Select the first manifold once the list arrives; the effect below loads its detail.
+  useEffect(() => {
+    if (manifolds.length > 0 && !selectedManifoldId) setSelectedManifoldId(manifolds[0]._id);
+  }, [manifolds, selectedManifoldId]);
 
   useEffect(() => {
     if (selectedManifoldId) dispatch(fetchManifoldDetail(selectedManifoldId));
   }, [selectedManifoldId, dispatch]);
 
-  useEffect(() => {
-    const socket = createAuthenticatedSocket();
-    socket.on('manifoldStatus', (d: unknown) => dispatch(updateValveStatus(d)));
-    socket.on('deviceTelemetry', (d: unknown) => dispatch(updateDeviceSensorData(d as Parameters<typeof updateDeviceSensorData>[0])));
-    return () => { socket.disconnect(); };
-  }, [dispatch]);
-
   const selectedManifold = useMemo(
     () => manifolds.find((m) => m._id === selectedManifoldId) ?? null,
     [manifolds, selectedManifoldId]
   );
+
+  // Realtime (audit P2-4): one socket per visit. The backend emits manifold events to
+  // manifold-{CODE} (manifold.manifoldId, not the document _id), so the room follows the selected
+  // manifold's code. Rooms don't survive a reconnect, hence the re-join on every 'connect'.
+  const socketRef = useRef<ReturnType<typeof createAuthenticatedSocket> | null>(null);
+  const roomRef = useRef<string | null>(null);
+  useEffect(() => {
+    const socket = createAuthenticatedSocket();
+    socketRef.current = socket;
+    socket.on('connect', () => {
+      if (roomRef.current) socket.emit('joinManifold', roomRef.current);
+    });
+    socket.on('manifoldStatus', (d: unknown) => dispatch(updateValveStatus(d)));
+    socket.on('manifoldOnline', (d: Parameters<typeof updateManifoldStatus>[0]) => dispatch(updateManifoldStatus(d)));
+    socket.on('commandAcknowledged', (d: Parameters<typeof commandAcknowledged>[0]) => dispatch(commandAcknowledged(d)));
+    socket.on('deviceTelemetry', (d: Parameters<typeof updateDeviceSensorData>[0]) => dispatch(updateDeviceSensorData(d)));
+    return () => {
+      socketRef.current = null;
+      socket.disconnect();
+    };
+  }, [dispatch]);
+
+  const manifoldCode = selectedManifold?.manifoldId ?? null;
+  useEffect(() => {
+    const socket = socketRef.current;
+    if (!socket || !manifoldCode) return;
+    roomRef.current = manifoldCode;
+    if (socket.connected) socket.emit('joinManifold', manifoldCode); // else the 'connect' handler joins
+    return () => {
+      if (roomRef.current === manifoldCode) roomRef.current = null;
+      if (socket.connected) socket.emit('leaveManifold', manifoldCode);
+    };
+  }, [manifoldCode]);
 
   const manifoldValves: Valve[] = selectedManifoldId ? (valves[selectedManifoldId] ?? []) : [];
 
@@ -717,12 +752,22 @@ export default function ScadaPage() {
               ) : manifoldValves.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-16 text-center">
                   <Server className="h-8 w-8 text-muted-foreground mb-3 opacity-40" />
-                  <p className="text-muted-foreground text-sm">
-                    {manifolds.length === 0
-                      ? 'No manifolds found. Add a manifold from the dashboard.'
-                      : 'No valves configured for this manifold.'}
-                  </p>
-                  {manifolds.length === 0 && (
+                  {manifolds.length === 0 && listError ? (
+                    <>
+                      <p role="alert" className="text-sm text-red-400">Could not load manifolds: {listError}</p>
+                      <Button size="sm" variant="outline" className="mt-3 gap-2" disabled={loading} onClick={() => { void loadManifolds(); }}>
+                        <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+                        Retry
+                      </Button>
+                    </>
+                  ) : (
+                    <p className="text-muted-foreground text-sm">
+                      {manifolds.length === 0
+                        ? 'No manifolds found. Add a manifold from the dashboard.'
+                        : 'No valves configured for this manifold.'}
+                    </p>
+                  )}
+                  {manifolds.length === 0 && !listError && (
                     <Link href="/dashboard">
                       <Button size="sm" variant="outline" className="mt-3 gap-2">
                         <ChevronRight className="h-4 w-4" />

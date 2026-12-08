@@ -41,6 +41,7 @@ import { TTNDevice } from './models/TTNDevice';
 import { ttnService } from './services/ttnService';
 import { seedDefaultRoles } from './controllers/roleController';
 import { escapeRegex } from './utils/queryParams';
+import { deviceDataEvent, deviceTelemetryEvent, manifoldOnlineEvent } from './utils/realtimeEvents';
 import { forceHttps, secureCookieFlags, securityHeaders } from './middleware/securityHeaders';
 import { socketAuth } from './middleware/socketAuth';
 import crypto from 'crypto';
@@ -56,7 +57,8 @@ import { controllerAlarmEngine } from './services/controllerAlarmEngine';
 import { isSmtpConfigured, sendAlarmEmail } from './services/emailService';
 import { createControllerAcl, applyControllerAcl } from './services/mqttAcl';
 import { internalBrokerHost, mqttAnonymousPolicy, mqttBindHost, verifyDeviceLogin } from './services/mqttBrokerPolicy';
-import { createCorsOriginCheck } from './utils/corsPolicy';
+import { createCorsOriginCheck, socketCorsOptions } from './utils/corsPolicy';
+import { healthHandler } from './routes/health';
 import { attachControllerPresence } from './services/controllerPresence';
 import { readMqttTlsConfig, startMqttTlsListener } from './services/mqttTlsListener';
 import { registerControllerSocketHandlers } from './sockets/controllerSocket';
@@ -84,11 +86,11 @@ console.log(`Starting server in ${config.nodeEnv} mode...`);
 
 const app = express();
 const httpServer = createServer(app);
+// Same origin check as the Express API (utils/corsPolicy.ts): www / configured preview origins work
+// for the long-polling transport, and an unlisted origin is refused server-side, which also covers
+// the WebSocket upgrade (browsers apply no CORS to WebSockets).
 const io = new Server(httpServer, {
-  cors: {
-    origin: config.frontendUrl || 'http://localhost:4000',
-    methods: ['GET', 'POST']
-  }
+  cors: socketCorsOptions(process.env, isProduction),
 });
 
 // Middleware - CORS configuration
@@ -123,28 +125,16 @@ app.use('/api/controllers/bootstrap', bootstrapRoutes);
 app.use('/api/controllers/bulk-import', express.json({ limit: '1mb' }));
 
 // Health check endpoint BEFORE CORS (for Railway/load balancers without Origin header)
-app.get('/api/health', async (req, res) => {
-  let mqttConnected = false;
-  if (config.mqttMode === 'aws') {
-    mqttConnected = awsIotService.isConnected();
-  } else if (config.mqttMode === 'cloud') {
-    mqttConnected = cloudMqttClient?.connected ?? false;
-  } else {
-    const mqttClientInstance = app.get('mqttClient');
-    mqttConnected = mqttClientInstance?.connected ?? false;
-  }
-
-  res.json({
-    status: 'ok',
-    timestamp: new Date().toISOString(),
-    environment: config.nodeEnv,
-    services: {
-      database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
-      mqtt: mqttConnected ? 'connected' : 'disconnected'
-    },
-    version: process.env.npm_package_version || '1.0.0'
-  });
-});
+// Also reports the 4G controller switches (read-only booleans, routes/health.ts).
+app.get('/api/health', healthHandler({
+  environment: config.nodeEnv,
+  databaseConnected: () => mongoose.connection.readyState === 1,
+  mqttConnected: () => {
+    if (config.mqttMode === 'aws') return awsIotService.isConnected();
+    if (config.mqttMode === 'cloud') return cloudMqttClient?.connected ?? false;
+    return Boolean(app.get('mqttClient')?.connected);
+  },
+}));
 
 app.use(cors(corsOptions));
 app.use(express.json());
@@ -290,25 +280,25 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
               rssi,
             }).catch((e: unknown) => console.error('DeviceData save error:', e));
 
-            // Emit to device-specific room (SCADA page) and global fallback
-            const scadaPayload = {
-              deviceId:  updatedDevice._id,
-              pressure,
-              relays,
-              inputs,
-              setpoint,
-              rssi,
-              temperature,
-              humidity,
-              value,
-              timestamp: new Date(),
-            };
-            io.to(`device_${updatedDevice._id}`).emit('deviceData', scadaPayload);
-            // Owner-only (ownership-checked device room); previously broadcast to every socket.
-            io.to(`device_${updatedDevice._id}`).emit('deviceData', {
-              deviceId: updatedDevice._id,
-              data: { temperature, humidity, value, timestamp: new Date() }
-            });
+            // One deviceData event per message to the owner-only device room: the flat SCADA fields
+            // and `data` (utils/realtimeEvents.ts). It used to be two events in two shapes, which
+            // crashed listeners expecting the other one.
+            const receivedAt = new Date();
+            const devId = String(updatedDevice._id);
+            io.to(`device_${devId}`).emit('deviceData', deviceDataEvent(devId, {
+              pressure, relays, inputs, setpoint, rssi, temperature, humidity, value,
+            }, receivedAt));
+
+            // Sensor readings for the SCADA, manifold and console screens: the device room and, when
+            // the device drives a manifold, that manifold's room (named after its code).
+            try {
+              const linked = await Manifold.findOne({ esp32DeviceId: updatedDevice._id }).select('manifoldId');
+              const code = linked?.manifoldId ? String(linked.manifoldId) : undefined;
+              const target = code ? io.to(`device_${devId}`).to(`manifold-${code}`) : io.to(`device_${devId}`);
+              target.emit('deviceTelemetry', deviceTelemetryEvent(devId, data, receivedAt, code));
+            } catch (telemetryErr) {
+              console.error('deviceTelemetry emit error:', telemetryErr);
+            }
 
             // Also update linked NetworkDevice (Wi-Fi) and emit to room
             try {
@@ -419,7 +409,7 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
           { new: true }
         );
         if (manifold) {
-          io.to(`manifold-${manifoldId}`).emit('manifoldOnline', { manifoldId, isOnline, timestamp: new Date() });
+          io.to(`manifold-${manifoldId}`).emit('manifoldOnline', manifoldOnlineEvent(manifoldId, isOnline));
         }
       } else if (type === 'ack') {
         const { commandId } = JSON.parse(message.toString());

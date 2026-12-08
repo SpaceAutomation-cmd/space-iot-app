@@ -1,4 +1,5 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
+import { API_BASE_URL } from '@/lib/config';
 
 export type SystemMode = 'single' | 'team';
 export type AdminAccessMode = 'super' | 'rbac';
@@ -21,8 +22,7 @@ export const fetchSystemConfig = createAsyncThunk(
   'config/fetch',
   async (_, { rejectWithValue }) => {
     try {
-      const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
-      const res = await fetch(`${apiBase}/api/admin/config`);
+      const res = await fetch(`${API_BASE_URL}/api/admin/config`);
       const data = await res.json();
       if (!res.ok) return rejectWithValue('Failed');
       return data.config as { mode: SystemMode; adminAccessMode?: AdminAccessMode; companyName?: string };

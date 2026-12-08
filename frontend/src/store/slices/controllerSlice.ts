@@ -151,10 +151,23 @@ export interface ControllerHistoryState {
   error: ControllerApiError | null;
 }
 
+/**
+ * Server-wide 4G controller switches (audit P1-7), from GET /api/controllers and
+ * GET /api/controllers/:id. null = not reported yet. Read-only booleans; they only explain the UI
+ * (ControllerConfigBanner), the backend enforces them.
+ */
+export interface ControllerFeatureFlags {
+  /** False: the backend does not receive controller telemetry, so every controller shows offline. */
+  controllerMqttSubscribe: boolean | null;
+  /** False: CONTROLLER_COMMANDS_ENABLED is off, so output commands are refused. */
+  controllerCommandsEnabled: boolean | null;
+}
+
 interface ControllerState {
   entries: ControllerListEntry[];
   thresholds: ControllerThresholds;
   brokerConnected: boolean | null;
+  featureFlags: ControllerFeatureFlags;
   loading: boolean;
   loaded: boolean;
   error: ControllerApiError | null;
@@ -199,6 +212,7 @@ const initialState: ControllerState = {
   entries: [],
   thresholds: DEFAULT_THRESHOLDS,
   brokerConnected: null,
+  featureFlags: { controllerMqttSubscribe: null, controllerCommandsEnabled: null },
   loading: false,
   loaded: false,
   error: null,
@@ -361,6 +375,17 @@ export const jsonHeaders = (): Record<string, string> => ({ 'Content-Type': 'app
 interface ListResponse {
   controllers: Array<{ device: ControllerDevice; live: ControllerLiveSnapshot }>;
   thresholds?: Partial<ControllerThresholds>;
+  controllerMqttSubscribe?: unknown;
+  controllerCommandsEnabled?: unknown;
+}
+
+/** Copies only the two booleans; anything else (missing, non-boolean) keeps the previous value. */
+export function pickFeatureFlags(r: unknown, previous: ControllerFeatureFlags): ControllerFeatureFlags {
+  const x = r && typeof r === 'object' ? (r as Record<string, unknown>) : {};
+  return {
+    controllerMqttSubscribe: typeof x.controllerMqttSubscribe === 'boolean' ? x.controllerMqttSubscribe : previous.controllerMqttSubscribe,
+    controllerCommandsEnabled: typeof x.controllerCommandsEnabled === 'boolean' ? x.controllerCommandsEnabled : previous.controllerCommandsEnabled,
+  };
 }
 
 export const fetchControllers = createAsyncThunk<
@@ -388,6 +413,8 @@ interface DetailResponse {
   controller: ControllerDevice;
   live: ControllerLiveSnapshot;
   thresholds?: Partial<ControllerThresholds>;
+  controllerMqttSubscribe?: unknown;
+  controllerCommandsEnabled?: unknown;
   // pendingCommands, topics, mqttMode are present in the response but intentionally unused.
 }
 
@@ -640,6 +667,7 @@ const controllerSlice = createSlice({
         const previous = new Map(state.entries.map((e) => [e.device._id, e]));
         state.entries = response.controllers.map(({ device, live }) => toEntry(device, live, anchorMono, previous.get(String(device._id))));
         state.thresholds = pickThresholds(response.thresholds);
+        state.featureFlags = pickFeatureFlags(response, state.featureFlags);
         state.brokerConnected = response.controllers[0]?.live.brokerConnected ?? state.brokerConnected;
         state.loading = false;
         state.loaded = true;
@@ -665,6 +693,7 @@ const controllerSlice = createSlice({
         const entry = toEntry(response.controller, response.live, anchorMono, i >= 0 ? state.entries[i] : undefined);
         if (i >= 0) state.entries[i] = entry; else state.entries.push(entry);
         if (response.thresholds) state.thresholds = pickThresholds(response.thresholds);
+        state.featureFlags = pickFeatureFlags(response, state.featureFlags);
         state.brokerConnected = entry.live.brokerConnected;
         state.detail = { id, loading: false, loaded: true, error: null, lastLoadedAt: loadedAt };
       })

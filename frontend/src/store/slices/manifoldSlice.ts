@@ -156,8 +156,8 @@ interface Manifold {
 export interface DeviceSensorData {
   deviceId: string;       // matches manifold's esp32DeviceId (_id or string)
   receivedAt: string;     // ISO timestamp of uplink arrival
-  pt1: number | null;     // Pressure Transducer 1 reading (converted to PSI)
-  pt2: number | null;     // Pressure Transducer 2 reading (converted to PSI)
+  pt1: number | null;     // Pressure Transducer 1 reading (ESP32 `pressure` arrives here as pt1)
+  pt2: number | null;     // Pressure Transducer 2 reading
   battery: number | null; // Battery % or voltage (0–100 or V)
   solar: number | null;   // Solar input reading
   tamper: boolean;        // Tamper switch state
@@ -171,6 +171,8 @@ interface ManifoldState {
   valves: { [manifoldId: string]: Valve[] };
   components: { [manifoldId: string]: Component[] };
   sensorData: { [deviceId: string]: DeviceSensorData };
+  /** Last `commandAcknowledged` socket event (manifold-{code} room). */
+  lastCommandAck: { commandId: string; manifoldId: string; at: string } | null;
   loading: boolean;
   error: string | null;
 }
@@ -181,6 +183,7 @@ const initialState: ManifoldState = {
   valves: {},
   components: {},
   sensorData: {},
+  lastCommandAck: null,
   loading: false,
   error: null,
 };
@@ -534,7 +537,8 @@ const manifoldSlice = createSlice({
       state.selectedManifold = action.payload;
     },
     updateValveStatus: (state, action) => {
-      const { manifoldId, valves: valveUpdates } = action.payload;
+      const { manifoldId, valves: valveUpdates } = action.payload ?? {};
+      if (!manifoldId || !Array.isArray(valveUpdates)) return;
       const manifoldKey =
         Object.keys(state.valves).find((key) => {
           const manifold = state.manifolds.find((m) => m._id === key);
@@ -562,8 +566,10 @@ const manifoldSlice = createSlice({
         state.selectedManifold.updatedAt = new Date().toISOString();
       }
     },
-    updateManifoldStatus: (state, action) => {
-      const { manifoldId, status } = action.payload;
+    // Accepts the `manifoldOnline` socket payload as is: { manifoldId, isOnline, status? }.
+    updateManifoldStatus: (state, action: PayloadAction<{ manifoldId: string; status?: Manifold['status']; isOnline?: boolean }>) => {
+      const { manifoldId } = action.payload;
+      const status = action.payload.status ?? (action.payload.isOnline ? 'Active' : 'Offline');
       const manifold = state.manifolds.find((m) => m.manifoldId === manifoldId);
       if (manifold) {
         manifold.status = status;
@@ -575,10 +581,9 @@ const manifoldSlice = createSlice({
         state.selectedManifold.status = status;
       }
     },
-    commandAcknowledged: (state, action) => {
-      const { commandId, manifoldId } = action.payload;
-      // Could track command acknowledgments if needed
-      console.log(`Command ${commandId} acknowledged for manifold ${manifoldId}`);
+    commandAcknowledged: (state, action: PayloadAction<{ commandId: string; manifoldId: string; timestamp?: string }>) => {
+      const { commandId, manifoldId, timestamp } = action.payload;
+      state.lastCommandAck = { commandId, manifoldId, at: timestamp ?? new Date().toISOString() };
     },
     updateDeviceSensorData: (state, action: PayloadAction<DeviceSensorData>) => {
       state.sensorData[action.payload.deviceId] = action.payload;

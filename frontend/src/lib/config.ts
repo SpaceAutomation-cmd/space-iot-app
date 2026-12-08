@@ -1,6 +1,11 @@
 // API URLs and configuration
 // Production: https://api.spaceautotech.com
 // Development: http://localhost:5000
+//
+// NEXT_PUBLIC_API_URL is inlined at build time. The localhost fallback only serves `next dev` and
+// local/isolated test builds: `next build` refuses to run without it unless
+// ALLOW_LOCALHOST_API_FALLBACK=true (see assertProductionApiUrl in next.config.js), so a deployed
+// bundle never silently calls http://localhost:5000. Use this constant; don't repeat the fallback.
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
 // Check if running in production

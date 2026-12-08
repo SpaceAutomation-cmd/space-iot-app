@@ -42,6 +42,7 @@ import { verifySecret } from './controllerCredentials';
 import { InterlockHit, evaluateInterlocks, needsAlarmState, normalizeRules } from './controllerInterlocks';
 import { Alarm } from '../models/Alarm';
 import type { AlarmSourceContext } from './controllerAlarmEngine';
+import { controllerSubscriptionEnabled } from './controllerSubscription';
 
 /**
  * Local-broker credential check for a controller login. Returns a reason category only (for
@@ -77,6 +78,22 @@ export interface UnattributedAuthFailureStats {
 }
 
 export const commandsEnabled = (): boolean => process.env.CONTROLLER_COMMANDS_ENABLED === 'true';
+
+/**
+ * The two 4G controller switches, as read-only booleans for GET /api/health and the controller list
+ * (audit P1-7). No configuration values, only whether each feature is on:
+ *  - controllerMqttSubscribe: controller state reaches this backend. Always true while this process
+ *    runs the in-process (local) broker, which sees every publish; on an external broker (cloud / AWS
+ *    or the local fallback) only with CONTROLLER_MQTT_SUBSCRIBE=true. False → every controller shows
+ *    offline because no telemetry arrives.
+ *  - controllerCommandsEnabled: CONTROLLER_COMMANDS_ENABLED=true. False → commands are refused.
+ */
+export function controllerFeatureFlags(): { controllerMqttSubscribe: boolean; controllerCommandsEnabled: boolean } {
+  return {
+    controllerMqttSubscribe: controllerService.isPresenceSupported() || controllerSubscriptionEnabled(),
+    controllerCommandsEnabled: commandsEnabled(),
+  };
+}
 
 export interface ControllerServiceDeps {
   /** Publish a command payload. Must reject if it could not be handed to the broker. */

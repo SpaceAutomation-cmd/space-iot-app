@@ -40,7 +40,7 @@ import { Site } from '../models/Site';
 import { User } from '../models/User';
 import { ActivityLog } from '../models/ActivityLog';
 import { generateControllerId, generateMqttPassword, hashSecret } from '../services/controllerCredentials';
-import { controllerService, ControllerServiceError, publicCommand } from '../services/controllerService';
+import { controllerService, ControllerServiceError, controllerFeatureFlags, publicCommand } from '../services/controllerService';
 import { logActivity } from '../utils/logActivity';
 
 type MqttMode = 'local' | 'aws' | 'cloud';
@@ -328,6 +328,8 @@ export const listControllers = async (req: Request, res: Response) => {
     res.json({
       controllers: devices.map((d: any) => ({ device: publicDevice(d), live: controllerService.snapshot(d) })),
       thresholds: THRESHOLDS,
+      // Audit P1-7: read-only switches so the screens can explain "all offline" / "commands disabled".
+      ...controllerFeatureFlags(),
     });
   } catch (error) {
     console.error('listControllers error:', error);
@@ -995,6 +997,7 @@ export const getController =async (req: Request, res: Response) => {
       mqttMode: mqttMode(),
       pendingCommands: pending.map(publicCommand),
       thresholds: THRESHOLDS,
+      ...controllerFeatureFlags(),
     });
   } catch (error) {
     console.error('getController error:', error);

@@ -17,6 +17,7 @@ import { RootState, AppDispatch } from '@/store/store';
 import { fetchSystemConfig, setMode, setAdminAccessMode, SystemMode, AdminAccessMode } from '@/store/slices/configSlice';
 import { API_BASE_URL, API_ENDPOINTS } from '@/lib/config';
 import { apiFetch } from '@/lib/apiFetch';
+import { describeFailedLoads } from '@/lib/failedLoads';
 import {
   Users, Crown, RefreshCw, Shield, ToggleLeft, ToggleRight,
   Search, AlertTriangle, CheckCircle, Loader2, Plus, X,
@@ -1185,6 +1186,9 @@ export default function AdminPage() {
       if (statsRes.ok) { const d = await statsRes.json(); setStats(d.stats ?? null); }
       if (rolesRes.ok) { const d = await rolesRes.json(); setDynamicRoles(d.roles ?? []); }
       if (teamsRes.ok) { const d = await teamsRes.json(); setTeams(d.teams ?? []); }
+      // A refused or failing request used to leave its list silently empty (audit P3).
+      const failed = describeFailedLoads([['users', usersRes], ['stats', statsRes], ['roles', rolesRes], ['teams', teamsRes]]);
+      if (failed) showToast(`Could not load ${failed}`, 'error');
     } catch {
       showToast('Failed to load data', 'error');
     } finally {
@@ -1199,6 +1203,7 @@ export default function AdminPage() {
       if (module) params.set('module', module);
       const res = await apiFetch(`${API_ENDPOINTS.ACTIVITY_LOGS}?${params}`, { headers: JSON_HEADERS });
       if (res.ok) { const d = await res.json(); setActivityLogs(d.logs ?? []); }
+      else showToast(`Could not load activity logs (${res.status})`, 'error');
     } catch {
       showToast('Failed to load activity logs', 'error');
     } finally {
@@ -1232,6 +1237,8 @@ export default function AdminPage() {
         });
         setAdminGateways(allGateways);
       }
+      const failed = describeFailedLoads([['devices', devRes], ['network devices', netRes], ['TTN applications', appsRes]]);
+      if (failed) showToast(`Could not load ${failed}`, 'error');
     } catch {
       showToast('Failed to load infrastructure data', 'error');
     } finally {

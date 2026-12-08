@@ -37,7 +37,8 @@ describe('Ground Monitoring', () => {
   });
 
   test('next.config.js: everything stays DENY except /ground-monitoring/*, which only this origin may frame', async () => {
-    const config = require('../next.config.js');
+    // next.config.js exports the function form (phase-aware API URL check); dev phase = plain config.
+    const config = require('../next.config.js')('phase-development-server');
     const rules = await config.headers();
     const valueFor = (source, key) => rules.find((r) => r.source === source)?.headers.find((h) => h.key === key)?.value;
     assert.equal(valueFor('/:path((?!ground-monitoring/).*)', 'X-Frame-Options'), 'DENY');

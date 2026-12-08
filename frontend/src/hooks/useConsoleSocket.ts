@@ -176,9 +176,29 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
       dispatchForWidgets(data.data);
     };
 
-    // Manifold telemetry: { deviceId, data: { pt1, pt2, battery, solar, tamper, rssi, snr } }
-    const handleDeviceTelemetry = (data: { data: Record<string, unknown> }) => {
-      dispatchForWidgets(data.data);
+    // Manifold telemetry (backend utils/realtimeEvents.ts): flat
+    // { deviceId, manifoldId?, receivedAt, pt1, pt2, battery, solar, tamper, rssi, snr }.
+    // A nested { data: {...} } payload is still accepted.
+    const handleDeviceTelemetry = (data: Record<string, unknown>) => {
+      if (data.data && typeof data.data === 'object') {
+        dispatchForWidgets(data.data as Record<string, unknown>);
+        return;
+      }
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      const { deviceId, manifoldId, receivedAt, ...values } = data;
+      dispatchForWidgets(values);
+    };
+
+    // Manifold online/offline: { manifoldId, isOnline, status: 'Active'|'Offline' }
+    const handleManifoldOnline = (data: { isOnline: boolean; status?: string }) => {
+      dispatchForWidgets({ online: data.isOnline, status: data.status ?? (data.isOnline ? 'Active' : 'Offline') });
+    };
+
+    // Wi-Fi / GSM device status: { deviceId, status: 'online'|'offline' }
+    const handleNetworkDeviceStatus = (data: { deviceId: string; status: string }) => {
+      if (deviceRef.deviceType !== 'wifi') return;
+      if (deviceRef.deviceId && String(data.deviceId) !== deviceRef.deviceId) return;
+      dispatchForWidgets({ status: data.status });
     };
 
     // Manifold status: { manifoldId, valves: [...] }
@@ -186,11 +206,14 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
       dispatchForWidgets({ valves: data.valves });
     };
 
-    // Generic MQTT: { deviceId, data: { temperature, humidity, value, ... } }
-    const handleDeviceData = (data: { deviceId: string; data: Record<string, unknown> }) => {
+    // Generic MQTT: { deviceId, pressure, relays, inputs, setpoint, rssi, temperature, humidity, value,
+    // timestamp, data: { temperature, humidity, value, timestamp } }. Widgets see the flat fields too.
+    const handleDeviceData = (data: { deviceId: string; data?: Record<string, unknown> } & Record<string, unknown>) => {
       if (deviceRef.deviceType !== 'mqtt') return;
-      if (deviceRef.deviceId && data.deviceId !== deviceRef.deviceId) return;
-      dispatchForWidgets(data.data);
+      if (deviceRef.deviceId && String(data.deviceId) !== deviceRef.deviceId) return;
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      const { deviceId, data: nested, ...flat } = data;
+      dispatchForWidgets({ ...flat, ...(nested ?? {}) });
     };
 
     // MQTT device status: { deviceId, status: 'online'|'offline' }
@@ -204,6 +227,8 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
     socket.on('networkDeviceData',   handleNetworkDeviceData);
     socket.on('deviceTelemetry',     handleDeviceTelemetry);
     socket.on('manifoldStatus',      handleManifoldStatus);
+    socket.on('manifoldOnline',      handleManifoldOnline);
+    socket.on('networkDeviceStatus', handleNetworkDeviceStatus);
     socket.on('deviceData',          handleDeviceData);
     socket.on('deviceStatus',        handleDeviceStatus);
 
@@ -212,6 +237,8 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
       socket.off('networkDeviceData',   handleNetworkDeviceData);
       socket.off('deviceTelemetry',     handleDeviceTelemetry);
       socket.off('manifoldStatus',      handleManifoldStatus);
+      socket.off('manifoldOnline',      handleManifoldOnline);
+      socket.off('networkDeviceStatus', handleNetworkDeviceStatus);
       socket.off('deviceData',          handleDeviceData);
       socket.off('deviceStatus',        handleDeviceStatus);
       socket.off('connect',             rejoin);

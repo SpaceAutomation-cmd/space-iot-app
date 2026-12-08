@@ -14,8 +14,8 @@ interface AuthGuardProps {
 // Routes that require authentication (logged-out visitors are sent to /login?redirect=…)
 const protectedRoutes = ['/dashboard', '/devices', '/manifolds', '/device', '/ttn', '/scada', '/oms', '/reports', '/sld', '/command-area-map', '/admin', '/tickets', '/documents', '/settings', '/onboarding', '/console'];
 
-// Routes that are only accessible to admins
-const adminOnlyRoutes = ['/admin'];
+// Admin access is not decided here: the Admin Panel checks the role/page itself and the backend
+// enforces it on every /api/admin request. (An unused admin-only route list was removed, audit P3.)
 
 // Routes that should redirect to dashboard if already authenticated
 const authRoutes = ['/login', '/register'];
@@ -35,7 +35,6 @@ export function AuthGuard({ children }: AuthGuardProps) {
   const validatedTokenRef = useRef<string | null>(null);
 
   const isProtectedRoute = protectedRoutes.some(route => pathname?.startsWith(route));
-  const isAdminRoute = adminOnlyRoutes.some(route => pathname?.startsWith(route));
   const isAuthRoute = authRoutes.some(route => pathname?.startsWith(route));
   const isBypassRoute = bypassRoutes.some(route => pathname?.startsWith(route));
 
@@ -79,7 +78,7 @@ export function AuthGuard({ children }: AuthGuardProps) {
     else if (isAuthRoute && storedToken && user) {
       router.push('/dashboard');
     }
-  }, [isAuthenticated, isProtectedRoute, isAdminRoute, isAuthRoute, isBypassRoute, token, pathname, router, loading, isInitialized, user]);
+  }, [isAuthenticated, isProtectedRoute, isAuthRoute, isBypassRoute, token, pathname, router, loading, isInitialized, user]);
 
   // Show nothing while initializing to prevent flash
   if (!isInitialized && isProtectedRoute) {

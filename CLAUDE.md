@@ -21,7 +21,7 @@ npm run start      # Production server on 0.0.0.0:4000
 npm run lint       # ESLint check
 ```
 
-No test suite exists — `npm test` in backend is a placeholder that exits 1.
+Tests: `npm test` in `backend` (node:test + ts-node, `src/__tests__/`, in-memory models via `helpers/memoryModel.ts`) and in `frontend` (`tests/*.test.mjs`). Frontend components can run without a DOM through `tests/helpers/componentHarness.mjs` + `hookRuntime.mjs` (real hooks and Redux store, stubbed fetch, `fakeSocket.mjs`).
 
 ### Default ports
 - Frontend: `http://localhost:4000`
@@ -54,6 +54,10 @@ docs/       Architecture and deployment docs
 - `gsm/{deviceId}/online|data|location` — GSM devices
 
 **Real-time flow:** MQTT message → handler in `server.ts` → Socket.io emit to room → frontend `useSocket*` hook.
+- Payloads of `deviceData`, `deviceTelemetry`, `manifoldOnline` and `controlAck` come from `utils/realtimeEvents.ts`. Change the shape there and in every listener.
+- Manifold rooms are `manifold-{CODE}` (`manifold.manifoldId`, not the document `_id`); clients join with the code.
+- Socket.IO CORS uses the same origin check as Express (`socketCorsOptions` in `utils/corsPolicy.ts`).
+- `frontend/tests/batch3.test.mjs` fails if a screen listens to an event the backend never emits.
 
 **Key services:**
 - `services/ttnService.ts` — The Things Network REST API
@@ -143,6 +147,7 @@ AWS_IOT_CERT_PATH, AWS_IOT_KEY_PATH, AWS_IOT_CA_PATH
 MQTT_BROKER_URL, MQTT_USERNAME, MQTT_PASSWORD  # if MQTT_MODE=cloud
 GOOGLE_CLIENT_ID, AUTH_GOOGLE_SECRET
 ENCRYPTION_KEY                         # for WiFiConfig encryption
+CONTROLLER_MQTT_SUBSCRIBE, CONTROLLER_COMMANDS_ENABLED  # 4G controllers ('true' to enable); reported as booleans by GET /api/health and /api/controllers
 ```
 
 **Frontend (`.env.local`):**
@@ -150,9 +155,12 @@ ENCRYPTION_KEY                         # for WiFiConfig encryption
 NEXT_PUBLIC_API_URL       # Backend base URL (proxied via vercel.json in production)
 NEXT_PUBLIC_GOOGLE_CLIENT_ID
 NEXT_PUBLIC_SITE_URL
+ALLOW_LOCALHOST_API_FALLBACK  # 'true' only for local/isolated test builds
 ```
 
 **Important:** `AUTH_GOOGLE_SECRET` must never appear in frontend env files.
+
+**Build check:** `next build` fails unless `NEXT_PUBLIC_API_URL` is an absolute http(s) URL (`assertProductionApiUrl` in `next.config.js`). Set it for Vercel Production and Preview. Local or isolated builds pass `ALLOW_LOCALHOST_API_FALLBACK=true` instead. Only `src/lib/config.ts` holds the `http://localhost:5000` fallback.
 
 ---
 

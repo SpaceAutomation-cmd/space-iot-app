@@ -48,6 +48,7 @@ import { AnalogPanel } from '@/components/controllers/detail/AnalogPanel';
 import { AiHistoryChart, AiLiveTrend } from '@/components/controllers/detail/AiTrendCharts';
 import { DioHistoryStrip } from '@/components/controllers/detail/DioHistoryStrip';
 import { ControllerDetailSkeleton, DeviceInfoPanel, DiagnosticsPanel } from '@/components/controllers/detail/InfoPanels';
+import { ControllerConfigBanner } from '@/components/controllers/ControllerConfigBanner';
 import { CommandHistoryPanel } from '@/components/controllers/detail/CommandHistoryPanel';
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
@@ -314,6 +315,9 @@ function ControllerDetail({ id }: { id: string }) {
           </button>
         </div>
       </div>
+
+      {/* Server switches (audit P1-7): why the link reads offline / outputs are refused. */}
+      <ControllerConfigBanner />
 
       <ControllerDetailHeader
         name={entry.device.name}

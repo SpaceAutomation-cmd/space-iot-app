@@ -148,6 +148,207 @@ function SectionLabel({ label, collapsed }: { label: string; collapsed: boolean 
   );
 }
 
+// ─── Sidebar body ───────────────────────────────────────────────────────────────
+
+/**
+ * Logo, navigation and user footer, shared by the desktop aside and the mobile drawer. Defined at
+ * module level (audit P2-6): as a component created inside AppSidebar it was a new component type
+ * on every render, so React unmounted and remounted the whole sidebar (losing focus, scroll
+ * position and running the layout animations again) each time AppSidebar re-rendered.
+ */
+interface SidebarInnerProps {
+  isMobile?: boolean;
+  /** Desktop collapse state; the mobile drawer is never collapsed. */
+  collapsed: boolean;
+  primary: NavEntry[];
+  secondary: NavEntry[];
+  showAdmin: boolean;
+  isActive: (href: string) => boolean;
+  user: RootState['auth']['user'];
+  onClose: () => void;
+  onLogout: () => void;
+}
+
+function SidebarInner({ isMobile = false, collapsed, primary, secondary, showAdmin, isActive, user, onClose, onLogout }: SidebarInnerProps) {
+  const initials = user
+    ? (user.name
+        ? user.name.split(' ').slice(0, 2).map((n: string) => n[0]).join('').toUpperCase()
+        : user.email?.[0]?.toUpperCase() ?? '?')
+    : '?';
+
+  const roleLabel = (user?.role as string | undefined) ?? 'operator';
+  const roleColor =
+    roleLabel === 'super_admin' ? 'text-purple-700 dark:text-purple-400 bg-purple-500/10 border-purple-500/20' :
+    roleLabel === 'admin'       ? 'text-red-700 dark:text-red-400 bg-red-500/10 border-red-500/20' :
+    roleLabel === 'engineer'    ? 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/20' :
+                                  'text-sky-700 dark:text-sky-400 bg-sky-500/10 border-sky-500/20';
+
+  const isCollapsed = collapsed && !isMobile;
+  const idPrefix = isMobile ? 'mob' : 'desk';
+  return (
+    <div className="flex flex-col h-full">
+
+      {/* ── Logo ─────────────────────────────────────────── */}
+      <div className={`flex items-center h-14 border-b border-border/40 shrink-0 ${isCollapsed ? 'justify-center px-3' : 'px-4 gap-3'}`}>
+        {/* Icon */}
+        <div className="relative shrink-0">
+          <Image src="/icon.png" alt="Space IoT" width={32} height={32} className="w-8 h-8 rounded-xl object-contain" />
+        </div>
+
+        <AnimatePresence initial={false}>
+          {!isCollapsed && (
+            <motion.div
+              key="brand"
+              initial={{ opacity: 0, x: -8 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -8 }}
+              transition={{ duration: 0.18 }}
+              className="min-w-0 flex-1"
+            >
+              <p className="font-display font-bold text-base leading-none tracking-wide">
+                <span className="text-foreground">Space</span>
+                <span className="text-cyan-600 dark:text-[#00e5ff]">IoT</span>
+              </p>
+              <p className="text-[9px] text-muted-foreground/40 mt-0.5 font-data tracking-[2px] uppercase">Platform</p>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Mobile close */}
+        {isMobile && (
+          <button
+            onClick={onClose}
+            className="ml-auto p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors shrink-0"
+            aria-label="Close sidebar menu"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+
+      {/* ── Nav ──────────────────────────────────────────── */}
+      <nav
+        className={`flex-1 min-h-0 overflow-y-auto py-2 space-y-0.5 ${isCollapsed ? 'px-2' : 'px-2'}`}
+        style={{ scrollbarWidth: 'none' }}
+      >
+        {primary.map(item => (
+          <NavItem
+            key={item.href}
+            href={item.href}
+            icon={item.icon}
+            label={item.label}
+            collapsed={isCollapsed}
+            active={isActive(item.href)}
+            idPrefix={idPrefix}
+          />
+        ))}
+
+        {secondary.length > 0 && (
+          <>
+            <SectionLabel label="Management" collapsed={isCollapsed} />
+            {secondary.map(item => (
+              <NavItem
+                key={item.href}
+                href={item.href}
+                icon={item.icon}
+                label={item.label}
+                collapsed={isCollapsed}
+                active={isActive(item.href)}
+                idPrefix={idPrefix}
+              />
+            ))}
+          </>
+        )}
+
+        {showAdmin && (
+          <>
+            <SectionLabel label="System" collapsed={isCollapsed} />
+            <NavItem
+              href="/admin"
+              icon={ShieldAlert}
+              label="Admin"
+              collapsed={isCollapsed}
+              active={isActive('/admin')}
+              variant="danger"
+              idPrefix={idPrefix}
+            />
+          </>
+        )}
+      </nav>
+
+      {/* ── Footer ───────────────────────────────────────── */}
+      <div className={`border-t border-border/40 shrink-0 ${isCollapsed ? 'p-2 space-y-1.5' : 'p-3 space-y-2'}`}>
+
+        {/* User card (expanded) */}
+        <AnimatePresence initial={false}>
+          {!isCollapsed && user && (
+            <motion.div
+              key="user-card"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={{ duration: 0.18 }}
+              className="overflow-hidden"
+            >
+              <div className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl bg-muted/30 border border-border/30">
+                {/* Avatar */}
+                <div
+                  className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 text-xs font-bold text-white"
+                  style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
+                >
+                  {initials}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold truncate leading-tight text-foreground">
+                    {user.name || user.email}
+                  </p>
+                  <span className={`inline-flex items-center mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-semibold border capitalize ${roleColor}`}>
+                    {ROLE_LABELS[roleLabel] ?? roleLabel}
+                  </span>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Collapsed avatar */}
+        {isCollapsed && user && (
+          <div className="flex justify-center">
+            <div
+              className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-white cursor-default"
+              style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
+              title={user.name || user.email}
+            >
+              {initials}
+            </div>
+          </div>
+        )}
+
+        {/* Actions row */}
+        <div className={`flex items-center ${isCollapsed ? 'flex-col gap-1' : 'gap-1'}`}>
+          <ThemeToggle />
+          <Link
+            href="/settings"
+            title="Settings"
+            aria-label="Settings"
+            className="p-2 rounded-xl text-muted-foreground/60 hover:text-foreground hover:bg-muted/60 transition-colors"
+          >
+            <Settings style={{ width: 15, height: 15 }} />
+          </Link>
+          <button
+            onClick={onLogout}
+            title="Sign out"
+            aria-label="Sign out"
+            className={`p-2 rounded-xl text-muted-foreground/60 hover:text-red-400 hover:bg-red-500/10 transition-colors ${isCollapsed ? '' : 'ml-auto'}`}
+          >
+            <LogOut style={{ width: 15, height: 15 }} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ─── Sidebar ──────────────────────────────────────────────────────────────────
 
 /**
@@ -200,184 +401,9 @@ export function AppSidebar() {
   const visiblePrimary = PRIMARY_NAV.filter(canSee);
   const visibleSecondary = SECONDARY_NAV.filter(canSee);
 
-  const initials = user
-    ? (user.name
-        ? user.name.split(' ').slice(0, 2).map((n: string) => n[0]).join('').toUpperCase()
-        : user.email?.[0]?.toUpperCase() ?? '?')
-    : '?';
-
-  const roleLabel = (user?.role as string | undefined) ?? 'operator';
-  const roleColor =
-    roleLabel === 'super_admin' ? 'text-purple-700 dark:text-purple-400 bg-purple-500/10 border-purple-500/20' :
-    roleLabel === 'admin'       ? 'text-red-700 dark:text-red-400 bg-red-500/10 border-red-500/20' :
-    roleLabel === 'engineer'    ? 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/20' :
-                                  'text-sky-700 dark:text-sky-400 bg-sky-500/10 border-sky-500/20';
-
-  const SidebarInner = ({ isMobile = false }: { isMobile?: boolean }) => {
-    const isCollapsed = collapsed && !isMobile;
-    const idPrefix = isMobile ? 'mob' : 'desk';
-    return (
-      <div className="flex flex-col h-full">
-
-        {/* ── Logo ─────────────────────────────────────────── */}
-        <div className={`flex items-center h-14 border-b border-border/40 shrink-0 ${isCollapsed ? 'justify-center px-3' : 'px-4 gap-3'}`}>
-          {/* Icon */}
-          <div className="relative shrink-0">
-            <Image src="/icon.png" alt="Space IoT" width={32} height={32} className="w-8 h-8 rounded-xl object-contain" />
-          </div>
-
-          <AnimatePresence initial={false}>
-            {!isCollapsed && (
-              <motion.div
-                key="brand"
-                initial={{ opacity: 0, x: -8 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -8 }}
-                transition={{ duration: 0.18 }}
-                className="min-w-0 flex-1"
-              >
-                <p className="font-display font-bold text-base leading-none tracking-wide">
-                  <span className="text-foreground">Space</span>
-                  <span className="text-cyan-600 dark:text-[#00e5ff]">IoT</span>
-                </p>
-                <p className="text-[9px] text-muted-foreground/40 mt-0.5 font-data tracking-[2px] uppercase">Platform</p>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          {/* Mobile close */}
-          {isMobile && (
-            <button
-              onClick={() => setMobileOpen(false)}
-              className="ml-auto p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors shrink-0"
-              aria-label="Close sidebar menu"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-
-        {/* ── Nav ──────────────────────────────────────────── */}
-        <nav
-          className={`flex-1 min-h-0 overflow-y-auto py-2 space-y-0.5 ${isCollapsed ? 'px-2' : 'px-2'}`}
-          style={{ scrollbarWidth: 'none' }}
-        >
-          {visiblePrimary.map(item => (
-            <NavItem
-              key={item.href}
-              href={item.href}
-              icon={item.icon}
-              label={item.label}
-              collapsed={isCollapsed}
-              active={isActive(item.href)}
-              idPrefix={idPrefix}
-            />
-          ))}
-
-          {visibleSecondary.length > 0 && (
-            <>
-              <SectionLabel label="Management" collapsed={isCollapsed} />
-              {visibleSecondary.map(item => (
-                <NavItem
-                  key={item.href}
-                  href={item.href}
-                  icon={item.icon}
-                  label={item.label}
-                  collapsed={isCollapsed}
-                  active={isActive(item.href)}
-                  idPrefix={idPrefix}
-                />
-              ))}
-            </>
-          )}
-
-          {canAccessAdminPanel && (
-            <>
-              <SectionLabel label="System" collapsed={isCollapsed} />
-              <NavItem
-                href="/admin"
-                icon={ShieldAlert}
-                label="Admin"
-                collapsed={isCollapsed}
-                active={isActive('/admin')}
-                variant="danger"
-                idPrefix={idPrefix}
-              />
-            </>
-          )}
-        </nav>
-
-        {/* ── Footer ───────────────────────────────────────── */}
-        <div className={`border-t border-border/40 shrink-0 ${isCollapsed ? 'p-2 space-y-1.5' : 'p-3 space-y-2'}`}>
-
-          {/* User card (expanded) */}
-          <AnimatePresence initial={false}>
-            {!isCollapsed && user && (
-              <motion.div
-                key="user-card"
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.18 }}
-                className="overflow-hidden"
-              >
-                <div className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl bg-muted/30 border border-border/30">
-                  {/* Avatar */}
-                  <div
-                    className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 text-xs font-bold text-white"
-                    style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
-                  >
-                    {initials}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold truncate leading-tight text-foreground">
-                      {user.name || user.email}
-                    </p>
-                    <span className={`inline-flex items-center mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-semibold border capitalize ${roleColor}`}>
-                      {ROLE_LABELS[roleLabel] ?? roleLabel}
-                    </span>
-                  </div>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          {/* Collapsed avatar */}
-          {isCollapsed && user && (
-            <div className="flex justify-center">
-              <div
-                className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-white cursor-default"
-                style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
-                title={user.name || user.email}
-              >
-                {initials}
-              </div>
-            </div>
-          )}
-
-          {/* Actions row */}
-          <div className={`flex items-center ${isCollapsed ? 'flex-col gap-1' : 'gap-1'}`}>
-            <ThemeToggle />
-            <Link
-              href="/settings"
-              title="Settings"
-              aria-label="Settings"
-              className="p-2 rounded-xl text-muted-foreground/60 hover:text-foreground hover:bg-muted/60 transition-colors"
-            >
-              <Settings style={{ width: 15, height: 15 }} />
-            </Link>
-            <button
-              onClick={handleLogout}
-              title="Sign out"
-              aria-label="Sign out"
-              className={`p-2 rounded-xl text-muted-foreground/60 hover:text-red-400 hover:bg-red-500/10 transition-colors ${isCollapsed ? '' : 'ml-auto'}`}
-            >
-              <LogOut style={{ width: 15, height: 15 }} />
-            </button>
-          </div>
-        </div>
-      </div>
-    );
+  const innerProps = {
+    collapsed, primary: visiblePrimary, secondary: visibleSecondary, showAdmin: canAccessAdminPanel,
+    isActive, user, onClose: () => setMobileOpen(false), onLogout: handleLogout,
   };
 
   return (
@@ -391,7 +417,7 @@ export function AppSidebar() {
         transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
         style={{ minWidth: 0 }}
       >
-        <SidebarInner />
+        <SidebarInner {...innerProps} />
 
         {/* Collapse toggle */}
         <motion.button
@@ -434,7 +460,7 @@ export function AppSidebar() {
               exit={{ x: -260 }}
               transition={{ type: 'spring', damping: 28, stiffness: 280 }}
             >
-              <SidebarInner isMobile />
+              <SidebarInner {...innerProps} isMobile />
             </motion.aside>
           </>
         )}

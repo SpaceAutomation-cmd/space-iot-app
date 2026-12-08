@@ -4,9 +4,10 @@
  * Cascading Project → Plant → Site filter (Phase 2B). The selection lives in the Redux hierarchy
  * slice, so it is shared by the Dashboard and the 4G Controllers registry. Picking a project
  * narrows the plants, picking a plant narrows the sites; picking a lower level fills in the levels
- * above it. Loads the tree once if it is not loaded yet (read-only GET).
+ * above it. Loads the tree once per mount if it is not loaded yet (read-only GET). A failed load
+ * (500 / 429 / network) is not retried automatically: it shows the error with a Retry button.
  */
-import { useEffect, useId } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { Layers, X } from 'lucide-react';
 import type { AppDispatch, RootState } from '@/store/store';
@@ -19,7 +20,15 @@ export function HierarchyScopeFilter({ showUnassigned = true, className = '' }: 
   const dispatch = useDispatch<AppDispatch>();
   const { tree, loaded, loading, error, scope } = useSelector((s: RootState) => s.hierarchy);
   const id = useId();
-  useEffect(() => { if (!loaded && !loading) dispatch(fetchHierarchyTree()); }, [loaded, loading, dispatch]);
+  // Audit P2-5: at most one automatic load per mount. Keyed on `!loaded && !loading` alone, a
+  // rejected load (loaded stays false, loading drops back) re-triggered the effect immediately: a
+  // tight request loop against a failing or rate-limiting (429) API.
+  const attempted = useRef(false);
+  useEffect(() => {
+    if (attempted.current || loaded || loading) return;
+    attempted.current = true;
+    dispatch(fetchHierarchyTree());
+  }, [loaded, loading, dispatch]);
 
   const projects = tree?.projects ?? [];
   const plants = plantsFor(tree, scope.projectId);
@@ -28,7 +37,19 @@ export function HierarchyScopeFilter({ showUnassigned = true, className = '' }: 
     dispatch(hierarchyScopeChanged({ level, value: e.target.value }));
 
   if (error && !tree) {
-    return <p className={`text-xs text-muted-foreground ${className}`}>Project filter unavailable: {error.message}</p>;
+    return (
+      <p role="status" className={`flex flex-wrap items-center gap-2 text-xs text-muted-foreground ${className}`}>
+        <span>Project filter unavailable: {error.message}</span>
+        <button
+          type="button"
+          onClick={() => dispatch(fetchHierarchyTree())}
+          disabled={loading}
+          className="font-semibold underline underline-offset-2 hover:text-foreground disabled:opacity-50"
+        >
+          {loading ? 'Retrying…' : 'Retry'}
+        </button>
+      </p>
+    );
   }
   if (loaded && projects.length === 0) return null;   // nothing to filter by yet
 

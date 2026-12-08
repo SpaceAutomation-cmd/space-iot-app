@@ -846,6 +846,16 @@ export const ModernDeviceCard = ({ device }: ModernDeviceCardProps) => {
       }
     });
 
+    // The backend published a control command for this device (from this or another session):
+    // { deviceId, payload: { value } | { relay, state } | { setpoint }, timestamp }
+    socket.on('controlAck', (ack: { deviceId: string; payload?: Record<string, unknown> }) => {
+      if (ack.deviceId !== device._id || ack.payload?.value === undefined) return;
+      const value = Number(ack.payload.value);
+      if (!Number.isFinite(value)) return;
+      setLastValue(value);
+      setIsConnected(value > 0);
+    });
+
     return () => {
       socket.disconnect();
     };
