@@ -169,8 +169,15 @@ describe('PUT /api/network-devices/:id handler', () => {
 
 describe('DELETE /api/network-devices/:id', () => {
   test('operator cannot delete a controller; ordinary device deletion unchanged', async () => {
+    // Without the 4G Controllers module the controller is hidden (404, audit P2-2) ...
+    const r0 = res();
+    await deleteNetworkDevice(req(String(ctrl._id), undefined, 'operator'), r0 as any);
+    assert.equal(r0.statusCode, 404);
+    // ... and with it, the operator role still may not delete it (403).
     const r1 = res();
-    await deleteNetworkDevice(req(String(ctrl._id), undefined, 'operator'), r1 as any);
+    const withModule = req(String(ctrl._id), undefined, 'operator');
+    Object.assign(withModule.user, { permissions: ['dashboard', 'scada'], subpagePermissions: ['scada.controllers'], subpagePermissionsExplicit: true });
+    await deleteNetworkDevice(withModule, r1 as any);
     assert.equal(r1.statusCode, 403);
     assert.ok(devices.docs.some((d) => String(d._id) === String(ctrl._id)));
     const r2 = res();

@@ -1,51 +1,49 @@
 import { Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { Ticket, WorkflowStage } from '../models/Ticket';
-import { roleAllowed } from '../middleware/authorize';
+import { canActAtStage, isSafeDocumentUrl, isTicketAdmin, NEXT_STAGE, visibleStagesFor } from '../models/ticketWorkflow';
+import { containsText, pageParams, queryText } from '../utils/queryParams';
 
-// ── Workflow configuration ──────────────────────────────────────────────────
+// Workflow rules (stage order, who may act at each stage, who sees which stage) live in
+// models/ticketWorkflow.ts, shared verbatim with the frontend ticket page (audit P1-3).
+export { canActAtStage };
 
-const NEXT_STAGE: Partial<Record<WorkflowStage, WorkflowStage>> = {
-  draft:        'manager',
-  manager:      'executive',
-  executive:    'supervisor',
-  supervisor:   'billing',
-  billing:      'final_review',
-  final_review: 'completed',
-};
+// ── Visibility (audit P1-2) ─────────────────────────────────────────────────
 
-// Who can advance a ticket at each stage (admin always can; super_admin wherever admin can, see canActAtStage)
-const STAGE_ADVANCE_ROLES: Record<WorkflowStage, string[]> = {
-  draft:        ['admin'],
-  manager:      ['admin', 'manager', 'ews', 'ows'],
-  executive:    ['admin', 'executive_mechanic', 'executive_electrical', 'executive_civil'],
-  supervisor:   ['admin', 'supervisor'],
-  billing:      ['admin', 'billing'],
-  final_review: ['admin'],
-  completed:    [],
-  rejected:     ['admin'],
-};
+type TicketViewer = { _id: unknown; role?: string };
 
-// Stages a role can SEE
-const ROLE_VISIBLE_STAGES: Record<string, WorkflowStage[]> = {
-  admin:                 ['draft', 'manager', 'executive', 'supervisor', 'billing', 'final_review', 'completed', 'rejected'],
-  manager:               ['manager', 'executive', 'supervisor', 'billing', 'final_review', 'completed', 'rejected'],
-  ews:                   ['manager', 'executive', 'supervisor', 'billing', 'final_review', 'completed', 'rejected'],
-  ows:                   ['manager', 'executive', 'supervisor', 'billing', 'final_review', 'completed', 'rejected'],
-  executive_mechanic:    ['executive', 'supervisor', 'billing', 'final_review', 'completed', 'rejected'],
-  executive_electrical:  ['executive', 'supervisor', 'billing', 'final_review', 'completed', 'rejected'],
-  executive_civil:       ['executive', 'supervisor', 'billing', 'final_review', 'completed', 'rejected'],
-  supervisor:            ['supervisor', 'billing', 'final_review', 'completed', 'rejected'],
-  billing:               ['billing', 'final_review', 'completed', 'rejected'],
-  quality_assurance:     ['supervisor', 'billing', 'final_review', 'completed', 'rejected'],
-  communication:         ['draft', 'manager', 'executive', 'supervisor', 'billing', 'final_review', 'completed', 'rejected'],
-  dfm:                   ['final_review', 'completed', 'rejected'],
-  survey:                ['draft', 'manager', 'completed', 'rejected'],
-  ground_executive:      ['executive', 'supervisor', 'completed', 'rejected'],
-  document_verification: ['billing', 'final_review', 'completed', 'rejected'],
-};
+/**
+ * Tickets `user` may see: all of them for admin / super_admin; otherwise tickets at a stage the role
+ * sees, plus the ones the user created or is assigned to. The list, the stats and every
+ * single-ticket route use this one filter.
+ */
+export function ticketVisibilityFilter(user: TicketViewer): Record<string, unknown> {
+  if (isTicketAdmin(user.role)) return {};
+  return {
+    $or: [
+      { stage: { $in: [...visibleStagesFor(user.role)] } },
+      { createdBy: user._id },
+      { assignedTo: user._id },
+    ],
+  };
+}
 
-export const canActAtStage = (role: string, stage: WorkflowStage): boolean =>
-  roleAllowed(role, STAGE_ADVANCE_ROLES[stage] ?? []);
+/**
+ * The ticket if the requesting user may see it, otherwise null. Routes answer 404 for both a missing
+ * and a hidden ticket, so a ticket's existence is never revealed to someone who cannot see it.
+ */
+export async function loadVisibleTicket(req: Request, ticketId: unknown) {
+  if (typeof ticketId !== 'string' || !mongoose.isValidObjectId(ticketId)) return null;
+  return Ticket.findOne({ _id: ticketId, ...ticketVisibilityFilter(req.user) });
+}
+
+const notFound = (res: Response) => res.status(404).json({ error: 'Ticket not found' });
+
+/** A stored link must be an absolute http(s) URL (audit P2-9); javascript:, data: etc. are refused. */
+const invalidUrl = (res: Response, field: string) => res.status(400).json({
+  error: `${field} must be an http:// or https:// link`,
+  code: 'INVALID_DOCUMENT_URL',
+});
 
 // ── Helper: build actor info ────────────────────────────────────────────────
 
@@ -55,30 +53,24 @@ const actor = (user: any) => ({ by: user._id, byName: user.name, byRole: user.ro
 
 export const getTickets = async (req: Request, res: Response) => {
   try {
-    const { stage, priority, category, search, page = 1, limit = 100, mine } = req.query;
-    const role: string = req.user.role;
+    // Plain strings only: an object (?stage[$ne]=x) must never become a query operator.
+    const stage = queryText(req.query.stage, 40);
+    const priority = queryText(req.query.priority, 40);
+    const category = queryText(req.query.category, 40);
+    const search = queryText(req.query.search);
+    const { page, limit, skip } = pageParams(req.query, 100);
 
-    const filter: any = {};
-
-    // Role-based visibility — always see own tickets plus visible stages
-    if (role !== 'admin' && role !== 'super_admin') {
-      const visibleStages = ROLE_VISIBLE_STAGES[role] ?? [];
-      filter.$or = [
-        { stage: { $in: visibleStages } },
-        { createdBy: req.user._id },
-        { assignedTo: req.user._id },
-      ];
-    }
+    const filter: any = { ...ticketVisibilityFilter(req.user) };
 
     if (stage) filter.stage = stage;
     if (priority) filter.priority = priority;
     if (category) filter.category = category;
-    if (mine === 'true') {
-      delete filter.$or;
+    if (req.query.mine === 'true') {
       filter.$or = [{ createdBy: req.user._id }, { assignedTo: req.user._id }];
     }
     if (search) {
-      const q = { $regex: search, $options: 'i' };
+      // Escaped (audit P2-8): "Crew (" is searched literally instead of failing as a pattern.
+      const q = containsText(search);
       const textFilter = { $or: [{ title: q }, { ticketNumber: q }, { village: q }, { contactName: q }] };
       if (filter.$or) {
         filter.$and = [{ $or: filter.$or }, textFilter];
@@ -88,18 +80,17 @@ export const getTickets = async (req: Request, res: Response) => {
       }
     }
 
-    const skip = (Number(page) - 1) * Number(limit);
     const [tickets, total] = await Promise.all([
       Ticket.find(filter)
         .populate('createdBy', 'name email role')
         .populate('assignedTo', 'name email role')
         .sort({ createdAt: -1 })
         .skip(skip)
-        .limit(Number(limit)),
+        .limit(limit),
       Ticket.countDocuments(filter),
     ]);
 
-    res.json({ success: true, tickets, pagination: { total, page: Number(page), limit: Number(limit) } });
+    res.json({ success: true, tickets, pagination: { total, page, limit } });
   } catch (error) {
     console.error('getTickets error:', error);
     res.status(500).json({ error: 'Failed to fetch tickets' });
@@ -110,16 +101,7 @@ export const getTickets = async (req: Request, res: Response) => {
 
 export const getTicketStats = async (req: Request, res: Response) => {
   try {
-    const role: string = req.user.role;
-    const filter: any = {};
-    if (role !== 'admin' && role !== 'super_admin') {
-      const visibleStages = ROLE_VISIBLE_STAGES[role] ?? [];
-      filter.$or = [
-        { stage: { $in: visibleStages } },
-        { createdBy: req.user._id },
-        { assignedTo: req.user._id },
-      ];
-    }
+    const filter = ticketVisibilityFilter(req.user);
 
     const stages: WorkflowStage[] = ['draft', 'manager', 'executive', 'supervisor', 'billing', 'final_review', 'completed', 'rejected'];
     const priorities = ['normal', 'high', 'urgent'];
@@ -149,11 +131,10 @@ export const getTicketStats = async (req: Request, res: Response) => {
 
 export const getTicket = async (req: Request, res: Response) => {
   try {
-    const ticket = await Ticket.findById(req.params.id)
-      .populate('createdBy', 'name email role phone')
-      .populate('assignedTo', 'name email role phone');
-
-    if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
+    const ticket = await loadVisibleTicket(req, req.params.id);
+    if (!ticket) return notFound(res);
+    await ticket.populate('createdBy', 'name email role phone');
+    await ticket.populate('assignedTo', 'name email role phone');
     res.json({ success: true, ticket });
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch ticket' });
@@ -218,8 +199,8 @@ export const updateTicket = async (req: Request, res: Response) => {
       return res.status(403).json({ error: 'Only admin can edit ticket details' });
     }
 
-    const ticket = await Ticket.findById(req.params.id);
-    if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
+    const ticket = await loadVisibleTicket(req, req.params.id);
+    if (!ticket) return notFound(res);
 
     const allowed = ['title', 'description', 'priority', 'category', 'village', 'minar',
       'projectName', 'oms', 'deadline', 'assignedTo'];
@@ -241,8 +222,8 @@ export const updateTicket = async (req: Request, res: Response) => {
 
 export const advanceTicket = async (req: Request, res: Response) => {
   try {
-    const ticket = await Ticket.findById(req.params.id);
-    if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
+    const ticket = await loadVisibleTicket(req, req.params.id);
+    if (!ticket) return notFound(res);
 
     // Accept 'note' OR 'comment' as the body field
     const note = (req.body.note || req.body.comment || '').trim();
@@ -294,8 +275,8 @@ export const advanceTicket = async (req: Request, res: Response) => {
 
 export const rejectTicket = async (req: Request, res: Response) => {
   try {
-    const ticket = await Ticket.findById(req.params.id);
-    if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
+    const ticket = await loadVisibleTicket(req, req.params.id);
+    if (!ticket) return notFound(res);
 
     const { reason } = req.body;
     const role: string = req.user.role;
@@ -343,8 +324,8 @@ export const reopenTicket = async (req: Request, res: Response) => {
       return res.status(403).json({ error: 'Only admin can reopen tickets' });
     }
 
-    const ticket = await Ticket.findById(req.params.id);
-    if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
+    const ticket = await loadVisibleTicket(req, req.params.id);
+    if (!ticket) return notFound(res);
     if (ticket.stage !== 'rejected') {
       return res.status(400).json({ error: 'Only rejected tickets can be reopened' });
     }
@@ -378,17 +359,19 @@ export const reopenTicket = async (req: Request, res: Response) => {
 
 export const addComment = async (req: Request, res: Response) => {
   try {
-    const ticket = await Ticket.findById(req.params.id);
-    if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
+    const ticket = await loadVisibleTicket(req, req.params.id);
+    if (!ticket) return notFound(res);
 
     const { text, documentName, documentUrl } = req.body;
     if (!text?.trim()) return res.status(400).json({ error: 'Comment text is required' });
+    const hasUrl = documentUrl !== undefined && documentUrl !== null && documentUrl !== '';
+    if (hasUrl && !isSafeDocumentUrl(documentUrl)) return invalidUrl(res, 'documentUrl');
 
     const comment: any = {
       ...actor(req.user),
       text: text.trim(),
       documentName: documentName?.trim(),
-      documentUrl: documentUrl?.trim(),
+      documentUrl: hasUrl ? (documentUrl as string).trim() : undefined,
       stage: ticket.stage,
       timestamp: new Date(),
     };
@@ -416,12 +399,13 @@ export const addComment = async (req: Request, res: Response) => {
 
 export const addDocument = async (req: Request, res: Response) => {
   try {
-    const ticket = await Ticket.findById(req.params.id);
-    if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
+    const ticket = await loadVisibleTicket(req, req.params.id);
+    if (!ticket) return notFound(res);
 
     const { name, url, isFinalReport } = req.body;
     if (!name?.trim()) return res.status(400).json({ error: 'Document name is required' });
-    if (!url?.trim()) return res.status(400).json({ error: 'Document URL is required' });
+    if (typeof url !== 'string' || !url.trim()) return res.status(400).json({ error: 'Document URL is required' });
+    if (!isSafeDocumentUrl(url)) return invalidUrl(res, 'Document URL');
 
     const doc: any = {
       name: name.trim(),
@@ -461,10 +445,10 @@ export const deleteTicket = async (req: Request, res: Response) => {
     if (req.user.role !== 'admin' && req.user.role !== 'super_admin') {
       return res.status(403).json({ error: 'Only admin can delete tickets' });
     }
-    const ticket = await Ticket.findById(req.params.id);
-    if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
+    const ticket = await loadVisibleTicket(req, req.params.id);
+    if (!ticket) return notFound(res);
 
-    await Ticket.deleteOne({ _id: req.params.id });
+    await Ticket.deleteOne({ _id: ticket._id });
     res.json({ success: true, message: 'Ticket deleted' });
   } catch (error) {
     res.status(500).json({ error: 'Failed to delete ticket' });
@@ -475,8 +459,8 @@ export const deleteTicket = async (req: Request, res: Response) => {
 
 export const addNote = async (req: Request, res: Response) => {
   try {
-    const ticket = await Ticket.findById(req.params.id);
-    if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
+    const ticket = await loadVisibleTicket(req, req.params.id);
+    if (!ticket) return notFound(res);
 
     const { content } = req.body;
     if (!content?.trim()) return res.status(400).json({ error: 'Note content is required' });
@@ -507,8 +491,8 @@ export const assignTicket = async (req: Request, res: Response) => {
       return res.status(403).json({ error: 'Only admin can assign tickets' });
     }
 
-    const ticket = await Ticket.findById(req.params.id);
-    if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
+    const ticket = await loadVisibleTicket(req, req.params.id);
+    if (!ticket) return notFound(res);
 
     const { assignedTo } = req.body;
     const prevAssignee = ticket.assignedTo?.toString();

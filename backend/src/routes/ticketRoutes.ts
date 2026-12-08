@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { auth } from '../middleware/auth';
+import { API_PAGE_ACCESS, requirePage } from '../middleware/pagePermission';
 import {
   getTickets,
   getTicketStats,
@@ -19,6 +20,8 @@ import {
 const router = Router();
 
 router.use(auth);
+// Page permission (audit P2-2): users without a page that uses this API are refused.
+router.use(requirePage(API_PAGE_ACCESS.tickets));
 
 router.get('/stats',               getTicketStats);
 router.get('/',                    getTickets);

@@ -11,7 +11,7 @@ import Aedes from 'aedes';
 // Import routes and models
 import authRoutes from './routes/authRoutes';
 import adminRoutes from './routes/adminRoutes';
-import deviceRoutes from './routes/deviceRoutes';
+import deviceRoutes, { deviceRegistrationRouter } from './routes/deviceRoutes';
 import wifiRoutes from './routes/wifiRoutes';
 import manifoldRoutes from './routes/manifoldRoutes';
 import valveRoutes from './routes/valveRoutes';
@@ -40,7 +40,7 @@ import { TTNApplication } from './models/TTNApplication';
 import { TTNDevice } from './models/TTNDevice';
 import { ttnService } from './services/ttnService';
 import { seedDefaultRoles } from './controllers/roleController';
-import { registerDevice } from './controllers/deviceController';
+import { escapeRegex } from './utils/queryParams';
 import { forceHttps, secureCookieFlags, securityHeaders } from './middleware/securityHeaders';
 import { socketAuth } from './middleware/socketAuth';
 import crypto from 'crypto';
@@ -111,8 +111,12 @@ const corsOptions = {
 // ── ESP32 device registration BEFORE CORS ────────────────────────────────────
 // ESP32/IoT devices never send an Origin header so they are blocked by CORS.
 // This endpoint must be accessible from any HTTP client (no browser requirement).
-app.use('/api/devices/register', express.json());
-app.post('/api/devices/register', registerDevice);
+// The only route that serves registration (audit P1-5); rate-limited (routes/deviceRoutes.ts).
+app.use('/api/devices/register', deviceRegistrationRouter);
+// TTN webhooks BEFORE CORS and before the authenticated /api/ttn router (audit P1-4): The Things
+// Network sends no Origin header and no JWT. Every request must carry the application's webhook
+// secret (routes/ttnWebhookRoutes.ts), compared in constant time.
+app.use('/api/ttn/webhook', express.json(), ttnWebhookRoutes);
 // 4G controller zero-touch bootstrap (fleet commissioning) — also device-facing, no Origin header.
 app.use('/api/controllers/bootstrap', bootstrapRoutes);
 // Bulk CSV import sends up to 1000 rows; give only this route a larger JSON limit (default 100 kb).
@@ -147,11 +151,6 @@ app.use(express.json());
 
 // Keep track of devices and their last seen time
 const deviceHeartbeats = new Map<string, Date>();
-
-// Escape special regex characters from a string to prevent regex injection
-function escapeRegex(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
 
 // MQTT message handler function - works with both Aedes and AWS IoT
 const handleMqttMessage = async (topic: string, message: Buffer) => {
@@ -799,8 +798,7 @@ app.use('/api/device', wifiRoutes);
 app.use('/api/manifolds', manifoldRoutes);
 app.use('/api/valves', valveRoutes);
 app.use('/api/components', componentRoutes);
-app.use('/api/ttn', ttnRoutes);
-app.use('/api/ttn/webhook', ttnWebhookRoutes);
+app.use('/api/ttn', ttnRoutes);   // its webhooks are mounted above, before CORS and auth
 app.use('/api/network-devices', networkDeviceRoutes);
 app.use('/api/tickets', ticketRoutes);
 app.use('/api/roles', roleRoutes);

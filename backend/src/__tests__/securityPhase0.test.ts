@@ -44,8 +44,14 @@ let server: http.Server;
 let base = '';
 const saved = { warn: console.warn, log: console.log };
 
-const mkUser = (role: string) =>
-  seed(users, { name: `${role} user`, email: `${role}-${crypto.randomBytes(3).toString('hex')}@example.com`, role, isActive: true, authProvider: 'google' });
+const mkUser = (role: string, extra: Record<string, unknown> = {}) =>
+  seed(users, { name: `${role} user`, email: `${role}-${crypto.randomBytes(3).toString('hex')}@example.com`, role, isActive: true, authProvider: 'google', ...extra });
+
+/**
+ * Every equipment screen switched on, so the API page check (requirePage) lets the request through and
+ * the BASE ROLE is what refuses a write: page permissions open screens, roles decide actions.
+ */
+const ALL_SCREENS = { permissions: ['dashboard', 'devices', 'scada', 'oms', 'reports', 'console'] };
 
 async function call(method: string, path: string, user?: any, body?: unknown) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -239,7 +245,7 @@ describe('C4 — control roles on valve, relay and TTN downlink routes', () => {
 
   test('every non-control role (incl. viewer, operator) gets 403 on every guarded route, and it is audited', async () => {
     for (const role of NON_CONTROL_ROLES) {
-      const u = await mkUser(role);
+      const u = await mkUser(role, ALL_SCREENS);
       for (const [method, path, body] of guarded) {
         const r = await call(method, path, u, body);
         assert.equal(r.status, 403, `${role} ${method} ${path}`);
@@ -251,7 +257,7 @@ describe('C4 — control roles on valve, relay and TTN downlink routes', () => {
   });
 
   test('relay control: a viewer who OWNS the device is still refused; nothing is published', async () => {
-    const viewer = await mkUser('viewer');
+    const viewer = await mkUser('viewer', ALL_SCREENS);
     const dev = await seed(devices, { name: 'Viewer relay', type: 'switch', mqttTopic: 'devices/vr', owner: viewer._id });
     const before = published.length;
     const r = await call('POST', `/api/devices/${dev._id}/control`, viewer, { relay: 1, state: true });

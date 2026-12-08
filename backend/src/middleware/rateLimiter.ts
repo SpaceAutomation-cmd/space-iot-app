@@ -119,14 +119,17 @@ export const controllerCommandLimiter = controllerLimiter(
  *                           default: 15 in production, 100 otherwise
  *   REFRESH_RATE_LIMIT_MAX  POST /api/auth/refresh (called automatically by every open tab,
  *                           so it gets its own, larger budget) — default 60 in production, 300 otherwise
+ *   REGISTER_RATE_LIMIT_MAX POST /api/devices/register, per IP per 10 minutes — default 5. Raise it
+ *                           only for a bulk onboarding of many ESP32s behind one NAT address.
  * Invalid / non-positive values fall back to the default.
  */
-export function rateLimitMax(env: NodeJS.ProcessEnv, key: 'AUTH_RATE_LIMIT_MAX' | 'REFRESH_RATE_LIMIT_MAX'): number {
+export function rateLimitMax(env: NodeJS.ProcessEnv, key: 'AUTH_RATE_LIMIT_MAX' | 'REFRESH_RATE_LIMIT_MAX' | 'REGISTER_RATE_LIMIT_MAX'): number {
   const raw = env[key];
   const n = raw !== undefined && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
   if (Number.isInteger(n) && n > 0) return n;
   const production = env.NODE_ENV === 'production';
   if (key === 'AUTH_RATE_LIMIT_MAX') return production ? 15 : 100;
+  if (key === 'REGISTER_RATE_LIMIT_MAX') return 5;
   return production ? 60 : 300;
 }
 
@@ -206,11 +209,13 @@ export const apiLimiter = rateLimit({
 
 /**
  * Device registration rate limiter
- * Prevents abuse of the public /api/devices/register endpoint
+ * Prevents abuse of the public /api/devices/register endpoint (mounted once, in server.ts).
+ * An ESP32 registers only while it has no stored device ID / API key, so 5 per IP per 10 minutes
+ * (REGISTER_RATE_LIMIT_MAX) does not affect normal reboots.
  */
 export const registerLimiter = rateLimit({
   windowMs: 10 * 60 * 1000, // 10 minutes
-  max: 5,
+  max: rateLimitMax(process.env, 'REGISTER_RATE_LIMIT_MAX'),
   message: {
     error: 'Too many registration attempts',
     message: 'Too many device registration attempts. Please try again later.',

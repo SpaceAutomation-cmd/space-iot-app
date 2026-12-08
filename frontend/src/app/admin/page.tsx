@@ -9,7 +9,7 @@ import { RoleBadge } from '@/components/RoleBadge';
 import { useRole, UserRole, PagePermission, PermissionModule, PermissionAction, ALL_ROLES, ALL_PAGES, ROLE_LABELS, PAGE_LABELS, ROLE_DEFAULT_PERMISSIONS, SUBPAGE_DEFINITIONS } from '@/hooks/useRole';
 import {
   PERMISSION_CATEGORIES, PAGE_CATALOGUE, MODULE_DESCRIPTIONS, SUBPAGE_LABELS, FULL_SCADA_MODULES,
-  PermissionSelection, togglePageSelection, toggleModuleSelection, setPageModules, roleDefaultSelection,
+  PermissionSelection, togglePageSelection, toggleModuleSelection, setPageModules, roleDefaultSelection, customRoleSelection,
   defaultSubpagesForRole, effectivePages, effectiveSubpages,
   RoleMatrix, roleMatrixChildren, toggleRoleMatrixCell,
 } from '@/lib/modulePermissions';
@@ -75,6 +75,8 @@ interface CreateForm {
   department: string;
   village: string;
   project: string;
+  /** Custom role slug ('' = none: the built-in role's preset). */
+  customRole: string;
   permissions: PagePermission[];
   subpagePermissions: string[];
 }
@@ -210,6 +212,13 @@ const PERMISSION_ACTIONS: { id: PermissionAction; label: string }[] = [
   { id: 'delete',  label: 'Delete' },
   { id: 'approve', label: 'Approve' },
 ];
+
+/**
+ * The one matrix action that grants anything: View opens a screen and its API (applyRoleMatrix).
+ * Create / Edit / Delete / Approve are stored for backward compatibility but write actions are
+ * decided by the user's built-in base role, so the matrix shows them greyed out.
+ */
+const ACCESS_ACTION: PermissionAction = 'view';
 
 /**
  * Role matrix rows: each page row, then its module rows (4G Controllers, Projects & Sites, Fleet
@@ -408,17 +417,24 @@ const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 // ─── Create User Modal ────────────────────────────────────────────────────────
 
+/** Same members, any order. */
+const sameMembers = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every(x => b.includes(x));
+
 function CreateUserModal({
   onClose,
   onCreated,
+  customRoles,
 }: {
   onClose: () => void;
   onCreated: (user: AdminUser) => void;
+  /** Custom (non-system) roles offered in the "Custom role (screen access)" dropdown. */
+  customRoles: DynamicRole[];
 }) {
   const [form, setForm] = useState<CreateForm>({
     name: '', email: '', password: '', confirmPassword: '',
     role: 'ews',
     phone: '', department: '', village: '', project: '',
+    customRole: '',
     permissions: roleDefaultSelection('ews').pages as PagePermission[],
     subpagePermissions: roleDefaultSelection('ews').subpages,
   });
@@ -431,15 +447,33 @@ function CreateUserModal({
     setForm(f => ({ ...f, [key]: val }));
   };
 
-  const handleRoleChange = (role: UserRole) => {
-    const preset = roleDefaultSelection(role);
+  /**
+   * The toggles a role choice sets: the custom role's matrix over the built-in role's preset (what
+   * the API stores for a user who follows that custom role), or the built-in preset.
+   */
+  const accessFor = (role: UserRole, customRoleSlug: string): PermissionSelection => {
+    const custom = customRoleSlug ? customRoles.find(r => r.slug === customRoleSlug) : undefined;
+    return custom ? customRoleSelection(role, custom.permissions) : roleDefaultSelection(role);
+  };
+
+  const applyAccess = (role: UserRole, customRoleSlug: string) => {
+    const access = accessFor(role, customRoleSlug);
     setForm(f => ({
       ...f,
       role,
-      permissions: preset.pages as PagePermission[],
-      subpagePermissions: preset.subpages,
+      customRole: customRoleSlug,
+      permissions: access.pages as PagePermission[],
+      subpagePermissions: access.subpages,
     }));
   };
+
+  const handleRoleChange = (role: UserRole) => applyAccess(role, form.customRole);
+  const handleCustomRoleChange = (slug: string) => applyAccess(form.role, slug);
+
+  const selectedCustomRole = customRoles.find(r => r.slug === form.customRole);
+  const roleAccess = accessFor(form.role, form.customRole);
+  /** Toggles changed after picking the role: the user is created with a per-user override. */
+  const editedByHand = !sameMembers(form.permissions, roleAccess.pages) || !sameMembers(form.subpagePermissions, roleAccess.subpages);
 
   const validateStep1 = () => {
     if (!form.name.trim()) return 'Name is required';
@@ -470,6 +504,8 @@ function CreateUserModal({
           email: form.email.trim(),
           password: form.password,
           role: form.role,
+          // The API assigns the custom role and applies its page / module matrix (as Edit User does).
+          customRoleId: selectedCustomRole?._id || undefined,
           permissions: form.permissions,
           subpagePermissions: form.subpagePermissions,
           phone: form.phone.trim() || undefined,
@@ -643,11 +679,37 @@ function CreateUserModal({
                   ))}
                 </select>
               </div>
+              <div className="space-y-1.5" data-create-custom-role>
+                <label htmlFor="create-custom-role" className="block text-xs font-medium text-muted-foreground">Custom role (screen access)</label>
+                <select
+                  id="create-custom-role"
+                  value={form.customRole}
+                  onChange={e => handleCustomRoleChange(e.target.value)}
+                  className="w-full h-9 rounded-lg border border-border/50 bg-background px-3 text-sm dark:[color-scheme:dark] focus:outline-none focus:ring-2 focus:ring-brand-500/30"
+                >
+                  <option value="">None: {ROLE_LABELS[form.role] ?? form.role} defaults</option>
+                  {customRoles.map(r => (
+                    <option key={r.slug} value={r.slug}>{r.name}</option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-muted-foreground">
+                  {customRoles.length === 0
+                    ? 'No custom roles yet. Create one under Roles to reuse a set of screens.'
+                    : 'The custom role’s matrix sets which pages and SCADA modules this user can open, and fills the toggles below. The role above still decides what they can change.'}
+                </p>
+              </div>
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label className="text-xs font-medium text-muted-foreground">Page &amp; Module Permissions</label>
-                  <span className="text-[10px] text-muted-foreground/60">Auto-set from role • customizable</span>
+                  <span className="text-[10px] text-muted-foreground/60">
+                    Auto-set from {selectedCustomRole ? `custom role ${selectedCustomRole.name}` : 'role'} • customizable
+                  </span>
                 </div>
+                {editedByHand && (
+                  <p className="mb-1.5 text-[11px] text-amber-500" data-create-override-note>
+                    Edited by hand: this user gets these toggles and will not follow later changes to {selectedCustomRole ? `the ${selectedCustomRole.name} role` : 'the role preset'}.
+                  </p>
+                )}
                 <CategorizedPermissionGrid
                   role={form.role}
                   selected={form.permissions}
@@ -1828,13 +1890,24 @@ export default function AdminPage() {
               {/* Permission Matrix */}
               <div>
                 <label className="block text-xs font-medium text-muted-foreground mb-2">Permissions</label>
+                <div className="mb-2 flex items-start gap-2 rounded-lg border border-sky-500/20 bg-sky-500/5 px-3 py-2 text-[11px] text-muted-foreground" data-role-matrix-note>
+                  <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-sky-400" />
+                  <span>
+                    Only <strong className="text-foreground">View</strong> controls access: it opens the screen and its API for the role&apos;s members.
+                    Create / Edit / Delete / Approve are greyed out and kept for reference only; what a user may change is decided by their built-in base role (Assign Role).
+                  </span>
+                </div>
                 <div className="overflow-x-auto rounded-lg border border-border/30">
                   <table className="w-full text-xs">
                     <thead>
                       <tr className="border-b border-border/20 bg-secondary/20">
                         <th className="px-3 py-2 text-left font-medium text-muted-foreground w-28">Module</th>
                         {PERMISSION_ACTIONS.map(a => (
-                          <th key={a.id} className="px-2 py-2 text-center font-medium text-muted-foreground">{a.label}</th>
+                          <th key={a.id}
+                            title={a.id === ACCESS_ACTION ? 'Opens the screen and its API' : 'Reference only: the built-in base role decides this action'}
+                            className={`px-2 py-2 text-center font-medium ${a.id === ACCESS_ACTION ? 'text-foreground' : 'text-muted-foreground/50'}`}>
+                            {a.label}
+                          </th>
                         ))}
                       </tr>
                     </thead>
@@ -1858,15 +1931,26 @@ export default function AdminPage() {
                               const value = modPerms[act.id];
                               // Built-in roles predate module rows: an unset View keeps each member's own setting.
                               const unset = !!row.parent && act.id === 'view' && value === undefined && !!editingRole?.isSystem;
+                              // Only View grants anything. The other actions stay as stored (sent back unchanged
+                              // on save) but cannot be toggled, so the matrix does not suggest they control writes.
+                              const referenceOnly = act.id !== ACCESS_ACTION;
                               return (
                                 <td key={act.id} className="px-2 py-2 text-center">
-                                  <button type="button" role="checkbox" aria-checked={value === true} aria-label={`${row.label}: ${act.label}`}
-                                    onClick={() => toggleRolePerm(row.id, act.id)}
-                                    title={unset ? 'Not set: each member keeps their own setting' : undefined}
+                                  <button type="button" role="checkbox" aria-checked={value === true}
+                                    aria-label={`${row.label}: ${act.label}${referenceOnly ? ' (reference only)' : ''}`}
+                                    disabled={referenceOnly}
+                                    aria-disabled={referenceOnly}
+                                    data-reference-only={referenceOnly || undefined}
+                                    onClick={referenceOnly ? undefined : () => toggleRolePerm(row.id, act.id)}
+                                    title={referenceOnly
+                                      ? 'Reference only: the built-in base role decides this action'
+                                      : unset ? 'Not set: each member keeps their own setting' : undefined}
                                     className={`mx-auto flex h-5 w-5 items-center justify-center rounded border transition-all ${
-                                      value === true
-                                        ? 'bg-brand-500 border-brand-500'
-                                        : 'border-border/40 hover:border-brand-500/40'
+                                      referenceOnly
+                                        ? `cursor-not-allowed opacity-40 ${value === true ? 'bg-muted-foreground/40 border-muted-foreground/40' : 'border-border/30 bg-secondary/30'}`
+                                        : value === true
+                                          ? 'bg-brand-500 border-brand-500'
+                                          : 'border-border/40 hover:border-brand-500/40'
                                     }`}>
                                     {value === true ? <Check className="h-3 w-3 text-white" /> : unset ? <span className="text-[10px] leading-none text-muted-foreground">–</span> : null}
                                   </button>
@@ -1880,7 +1964,7 @@ export default function AdminPage() {
                   </table>
                 </div>
                 <p className="mt-2 text-[11px] text-muted-foreground">
-                  Indented rows are SCADA and report modules: View opens that screen and its API for the role&apos;s members (turning it on also turns on its page). Only View controls access; the other actions are recorded for reference.
+                  Indented rows are SCADA and report modules: View opens that screen and its API for the role&apos;s members (turning it on also turns on its page).
                   {editingRole?.isSystem
                     ? ' Built-in role: applies to users with this role and no custom role; a module row left unset (–) keeps each member\u2019s own setting.'
                     : ' Members: users given this custom role under Users › Edit › Role.'}
@@ -1906,8 +1990,8 @@ export default function AdminPage() {
       ) : (
         <div className="space-y-3">
           {dynamicRoles.map(role => {
-            const permCount = Object.values(role.permissions).reduce((sum, mod) =>
-              sum + (mod ? Object.values(mod).filter(Boolean).length : 0), 0);
+            // Screens the role opens (View): the only part of the matrix that grants access.
+            const screenCount = ROLE_MATRIX_ROWS.filter(m => role.permissions[m.id]?.[ACCESS_ACTION] === true).length;
             return (
               <div key={role._id} className="rounded-xl border border-border/40 bg-secondary/5 hover:bg-secondary/10 transition-colors">
                 <div className="flex items-center gap-3 p-4">
@@ -1926,7 +2010,7 @@ export default function AdminPage() {
                     </div>
                     {role.description && <p className="text-xs text-muted-foreground truncate">{role.description}</p>}
                     <p className="text-xs text-muted-foreground mt-0.5">
-                      {permCount} permission{permCount !== 1 ? 's' : ''} granted
+                      {screenCount} screen{screenCount !== 1 ? 's' : ''} open (View)
                       {typeof role.memberCount === 'number' && <> · {role.memberCount} member{role.memberCount !== 1 ? 's' : ''}</>}
                     </p>
                   </div>
@@ -1945,18 +2029,11 @@ export default function AdminPage() {
                 </div>
                 {/* Mini permission chips */}
                 <div className="px-4 pb-3 flex flex-wrap gap-1">
-                  {ROLE_MATRIX_ROWS.filter(m => {
-                    const mp = role.permissions[m.id];
-                    return mp && Object.values(mp).some(Boolean);
-                  }).map(m => {
-                    const mp = role.permissions[m.id] ?? {};
-                    const actions = PERMISSION_ACTIONS.filter(a => mp[a.id]).map(a => a.label[0]).join('');
-                    return (
-                      <span key={m.id} className={`text-[10px] px-1.5 py-0.5 rounded bg-secondary/40 ${m.color} ${m.parent ? 'border border-dashed border-current/30' : ''}`}>
-                        {m.parent ? `${m.parentLabel} › ${m.label}` : m.label}:{actions}
-                      </span>
-                    );
-                  })}
+                  {ROLE_MATRIX_ROWS.filter(m => role.permissions[m.id]?.[ACCESS_ACTION] === true).map(m => (
+                    <span key={m.id} className={`text-[10px] px-1.5 py-0.5 rounded bg-secondary/40 ${m.color} ${m.parent ? 'border border-dashed border-current/30' : ''}`}>
+                      {m.parent ? `${m.parentLabel} › ${m.label}` : m.label}
+                    </span>
+                  ))}
                 </div>
               </div>
             );
@@ -2790,6 +2867,7 @@ export default function AdminPage() {
         <AnimatePresence>
           {isCreateOpen && (
             <CreateUserModal
+              customRoles={dynamicRoles.filter(r => !r.isSystem)}
               onClose={() => setIsCreateOpen(false)}
               onCreated={(user) => {
                 setUsers(prev => [user, ...prev]);

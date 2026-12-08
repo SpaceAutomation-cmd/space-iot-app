@@ -1,8 +1,9 @@
 /**
  * Minimal in-memory stand-in for Mongoose model statics, for unit tests without a database.
  * Supports the query operators used by the controller code: equality, $in, $nin, $ne, $lte, $lt,
- * $gte, $gt, $exists, dotted paths, and $set / $inc updates. Queries are chainable
- * (.sort/.limit/.select) and awaitable.
+ * $gte, $gt, $exists, $regex (+ $options; an invalid pattern throws, as MongoDB refuses it), top-level
+ * $or / $and, dotted paths, and $set / $inc updates. Queries are chainable
+ * (.sort/.skip/.limit/.select/.populate) and awaitable.
  */
 import mongoose from 'mongoose';
 
@@ -17,10 +18,18 @@ const norm = (v: any) => (v instanceof Date ? v.getTime() : v instanceof mongoos
 
 export function matches(doc: any, filter: Record<string, any> = {}): boolean {
   return Object.entries(filter).every(([path, cond]) => {
+    if (path === '$or') return (cond as Record<string, any>[]).some((f) => matches(doc, f));
+    if (path === '$and') return (cond as Record<string, any>[]).every((f) => matches(doc, f));
     const value = get(doc, path);
+    if (cond instanceof RegExp) return typeof value === 'string' && cond.test(value);
     if (cond && typeof cond === 'object' && !(cond instanceof Date) && !(cond instanceof mongoose.Types.ObjectId)) {
       return Object.entries(cond).every(([op, arg]: [string, any]) => {
         switch (op) {
+          case '$regex': {
+            const re = arg instanceof RegExp ? arg : new RegExp(String(arg), String(cond.$options ?? ''));
+            return typeof value === 'string' && re.test(value);
+          }
+          case '$options': return true;   // read by $regex
           case '$in': return (arg as any[]).map(norm).map(String).includes(String(norm(value)));
           case '$lte': return value !== undefined && norm(value) <= norm(arg);
           case '$lt': return value !== undefined && norm(value) < norm(arg);
@@ -53,10 +62,13 @@ function applyUpdate(doc: any, update: Record<string, any>) {
 class FakeQuery<T> implements PromiseLike<T> {
   private sortSpec: Record<string, 1 | -1> | null = null;
   private limitN: number | null = null;
+  private skipN = 0;
   constructor(private readonly run: (q: FakeQuery<T>) => T) {}
   sort(spec: Record<string, 1 | -1>) { this.sortSpec = spec; return this; }
+  skip(n: number) { this.skipN = n; return this; }
   limit(n: number) { this.limitN = n; return this; }
   select() { return this; }
+  populate() { return this; }
   lean() { return this; }
   applyListOps(list: any[]) {
     let out = [...list];
@@ -64,6 +76,7 @@ class FakeQuery<T> implements PromiseLike<T> {
       const [[key, dir]] = Object.entries(this.sortSpec);
       out.sort((a, b) => (norm(get(a, key)) > norm(get(b, key)) ? dir : -dir));
     }
+    if (this.skipN > 0) out = out.slice(this.skipN);
     if (this.limitN !== null) out = out.slice(0, this.limitN);
     return out;
   }

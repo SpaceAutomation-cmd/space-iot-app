@@ -2,6 +2,13 @@ import { Request, Response } from 'express';
 import { Team } from '../models/Team';
 import { User } from '../models/User';
 import { logActivity } from '../utils/logActivity';
+import { equalsText } from '../utils/queryParams';
+
+const MAX_TEAM_NAME_LENGTH = 100;
+
+/** A submitted team name, trimmed; undefined when it is not a non-empty string. */
+const teamName = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.trim() ? value.trim().slice(0, MAX_TEAM_NAME_LENGTH) : undefined;
 
 // ── GET /api/teams ──────────────────────────────────────────────────────────
 
@@ -37,18 +44,20 @@ export const getTeam = async (req: Request, res: Response) => {
 
 export const createTeam = async (req: Request, res: Response) => {
   try {
-    const { name, description, color, icon, members } = req.body;
+    const { description, color, icon, members } = req.body;
+    const name = teamName(req.body?.name);
 
-    if (!name?.trim()) return res.status(400).json({ error: 'Team name is required' });
+    if (!name) return res.status(400).json({ error: 'Team name is required' });
 
-    const existing = await Team.findOne({ name: { $regex: `^${name.trim()}$`, $options: 'i' } });
+    // Case-insensitive exact match on the escaped name ("Crew (" is not an invalid pattern).
+    const existing = await Team.findOne({ name: equalsText(name) });
     if (existing) return res.status(409).json({ error: 'A team with this name already exists' });
 
     // Validate members exist
     const memberIds: string[] = Array.isArray(members) ? members : [];
 
     const team = await Team.create({
-      name: name.trim(),
+      name,
       description: description?.trim(),
       color: color || '#6366f1',
       icon: icon?.trim(),
@@ -72,8 +81,16 @@ export const updateTeam = async (req: Request, res: Response) => {
     const team = await Team.findById(req.params.id);
     if (!team) return res.status(404).json({ error: 'Team not found' });
 
-    const { name, description, color, icon } = req.body;
-    if (name) team.name = name.trim();
+    const { description, color, icon } = req.body;
+    if (req.body?.name !== undefined) {
+      const name = teamName(req.body.name);
+      if (!name) return res.status(400).json({ error: 'Team name must be non-empty text' });
+      if (name.toLowerCase() !== String(team.name).toLowerCase()) {
+        const clash = await Team.findOne({ name: equalsText(name), _id: { $ne: team._id } });
+        if (clash) return res.status(409).json({ error: 'A team with this name already exists' });
+      }
+      team.name = name;
+    }
     if (description !== undefined) team.description = description?.trim();
     if (color) team.color = color;
     if (icon !== undefined) team.icon = icon?.trim();

@@ -67,7 +67,9 @@ before(async () => {
   alice = await mkUser('alice');
   bob = await mkUser('bob');
   inactive = await mkUser('inactive', 'engineer', { isActive: false });
-  aliceOperator = await mkUser('alice-operator', 'operator');
+  // The SCADA page is on (the valve API's page check passes), so the operator ROLE is what refuses
+  // alarm writes below.
+  aliceOperator = await mkUser('alice-operator', 'operator', { permissions: ['dashboard', 'scada', 'reports'] });
 
   aDevice = await seed(devices, { name: 'A dev', owner: alice._id, mqttTopic: 'devices/a' });
   bDevice = await seed(devices, { name: 'B dev', owner: bob._id, mqttTopic: 'devices/b' });

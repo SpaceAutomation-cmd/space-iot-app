@@ -4,6 +4,16 @@ import { NetworkDevice } from '../models/NetworkDevice';
 import { hasControllerAdminRole } from '../middleware/controllerAccess';
 import { removeControllerDevice } from './controllerDeviceController';
 import { logActivity } from '../utils/logActivity';
+import { userHasModule } from '../middleware/modulePermission';
+
+/**
+ * 4G controllers are network devices too, but they belong to SCADA › 4G Controllers: a user without
+ * the scada.controllers module does not see, count, edit or delete them through these routes
+ * (audit P2-2). Returns the extra filter for the user's queries.
+ */
+export async function controllerVisibilityFilter(user: unknown): Promise<Record<string, unknown>> {
+  return (await userHasModule(user as any, 'scada.controllers')) ? {} : { 'controller.controllerId': { $exists: false } };
+}
 
 /**
  * GET /api/network-devices
@@ -12,9 +22,10 @@ import { logActivity } from '../utils/logActivity';
  */
 export const getNetworkDevices = async (req: Request, res: Response) => {
   try {
-    const filter: Record<string, unknown> = { owner: req.user._id };
-    if (req.query.protocol) filter.protocol = req.query.protocol;
-    if (req.query.status) filter.status = req.query.status;
+    const filter: Record<string, unknown> = { owner: req.user._id, ...(await controllerVisibilityFilter(req.user)) };
+    // Plain strings only: an object (?status[$ne]=x) must not become a query operator.
+    if (typeof req.query.protocol === 'string') filter.protocol = req.query.protocol;
+    if (typeof req.query.status === 'string') filter.status = req.query.status;
 
     const devices = await NetworkDevice.find(filter).sort({ createdAt: -1 });
     res.json(devices);
@@ -33,7 +44,7 @@ export const getNetworkDeviceStats = async (req: Request, res: Response) => {
     const ownerId = new mongoose.Types.ObjectId(req.user._id);
 
     const results = await NetworkDevice.aggregate([
-      { $match: { owner: ownerId } },
+      { $match: { owner: ownerId, ...(await controllerVisibilityFilter(req.user)) } },
       {
         $group: {
           _id: '$protocol',
@@ -70,6 +81,7 @@ export const getNetworkDevice = async (req: Request, res: Response) => {
     const device = await NetworkDevice.findOne({
       _id: req.params.id,
       owner: req.user._id,
+      ...(await controllerVisibilityFilter(req.user)),
     });
     if (!device) {
       return res.status(404).json({ error: 'Device not found' });
@@ -195,7 +207,7 @@ export function buildNetworkDeviceUpdate(
  */
 export const updateNetworkDevice = async (req: Request, res: Response) => {
   try {
-    const existing = await NetworkDevice.findOne({ _id: req.params.id, owner: req.user._id });
+    const existing = await NetworkDevice.findOne({ _id: req.params.id, owner: req.user._id, ...(await controllerVisibilityFilter(req.user)) });
     if (!existing) {
       return res.status(404).json({ error: 'Device not found' });
     }
@@ -242,7 +254,7 @@ export const updateNetworkDevice = async (req: Request, res: Response) => {
  */
 export const deleteNetworkDevice = async (req: Request, res: Response) => {
   try {
-    const existing = await NetworkDevice.findOne({ _id: req.params.id, owner: req.user._id });
+    const existing = await NetworkDevice.findOne({ _id: req.params.id, owner: req.user._id, ...(await controllerVisibilityFilter(req.user)) });
     if (!existing) {
       return res.status(404).json({ error: 'Device not found' });
     }
@@ -280,7 +292,7 @@ export const updateNetworkDeviceStatus = async (req: Request, res: Response) => 
     if (!(STATUSES as readonly unknown[]).includes(status)) {
       return res.status(400).json({ error: 'invalid status', code: 'VALIDATION_ERROR' });
     }
-    const existing = await NetworkDevice.findOne({ _id: req.params.id, owner: req.user._id }, { controller: 1 });
+    const existing = await NetworkDevice.findOne({ _id: req.params.id, owner: req.user._id, ...(await controllerVisibilityFilter(req.user)) }, { controller: 1 });
     if (!existing) {
       return res.status(404).json({ error: 'Device not found' });
     }

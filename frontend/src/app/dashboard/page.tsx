@@ -77,15 +77,16 @@ export default function DashboardPage() {
 
   const loadAll = useCallback(async () => {
     setRefreshing(true);
+    // Only the data this user's panels show: the API refuses (403 PAGE_FORBIDDEN) pages that are off.
     await Promise.all([
-      dispatch(fetchManifolds({ limit: MANIFOLD_LIMIT })),
-      dispatch(fetchNetworkDevices()),
+      ...(canScada ? [dispatch(fetchManifolds({ limit: MANIFOLD_LIMIT }))] : []),
+      ...(canDevices ? [dispatch(fetchNetworkDevices())] : []),
       ...(canControllers ? [dispatch(fetchControllers()), dispatch(fetchControllerActivity()), dispatch(fetchControllerAlarms()), dispatch(fetchHierarchyTree())] : []),
       loadTickets(),
     ]);
     setLastRefreshed(new Date());
     setRefreshing(false);
-  }, [dispatch, canControllers, loadTickets]);
+  }, [dispatch, canScada, canDevices, canControllers, loadTickets]);
 
   useEffect(() => { void loadAll(); }, [loadAll]);
 

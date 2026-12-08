@@ -1,10 +1,12 @@
 import { Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { User, UserRole, PagePermission, ALL_ROLES, ROLE_DEFAULT_PERMISSIONS, ALL_PAGES, ADMIN_EMAIL_CONST } from '../models/User';
 import { applyRoleMatrix, defaultSubpagesForRole, moduleAccessChanges, sanitizeSubpages, PermissionSubject } from '../models/modulePermissions';
 import { Role, roleMatrixFromStored } from '../models/Role';
 import { AdminAccessMode, SystemConfig, SystemMode, invalidateSystemModeCache } from '../models/SystemConfig';
 import { logActivity } from '../utils/logActivity';
 import { auditSnapshot } from '../utils/auditSanitize';
+import { containsText, pageParams, queryText } from '../utils/queryParams';
 
 // H2: every admin user action is audited with sanitized before/after (never passwords or tokens).
 const USER_AUDIT_FIELDS = ['role', 'customRole', 'permissions', 'subpagePermissions', 'subpagePermissionsExplicit', 'permissionsOverride', 'isActive', 'name', 'phone', 'department', 'village', 'project'] as const;
@@ -49,14 +51,28 @@ async function applyAccessSource(user: any): Promise<boolean> {
   return true;
 }
 
+/** A custom (non-system) role by slug or by _id; null when there is none. */
+async function findCustomRole(ref: string) {
+  const bySlug = await Role.findOne({ slug: ref, isSystem: false });
+  if (bySlug || !mongoose.isValidObjectId(ref)) return bySlug;
+  return Role.findOne({ _id: ref, isSystem: false });
+}
+
+/** The pages and modules a new user of `role` starts with: the role's preset. */
+const presetAccess = (role: string) => ({
+  pages: [...(ROLE_DEFAULT_PERMISSIONS[role as UserRole] || ['dashboard'])] as string[],
+  subpages: defaultSubpagesForRole(role),
+});
+
 
 /**
  * GET /api/admin/users
  */
 export const getUsers = async (req: Request, res: Response) => {
   try {
-    const { page = 1, limit = 100, role, search, status } = req.query;
-    const skip = (Number(page) - 1) * Number(limit);
+    const { role, status } = req.query;
+    const search = queryText(req.query.search);
+    const { page, limit, skip } = pageParams(req.query, 100);
 
     const filter: any = {};
 
@@ -65,7 +81,7 @@ export const getUsers = async (req: Request, res: Response) => {
       filter.role = { $nin: ['super_admin', 'admin'] };
     }
 
-    if (role && ALL_ROLES.includes(role as UserRole)) {
+    if (typeof role === 'string' && ALL_ROLES.includes(role as UserRole)) {
       // Only apply role filter if it doesn't conflict with visibility rule above
       if (req.user.role === 'super_admin') {
         filter.role = role;
@@ -76,12 +92,9 @@ export const getUsers = async (req: Request, res: Response) => {
     if (status === 'active') filter.isActive = true;
     if (status === 'inactive') filter.isActive = false;
     if (search) {
-      filter.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { email: { $regex: search, $options: 'i' } },
-        { department: { $regex: search, $options: 'i' } },
-        { phone: { $regex: search, $options: 'i' } }
-      ];
+      // Escaped: the text matches literally ("Crew (" is not an invalid pattern).
+      const text = containsText(search);
+      filter.$or = [{ name: text }, { email: text }, { department: text }, { phone: text }];
     }
 
     const [users, total] = await Promise.all([
@@ -90,19 +103,14 @@ export const getUsers = async (req: Request, res: Response) => {
         .populate('roleAssignedBy', 'name email')
         .sort({ createdAt: -1 })
         .skip(skip)
-        .limit(Number(limit)),
+        .limit(limit),
       User.countDocuments(filter)
     ]);
 
     res.json({
       success: true,
       users,
-      pagination: {
-        total,
-        page: Number(page),
-        limit: Number(limit),
-        pages: Math.ceil(total / Number(limit))
-      }
+      pagination: { total, page, limit, pages: Math.ceil(total / limit) }
     });
   } catch (error) {
     console.error('Admin getUsers error:', error);
@@ -112,11 +120,18 @@ export const getUsers = async (req: Request, res: Response) => {
 
 /**
  * POST /api/admin/users
- * Create a new user (admin only)
+ * Create a new user (admin only).
+ *
+ * Optional `customRoleId` (a custom role's _id or slug; `customRole` is accepted too): the user is
+ * created following that role, exactly as Edit User assigns one. Their pages and modules are the
+ * role's matrix applied to the base role's preset (applyRoleMatrix, unset module rows off). Lists the
+ * client sends that differ from that were edited by hand, so the user is marked permissionsOverride
+ * and later role matrix changes leave them alone.
  */
 export const createUser = async (req: Request, res: Response) => {
   try {
     const { name, email, password, role, permissions, subpagePermissions, phone, department, village, project, userType, purposeType } = req.body;
+    const customRoleRef: unknown = req.body?.customRoleId ?? req.body?.customRole;
 
     if (!name || !email || !password || !role) {
       return res.status(400).json({
@@ -146,6 +161,20 @@ export const createUser = async (req: Request, res: Response) => {
       });
     }
 
+    if (customRoleRef !== undefined && customRoleRef !== null && typeof customRoleRef !== 'string') {
+      return res.status(400).json({ error: 'Invalid customRoleId', message: 'customRoleId must be a custom role id or slug' });
+    }
+    const customRoleDoc = typeof customRoleRef === 'string' && customRoleRef.trim()
+      ? await findCustomRole(customRoleRef.trim())
+      : null;
+    if (typeof customRoleRef === 'string' && customRoleRef.trim() && !customRoleDoc) {
+      return res.status(400).json({
+        error: 'Custom role not found',
+        code: 'CUSTOM_ROLE_NOT_FOUND',
+        message: `No custom role "${customRoleRef.trim()}". Pick one from Admin Panel › Roles.`,
+      });
+    }
+
     const existing = await User.findOne({ email: email.toLowerCase().trim() });
     if (existing) {
       return res.status(409).json({
@@ -154,31 +183,42 @@ export const createUser = async (req: Request, res: Response) => {
       });
     }
 
-    // Use provided permissions or role defaults
+    // The access source: the custom role's matrix over the base role's preset (the same
+    // applyRoleMatrix path as Edit User), or the preset itself.
+    const preset = presetAccess(role);
+    const source = customRoleDoc
+      ? applyRoleMatrix(
+          { role, permissions: preset.pages, subpagePermissions: preset.subpages, subpagePermissionsExplicit: true },
+          roleMatrixFromStored(customRoleDoc.permissions),
+          'off',
+        )
+      : preset;
+
+    // Use provided permissions or the access source's pages
     const userPermissions: PagePermission[] =
       Array.isArray(permissions) && permissions.length > 0
         ? permissions.filter((p: string) => ALL_PAGES.includes(p as PagePermission))
-        : ROLE_DEFAULT_PERMISSIONS[role as UserRole] || ['dashboard'];
+        : (source.pages as PagePermission[]);
 
-    // Module permissions: the submitted list (known keys only), or the role's preset when the
+    // Module permissions: the submitted list (known keys only), or the access source's when the
     // client sends none. Either way the list is explicit: unlisted modules are off.
     if (subpagePermissions !== undefined && !Array.isArray(subpagePermissions)) {
       return res.status(400).json({ error: 'Invalid subpagePermissions', message: 'subpagePermissions must be an array of module keys' });
     }
     const validSubpagePerms: string[] = Array.isArray(subpagePermissions)
       ? sanitizeSubpages(subpagePermissions)
-      : defaultSubpagesForRole(role);
+      : source.subpages;
 
-    // Lists that differ from the role preset were customised in the Admin Panel: role matrix
+    // Lists that differ from the access source were customised in the Admin Panel: role matrix
     // changes must not overwrite them.
-    const permissionsOverride = !sameSet(userPermissions, ROLE_DEFAULT_PERMISSIONS[role as UserRole] || ['dashboard'])
-      || !sameSet(validSubpagePerms, defaultSubpagesForRole(role));
+    const permissionsOverride = !sameSet(userPermissions, source.pages) || !sameSet(validSubpagePerms, source.subpages);
 
     const newUser = new User({
       name: name.trim(),
       email: email.toLowerCase().trim(),
       password,
       role,
+      customRole: customRoleDoc?.slug ?? null,
       permissions: userPermissions,
       subpagePermissions: validSubpagePerms,
       subpagePermissionsExplicit: true,
@@ -198,8 +238,11 @@ export const createUser = async (req: Request, res: Response) => {
     });
 
     await newUser.save();
-    console.log(`Admin ${req.user.email} created user ${newUser.email} with role ${role}`);
-    auditUser(req, 'CREATE_USER', newUser, undefined, auditSnapshot(newUser, [...USER_AUDIT_FIELDS, 'email']));
+    console.log(`Admin ${req.user.email} created user ${newUser.email} with role ${role}${customRoleDoc ? ` and custom role ${customRoleDoc.slug}` : ''}`);
+    auditUser(req, 'CREATE_USER', newUser, undefined, auditSnapshot(newUser, [...USER_AUDIT_FIELDS, 'email']),
+      customRoleDoc
+        ? { customRole: customRoleDoc.slug, customRoleName: customRoleDoc.name, followsCustomRole: !permissionsOverride }
+        : undefined);
 
     res.status(201).json({
       success: true,

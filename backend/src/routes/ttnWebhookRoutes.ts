@@ -3,6 +3,7 @@
  * Receives events from The Things Network via webhooks
  */
 
+import crypto from 'crypto';
 import express, { Request, Response } from 'express';
 import { TTNUplink } from '../models/TTNUplink';
 import { TTNDownlink } from '../models/TTNDownlink';
@@ -12,31 +13,54 @@ import { ttnService } from '../services/ttnService';
 
 const router = express.Router();
 
-// Middleware to verify webhook signature (optional but recommended)
-const verifyWebhookSignature = async (req: Request, res: Response, next: express.NextFunction) => {
-  const signature = req.headers['x-webhook-secret'] as string;
+/** Header the TTN webhook is configured to send: the application's webhook secret. */
+export const WEBHOOK_SECRET_HEADER = 'x-webhook-secret';
+
+/**
+ * Constant-time comparison of a presented secret with the stored one. Both are hashed first, so the
+ * comparison takes the same time whatever the lengths (timingSafeEqual needs equal-length input).
+ */
+export function webhookSecretMatches(presented: string, expected: string): boolean {
+  const a = crypto.createHash('sha256').update(presented, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Every webhook must prove it comes from The Things Network (audit P1-4). These routes have no JWT
+ * (they are mounted before auth in server.ts), so the shared secret is the only credential:
+ *   - no secret header                      → 401 WEBHOOK_SECRET_MISSING
+ *   - unknown application or wrong secret   → 401 WEBHOOK_SECRET_INVALID (no hint which)
+ *   - application has no secret configured  → 503 WEBHOOK_NOT_CONFIGURED (re-register the
+ *                                             application to get one); nothing is accepted unsigned
+ */
+export const verifyWebhookSignature = async (req: Request, res: Response, next: express.NextFunction) => {
+  const header = req.headers[WEBHOOK_SECRET_HEADER];
+  const signature = typeof header === 'string' ? header.trim() : '';
   const applicationId = req.params.applicationId;
 
-  // If no signature provided, skip verification (for development)
   if (!signature) {
-    console.warn('TTN Webhook: No signature provided, skipping verification');
-    return next();
+    console.warn(`TTN Webhook: request for ${String(applicationId).slice(0, 64)} without ${WEBHOOK_SECRET_HEADER}; rejected`);
+    return res.status(401).json({ error: 'Webhook secret required', code: 'WEBHOOK_SECRET_MISSING' });
   }
 
   try {
-    // Find the application to get the webhook secret
-    const app = await TTNApplication.findOne({ applicationId });
-    if (!app || !app.webhookSecret) {
-      console.warn('TTN Webhook: No webhook secret configured for application');
-      return next();
+    const app = typeof applicationId === 'string' ? await TTNApplication.findOne({ applicationId }) : null;
+    if (!app) {
+      return res.status(401).json({ error: 'Invalid webhook signature', code: 'WEBHOOK_SECRET_INVALID' });
     }
-
-    // Verify signature
-    if (signature !== app.webhookSecret) {
-      console.error('TTN Webhook: Invalid signature');
-      return res.status(401).json({ error: 'Invalid webhook signature' });
+    if (!app.webhookSecret) {
+      console.warn(`TTN Webhook: application ${applicationId} has no webhook secret configured; rejected`);
+      return res.status(503).json({
+        error: 'Webhook not configured',
+        message: 'This application has no webhook secret. Register the application again to generate one.',
+        code: 'WEBHOOK_NOT_CONFIGURED',
+      });
     }
-
+    if (!webhookSecretMatches(signature, app.webhookSecret)) {
+      console.warn(`TTN Webhook: invalid secret for application ${applicationId}`);
+      return res.status(401).json({ error: 'Invalid webhook signature', code: 'WEBHOOK_SECRET_INVALID' });
+    }
     next();
   } catch (error) {
     console.error('TTN Webhook signature verification error:', error);

@@ -376,6 +376,20 @@ export function roleDefaultSelection(role: string): PermissionSelection {
   return { pages: [...(ROLE_DEFAULT_PAGES[role] ?? ['dashboard'])], subpages: defaultSubpagesForRole(role) };
 }
 
+/**
+ * Create User with a custom role: the pages and modules the user gets, computed as the API does
+ * (backend adminController createUser): the role's matrix applied to the base role's preset, module
+ * rows the matrix leaves unset off. Submitting exactly this keeps the user following the role.
+ */
+export function customRoleSelection(role: string, matrix: unknown): PermissionSelection {
+  const preset = roleDefaultSelection(role);
+  return applyRoleMatrix(
+    { role, permissions: preset.pages, subpagePermissions: preset.subpages, subpagePermissionsExplicit: true },
+    sanitizeRoleMatrix(matrix),
+    'off',
+  );
+}
+
 /** Module rows shown under a role-matrix row ('scada' -> the four SCADA modules). */
 export const roleMatrixChildren = (row: string): string[] => ROLE_MATRIX_SUBPAGES.filter((k) => parentPageOf(k) === row);
 

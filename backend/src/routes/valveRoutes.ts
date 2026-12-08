@@ -1,5 +1,6 @@
 import express, { Request, Response, NextFunction } from 'express';
 import { auth } from '../middleware/auth';
+import { API_PAGE_ACCESS, requirePage } from '../middleware/pagePermission';
 import { valveCommandLimiter } from '../middleware/rateLimiter';
 import { hasControlRole } from '../middleware/controllerAccess';
 import { requireEquipmentControlRole } from '../middleware/authorize';
@@ -19,6 +20,8 @@ export const requireAlarmControlRole = (req: Request, res: Response, next: NextF
 
 // All routes require authentication
 router.use(auth);
+// Page permission (audit P2-2): users without a page that uses this API are refused.
+router.use(requirePage(API_PAGE_ACCESS.valves));
 
 // CRUD Operations
 router.post('/', valveController.createValve);

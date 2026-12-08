@@ -276,3 +276,15 @@ export function applyRoleMatrix(user: PermissionSubject, matrix: RoleMatrix, uns
 
 /** Human-readable list of module labels, for 403 messages. */
 export const moduleLabels = (keys: readonly string[]): string => keys.map((k) => SUBPAGE_LABELS[k] ?? k).join(', ');
+
+export const isKnownPage = (key: unknown): key is string => typeof key === 'string' && ALL_PAGES.includes(key);
+
+/**
+ * True if the user may open a page and use the APIs behind it: the same rule as the frontend's
+ * useRole().hasPermission (admin bypass in 'super' access mode, single-user mode opens everything,
+ * otherwise the page must be in the user's effective page list).
+ */
+export function canAccessPage(user: PermissionSubject, page: string, ctx: PermissionContext = {}): boolean {
+  if (bypassesPermissions(user, ctx)) return true;
+  return isKnownPage(page) && effectivePages(user).includes(page);
+}

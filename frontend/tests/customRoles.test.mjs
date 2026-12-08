@@ -125,10 +125,10 @@ describe('Admin Panel wiring', () => {
     assert.match(admin, /const ROLE_MATRIX_ROWS: RoleMatrixRow\[\] = PERMISSION_MODULES\.flatMap\(m => \[/);
     assert.match(admin, /\.\.\.roleMatrixChildren\(m\.id\)\.map\(k => \(\{ id: k, label: SUBPAGE_LABELS\[k\] \?\? k/);
     assert.equal(admin.match(/ROLE_MATRIX_ROWS\.map\(row =>/g)?.length, 1, 'matrix table');
-    assert.match(admin, /ROLE_MATRIX_ROWS\.filter\(m => \{/, 'role list chips');
+    assert.match(admin, /ROLE_MATRIX_ROWS\.filter\(m => role\.permissions\[m\.id\]\?\.\[ACCESS_ACTION\] === true\)\.map\(m => \(/, 'role list chips (screens opened by View)');
     assert.match(admin, /\{m\.parent \? `\$\{m\.parentLabel\} › \$\{m\.label\}` : m\.label\}/);
     assert.match(admin, /permissions: toggleRoleMatrixCell\(prev\.permissions, row, action\)/);
-    assert.match(admin, /aria-label=\{`\$\{row\.label\}: \$\{act\.label\}`\}/);
+    assert.match(admin, /aria-label=\{`\$\{row\.label\}: \$\{act\.label\}\$\{referenceOnly \? ' \(reference only\)' : ''\}`\}/);
     assert.match(admin, /const unset = !!row\.parent && act\.id === 'view' && value === undefined && !!editingRole\?\.isSystem;/);
     assert.doesNotMatch(admin, /PERMISSION_MODULES\.map\(mod =>/, 'the matrix no longer lists page rows only');
   });

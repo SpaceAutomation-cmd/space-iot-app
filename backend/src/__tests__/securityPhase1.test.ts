@@ -17,7 +17,7 @@ process.env.WIFI_ENCRYPTION_KEY = process.env.WIFI_ENCRYPTION_KEY || crypto.rand
 import authRoutes from '../routes/authRoutes';
 import adminRoutes from '../routes/adminRoutes';
 import valveRoutes from '../routes/valveRoutes';
-import deviceRoutes from '../routes/deviceRoutes';
+import deviceRoutes, { deviceRegistrationRouter } from '../routes/deviceRoutes';
 import ttnRoutes from '../routes/ttnRoutes';
 import wifiRoutes from '../routes/wifiRoutes';
 import { User } from '../models/User';
@@ -112,6 +112,7 @@ before(async () => {
   app.use('/api/auth', authRoutes);
   app.use('/api/admin', adminRoutes);
   app.use('/api/valves', valveRoutes);
+  app.use('/api/devices/register', deviceRegistrationRouter);   // as server.ts mounts it
   app.use('/api/devices', deviceRoutes);
   app.use('/api/ttn', ttnRoutes);
   app.use('/api/device', wifiRoutes);

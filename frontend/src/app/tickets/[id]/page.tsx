@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, type ReactNode } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import { MainLayout } from '@/components/MainLayout';
@@ -8,6 +8,7 @@ import { RoleBadge } from '@/components/RoleBadge';
 import { useRole } from '@/hooks/useRole';
 import { API_ENDPOINTS } from '@/lib/config';
 import { apiFetch } from '@/lib/apiFetch';
+import { canActAtStage, safeDocumentHref } from '@/lib/ticketWorkflow';
 import { STAGE_CONFIG, WorkflowStage, TicketPriority, TicketCategory, TicketSummary } from '../shared';
 import {
   ArrowLeft, CheckCircle, AlertTriangle, Loader2,
@@ -76,24 +77,29 @@ interface TicketDetail extends TicketSummary {
   notes: TicketNote[];
 }
 
-// ─── Stage who can advance ────────────────────────────────────────────────────
+// ─── Who can advance / reject ─────────────────────────────────────────────────
+// canActAtStage (lib/ticketWorkflow.ts) is the same rule the API applies (backend
+// models/ticketWorkflow.ts), so the buttons shown are exactly the actions the API accepts.
 
-const STAGE_ADVANCE_ROLES: Partial<Record<WorkflowStage, string[]>> = {
-  draft:        ['admin', 'supervisor'],
-  manager:      ['admin', 'supervisor'],
-  executive:    ['admin', 'executive_mechanic', 'executive_electrical', 'executive_civil', 'ews', 'ows'],
-  supervisor:   ['admin', 'supervisor'],
-  billing:      ['admin'],
-  final_review: ['admin'],
-};
-
-const STAGE_REJECT_ROLES: Partial<Record<WorkflowStage, string[]>> = {
-  manager:      ['admin', 'supervisor'],
-  executive:    ['admin', 'executive_mechanic', 'executive_electrical', 'executive_civil', 'ews', 'ows'],
-  supervisor:   ['admin', 'supervisor'],
-  billing:      ['admin'],
-  final_review: ['admin'],
-};
+/**
+ * A document link, rendered only for http:// and https:// URLs. Anything else (javascript:, data:,
+ * relative paths) is shown as plain text and never placed in an href.
+ */
+function DocumentLink({ url, className, children }: { url?: string; className: string; children: ReactNode }) {
+  const href = safeDocumentHref(url);
+  if (!href) {
+    return (
+      <span className={`${className} opacity-60 cursor-not-allowed`} title="Link not opened: only http:// and https:// links are allowed">
+        {children}
+      </span>
+    );
+  }
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" className={className}>
+      {children}
+    </a>
+  );
+}
 
 const NEXT_STAGE_LABEL: Partial<Record<WorkflowStage, string>> = {
   draft:        'Send to Manager',
@@ -274,10 +280,10 @@ function TimelineView({ ticket }: { ticket: TicketDetail }) {
                 <p className={`text-xs mt-0.5 ${isStage ? 'text-muted-foreground italic' : 'text-foreground/80'}`}>{e.content}</p>
               )}
               {isDoc && e.docUrl && (
-                <a href={e.docUrl} target="_blank" rel="noreferrer"
+                <DocumentLink url={e.docUrl}
                   className="text-xs text-brand-400 hover:text-brand-300 flex items-center gap-1 mt-0.5 transition-colors">
                   <Download className="h-3 w-3" /> {e.content}
-                </a>
+                </DocumentLink>
               )}
               <p className="text-[10px] text-muted-foreground/50 mt-0.5">{new Date(e.at).toLocaleString()}</p>
             </div>
@@ -303,15 +309,9 @@ function ActionPanel({ ticket, onUpdated, showToast }: {
   const [showReject, setShowReject] = useState(false);
   const [showAdvance, setShowAdvance] = useState(false);
 
-  const canAdvance = useMemo(() => {
-    const allowed = STAGE_ADVANCE_ROLES[ticket.stage] ?? [];
-    return allowed.includes(role) || isAdmin;
-  }, [ticket.stage, role, isAdmin]);
-
-  const canReject = useMemo(() => {
-    const allowed = STAGE_REJECT_ROLES[ticket.stage] ?? [];
-    return allowed.includes(role) || isAdmin;
-  }, [ticket.stage, role, isAdmin]);
+  // Advance and reject share one rule, the API's (super_admin acts wherever admin may).
+  const canAdvance = canActAtStage(role, ticket.stage);
+  const canReject = canAdvance;
 
   const isTerminal = ticket.stage === 'completed' || ticket.stage === 'rejected';
 
@@ -848,10 +848,10 @@ export default function TicketDetailPage() {
                                 {doc.uploaderName} · {new Date(doc.uploadedAt).toLocaleDateString()}
                               </p>
                             </div>
-                            <a href={doc.url} target="_blank" rel="noreferrer"
+                            <DocumentLink url={doc.url}
                               className="flex items-center gap-1 text-xs text-brand-400 hover:text-brand-300 transition-colors shrink-0">
                               <Download className="h-4 w-4" />
-                            </a>
+                            </DocumentLink>
                           </div>
                         ))}
                       </div>
