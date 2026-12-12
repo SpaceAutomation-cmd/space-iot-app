@@ -63,6 +63,8 @@ struct Valve {
   int cycleCount;
   unsigned long lastToggleTime;
   bool manualOverride;
+  bool autoOffArmed;            // true while a timed ON is running
+  unsigned long autoOffDeadline; // millis() at which the valve must turn OFF
 };
 
 Valve valves[4];
@@ -72,6 +74,13 @@ const unsigned long STATUS_PUBLISH_INTERVAL = 5000;  // 5 seconds
 const unsigned long HEARTBEAT_INTERVAL = 10000;      // 10 seconds
 const unsigned long WIFI_RECONNECT_INTERVAL = 30000; // 30 seconds
 const unsigned long CONFIG_FETCH_INTERVAL = 60000;   // 1 minute
+
+// Timed ON safety (SCADA-01). A command's "duration" (seconds) is enforced
+// locally, so the valve turns OFF even if the server or network is down.
+const unsigned long MAX_VALVE_DURATION_S = 14400;   // matches backend MAX_VALVE_DURATION_S
+// Optional watchdog: force OFF any valve left ON longer than this, even without a
+// duration. 0 disables it (default: an untimed ON stays ON until commanded OFF).
+const unsigned long MAX_VALVE_ON_S = 0;
 
 // Timers
 unsigned long lastStatusPublish = 0;
@@ -167,6 +176,9 @@ void loop() {
     lastConfigFetch = currentMillis;
     fetchManifoldConfig();
   }
+
+  // Turn OFF valves whose timed ON has elapsed (runs even while offline)
+  enforceValveDeadlines();
 
   // Monitor valve health
   checkValveHealth();
@@ -280,6 +292,10 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   int valveNumber = doc["valveNumber"] | 0;
   String action = doc["action"] | "";
   unsigned long timestamp = doc["timestamp"] | 0;
+  // Seconds to stay ON; 0/absent = no timer. Anything above the max is clamped.
+  long durationRaw = doc["duration"] | 0;
+  unsigned long durationSec = durationRaw > 0 ? (unsigned long)durationRaw : 0;
+  if (durationSec > MAX_VALVE_DURATION_S) durationSec = MAX_VALVE_DURATION_S;
 
   Serial.println("Command Details:");
   Serial.print("  Command ID: ");
@@ -288,6 +304,11 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   Serial.println(valveNumber);
   Serial.print("  Action: ");
   Serial.println(action);
+  if (durationSec > 0) {
+    Serial.print("  Duration: ");
+    Serial.print(durationSec);
+    Serial.println(" s");
+  }
 
   // Validate valve number
   if (valveNumber < 1 || valveNumber > 4) {
@@ -297,7 +318,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   }
 
   // Execute command
-  bool success = executeValveCommand(valveNumber, action);
+  bool success = executeValveCommand(valveNumber, action, durationSec);
 
   // Publish acknowledgment
   String message = success ? "Command executed successfully" : "Command execution failed";
@@ -320,6 +341,8 @@ void initializeValves() {
     valves[i].cycleCount = 0;
     valves[i].lastToggleTime = 0;
     valves[i].manualOverride = false;
+    valves[i].autoOffArmed = false;
+    valves[i].autoOffDeadline = 0;
 
     // Configure GPIO as output
     pinMode(valves[i].pin, OUTPUT);
@@ -338,6 +361,8 @@ void updateValvePins(int pins[4]) {
   // Turn off all valves first
   for (int i = 0; i < 4; i++) {
     digitalWrite(valves[i].pin, HIGH);
+    valves[i].status = OFF;
+    valves[i].autoOffArmed = false;
   }
 
   // Update pins
@@ -356,7 +381,7 @@ void updateValvePins(int pins[4]) {
   preferences.putBytes("valve_pins", pins, sizeof(pins));
 }
 
-bool executeValveCommand(int valveNumber, String action) {
+bool executeValveCommand(int valveNumber, String action, unsigned long durationSec) {
   int index = valveNumber - 1;  // Convert to 0-based index
 
   Serial.print("Executing command: Valve ");
@@ -374,6 +399,10 @@ bool executeValveCommand(int valveNumber, String action) {
     }
     valves[index].lastToggleTime = millis();
 
+    // A new ON replaces any running timer; ON without a duration has none.
+    valves[index].autoOffArmed = durationSec > 0;
+    valves[index].autoOffDeadline = millis() + durationSec * 1000UL;
+
     Serial.println("✓ Valve turned ON");
     return true;
 
@@ -381,6 +410,7 @@ bool executeValveCommand(int valveNumber, String action) {
     digitalWrite(valves[index].pin, HIGH);  // Active LOW relay
     valves[index].status = OFF;
     valves[index].lastToggleTime = millis();
+    valves[index].autoOffArmed = false;
 
     Serial.println("✓ Valve turned OFF");
     return true;
@@ -388,6 +418,36 @@ bool executeValveCommand(int valveNumber, String action) {
   } else {
     Serial.println("✗ Unknown action");
     return false;
+  }
+}
+
+/** Turns OFF every valve whose timed ON (or the optional max-on watchdog) has expired. */
+void enforceValveDeadlines() {
+  unsigned long now = millis();
+  bool changed = false;
+
+  for (int i = 0; i < 4; i++) {
+    if (valves[i].status != ON) continue;
+
+    // Signed difference is rollover-safe across the 49-day millis() wrap.
+    bool timerDue = valves[i].autoOffArmed && (long)(now - valves[i].autoOffDeadline) >= 0;
+    bool watchdogDue = MAX_VALVE_ON_S > 0 && now - valves[i].lastToggleTime >= MAX_VALVE_ON_S * 1000UL;
+
+    if (timerDue || watchdogDue) {
+      digitalWrite(valves[i].pin, HIGH);  // Active LOW relay → OFF
+      valves[i].status = OFF;
+      valves[i].autoOffArmed = false;
+      valves[i].lastToggleTime = now;
+      changed = true;
+
+      Serial.print(timerDue ? "⏱ Duration elapsed: Valve " : "⚠ Max-on watchdog: Valve ");
+      Serial.print(i + 1);
+      Serial.println(" turned OFF");
+    }
+  }
+
+  if (changed && mqttClient.connected()) {
+    publishStatus();  // reports the OFF so the backend's reportedStatus follows
   }
 }
 

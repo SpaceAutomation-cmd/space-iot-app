@@ -175,14 +175,19 @@ export async function sendPasswordResetEmail(to: string, resetLink: string): Pro
 }
 
 /**
- * "Send" an SMS OTP — logs to console in dev, replace with Twilio/SNS in production.
+ * SMS OTP delivery is not implemented. It used to log the plaintext code to the
+ * console (SEC-05); it now refuses, so no code is ever generated without a channel.
  */
-export async function sendSMSOTP(phone: string, otp: string): Promise<void> {
-  // TODO: integrate Twilio / AWS SNS here
-  // const client = twilio(process.env.TWILIO_SID, process.env.TWILIO_AUTH_TOKEN);
-  // await client.messages.create({ body: `Your SpaceIoT code: ${otp}`, from: process.env.TWILIO_FROM, to: phone });
+export class SmsNotConfiguredError extends Error {
+  constructor() {
+    super('SMS delivery is not configured');
+    this.name = 'SmsNotConfiguredError';
+  }
+}
 
-  console.log(`[SMS-OTP] To: ${phone}  Code: ${otp}  (replace with real SMS provider)`);
+export async function sendSMSOTP(_phone: string, _otp: string): Promise<void> {
+  // TODO: integrate Twilio / AWS SNS here, then re-enable phone OTP in authController.
+  throw new SmsNotConfiguredError();
 }
 
 // ─── Alarm notifications (Phase 2A) ───────────────────────────────────────────

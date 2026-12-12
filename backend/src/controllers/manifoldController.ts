@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { sendServerError } from '../utils/httpErrors';
 import { Manifold } from '../models/Manifold';
 import { Valve } from '../models/Valve';
 import { Component } from '../models/Component';
@@ -98,10 +99,7 @@ export const createManifold = async (req: Request, res: Response): Promise<void>
     });
   } catch (error: any) {
     console.error('Error creating manifold:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error creating manifold'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error creating manifold');
   }
 };
 
@@ -186,10 +184,7 @@ export const getManifolds = async (req: Request, res: Response): Promise<void> =
     });
   } catch (error: any) {
     console.error('Error fetching manifolds:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error fetching manifolds'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error fetching manifolds');
   }
 };
 
@@ -230,10 +225,7 @@ export const getManifold = async (req: Request, res: Response): Promise<void> =>
     });
   } catch (error: any) {
     console.error('Error fetching manifold:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error fetching manifold'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error fetching manifold');
   }
 };
 
@@ -288,10 +280,7 @@ export const updateManifold = async (req: Request, res: Response): Promise<void>
     });
   } catch (error: any) {
     console.error('Error updating manifold:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error updating manifold'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error updating manifold');
   }
 };
 
@@ -322,10 +311,7 @@ export const deleteManifold = async (req: Request, res: Response): Promise<void>
     });
   } catch (error: any) {
     console.error('Error deleting manifold:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error deleting manifold'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error deleting manifold');
   }
 };
 
@@ -386,10 +372,7 @@ export const getManifoldStatus = async (req: Request, res: Response): Promise<vo
     });
   } catch (error: any) {
     console.error('Error fetching manifold status:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error fetching manifold status'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error fetching manifold status');
   }
 };
 
@@ -429,10 +412,7 @@ export const getManifoldConfig = async (req: Request, res: Response): Promise<vo
     });
   } catch (error: any) {
     console.error('Error fetching manifold config:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error fetching manifold configuration'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error fetching manifold configuration');
   }
 };
 
@@ -467,9 +447,6 @@ export const getManifoldByDevice = async (req: Request, res: Response): Promise<
     });
   } catch (error: any) {
     console.error('Error fetching manifold by device:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error fetching manifold'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error fetching manifold');
   }
 };

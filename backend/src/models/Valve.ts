@@ -30,6 +30,14 @@ export interface IValve extends mongoose.Document {
     cycleCount: number;
     totalRuntime: number;
     autoOffDurationSec: number;
+    /** Last state requested by a command (SCADA-02). currentStatus stays the device-reported state. */
+    requestedStatus?: 'ON' | 'OFF';
+    requestedAt?: Date;
+    /** State last reported by the device (ACK or status message); mirrors currentStatus. */
+    reportedStatus?: 'ON' | 'OFF' | 'FAULT';
+    reportedAt?: Date;
+    /** When a timed ON must be turned OFF (SCADA-01, DB-backed sweep in services/valveCommands.ts). */
+    autoOffAt?: Date;
   };
 
   position: {
@@ -185,7 +193,12 @@ const valveSchema = new mongoose.Schema({
       type: Number,
       default: 0,
       min: [0, 'Auto-off duration cannot be negative']
-    }
+    },
+    requestedStatus: { type: String, enum: ['ON', 'OFF'] },
+    requestedAt: { type: Date },
+    reportedStatus: { type: String, enum: ['ON', 'OFF', 'FAULT'] },
+    reportedAt: { type: Date },
+    autoOffAt: { type: Date }
   },
 
   position: {
@@ -332,7 +345,9 @@ const valveSchema = new mongoose.Schema({
 
 // Compound index: Ensure unique valve number per manifold
 valveSchema.index({ manifoldId: 1, valveNumber: 1 }, { unique: true });
-valveSchema.index({ valveId: 1 });
+// valveId: unique index declared on the field (a second .index() here was a duplicate, DB-03).
+// Auto-off sweep: only valves with a pending timed OFF carry autoOffAt.
+valveSchema.index({ 'operationalData.autoOffAt': 1 }, { sparse: true });
 valveSchema.index({ 'operationalData.currentStatus': 1 });
 
 /**

@@ -11,16 +11,29 @@ const teamName = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim().slice(0, MAX_TEAM_NAME_LENGTH) : undefined;
 
 // ── GET /api/teams ──────────────────────────────────────────────────────────
+// SEC-06: admins see every team with member details; everyone else sees only
+// the teams they belong to, with a minimal shape (no member e-mail/phone/role).
+
+const TEAM_ADMIN_ROLES = new Set(['admin', 'super_admin']);
+const isTeamAdmin = (req: Request): boolean => TEAM_ADMIN_ROLES.has(String(req.user?.role));
+const MINIMAL_TEAM_FIELDS = 'name description color icon members createdAt updatedAt';
 
 export const getTeams = async (req: Request, res: Response) => {
   try {
-    const teams = await Team.find()
-      .populate('members', 'name email role isActive avatar')
-      .populate('createdBy', 'name email')
-      .sort({ createdAt: -1 });
+    if (isTeamAdmin(req)) {
+      const teams = await Team.find()
+        .populate('members', 'name email role isActive avatar')
+        .populate('createdBy', 'name email')
+        .sort({ createdAt: -1 });
+      return res.json({ success: true, teams });
+    }
 
+    const teams = await Team.find({ members: req.user?._id })
+      .select(MINIMAL_TEAM_FIELDS)
+      .populate('members', 'name avatar')
+      .sort({ createdAt: -1 });
     res.json({ success: true, teams });
-  } catch (error) {
+  } catch {
     res.status(500).json({ error: 'Failed to fetch teams' });
   }
 };
@@ -29,13 +42,21 @@ export const getTeams = async (req: Request, res: Response) => {
 
 export const getTeam = async (req: Request, res: Response) => {
   try {
-    const team = await Team.findById(req.params.id)
-      .populate('members', 'name email role isActive avatar phone department')
-      .populate('createdBy', 'name email');
+    if (isTeamAdmin(req)) {
+      const team = await Team.findById(req.params.id)
+        .populate('members', 'name email role isActive avatar phone department')
+        .populate('createdBy', 'name email');
+      if (!team) return res.status(404).json({ error: 'Team not found' });
+      return res.json({ success: true, team });
+    }
 
+    // A team the caller is not in looks the same as one that does not exist.
+    const team = await Team.findOne({ _id: req.params.id, members: req.user?._id })
+      .select(MINIMAL_TEAM_FIELDS)
+      .populate('members', 'name avatar');
     if (!team) return res.status(404).json({ error: 'Team not found' });
     res.json({ success: true, team });
-  } catch (error) {
+  } catch {
     res.status(500).json({ error: 'Failed to fetch team' });
   }
 };

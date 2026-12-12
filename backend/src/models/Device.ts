@@ -93,6 +93,8 @@ const deviceSchema = new mongoose.Schema({
 
 // Index for faster queries
 deviceSchema.index({ owner: 1 });
-deviceSchema.index({ mqttTopic: 1 });
+// mqttTopic: unique index is declared on the field (duplicate .index() removed, DB-03).
+// Offline sweep (services/deviceOfflineSweep.ts): online devices by last contact.
+deviceSchema.index({ status: 1, lastSeen: 1 });
 
 export const Device = mongoose.model<IDevice>('Device', deviceSchema); 

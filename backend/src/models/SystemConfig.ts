@@ -36,6 +36,23 @@ const systemConfigSchema = new mongoose.Schema<ISystemConfig>({
 
 export const SystemConfig = mongoose.model<ISystemConfig>('SystemConfig', systemConfigSchema);
 
+/** Defaults the API reports while no configuration document exists (same as the schema defaults). */
+export const DEFAULT_SYSTEM_CONFIG = { mode: 'team' as SystemMode, adminAccessMode: 'super' as AdminAccessMode };
+
+/**
+ * Create the configuration document once, at startup (audit SEC-14). GET /api/admin/config is
+ * public and must never write; it used to create the document on an anonymous read.
+ * Returns 'created' or 'exists'.
+ */
+export async function ensureSystemConfig(): Promise<'created' | 'exists'> {
+  const r: any = await SystemConfig.updateOne(
+    {},
+    { $setOnInsert: { ...DEFAULT_SYSTEM_CONFIG } },
+    { upsert: true },
+  );
+  return r?.upsertedCount ? 'created' : 'exists';
+}
+
 // Cache so we don't hit DB on every request
 let cachedMode: SystemMode = 'team';
 let cachedAdminAccessMode: AdminAccessMode = 'super';

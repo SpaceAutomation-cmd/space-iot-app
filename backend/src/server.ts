@@ -29,16 +29,19 @@ import { DeviceData, deviceDataRetentionDays, syncDeviceDataRetention } from './
 import { NetworkDevice } from './models/NetworkDevice';
 import { Manifold } from './models/Manifold';
 import { Valve } from './models/Valve';
-import { ValveCommand } from './models/ValveCommand';
+import { ensureSystemConfig } from './models/SystemConfig';
 
 // Import utilities and services
 import { validateEnv, getEnvConfig } from './utils/validateEnv';
 import { awsIotService, AwsIotConfig } from './services/awsIotService';
 import { ttnMqttService } from './services/ttnMqttService';
-import { connectGsmMqtt, setGsmMessageHandler } from './services/gsmMqttService';
+import { connectGsmMqtt, disconnectGsmMqtt, setGsmMessageHandler } from './services/gsmMqttService';
 import { TTNApplication } from './models/TTNApplication';
-import { TTNDevice } from './models/TTNDevice';
-import { ttnService } from './services/ttnService';
+import { syncAllTTNApplications } from './services/ttnSync';
+import { AUTO_OFF_SWEEP_INTERVAL_MS, expireValveCommands, handleManifoldAck, runValveAutoOffSweep, validStatusEntries } from './services/valveCommands';
+import { DEVICE_OFFLINE_SWEEP_INTERVAL_MS, markSilentDevicesOffline } from './services/deviceOfflineSweep';
+import { auth } from './middleware/auth';
+import { authorize } from './middleware/authorize';
 import { seedDefaultRoles } from './controllers/roleController';
 import { escapeRegex } from './utils/queryParams';
 import { deviceDataEvent, deviceTelemetryEvent, manifoldOnlineEvent } from './utils/realtimeEvents';
@@ -139,8 +142,12 @@ app.get('/api/health', healthHandler({
 app.use(cors(corsOptions));
 app.use(express.json());
 
-// Keep track of devices and their last seen time
-const deviceHeartbeats = new Map<string, Date>();
+// Socket.IO room emit, shared by the services below (they take an emitter instead of `io`).
+const emitToRoom = (room: string, event: string, data: unknown) => { io.to(room).emit(event, data); };
+
+// Every background timer, so graceful shutdown can stop them all (OPS-06).
+const intervals: NodeJS.Timeout[] = [];
+const timeouts: NodeJS.Timeout[] = [];
 
 // MQTT message handler function - works with both Aedes and AWS IoT
 const handleMqttMessage = async (topic: string, message: Buffer) => {
@@ -161,8 +168,7 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
   console.log(`Topic parsed: prefix=${prefix}, deviceId=${deviceId}, type=${type}`);
 
   try {
-    deviceHeartbeats.set(deviceId, new Date());
-
+    // Device liveness is `lastSeen` in MongoDB (written below); the offline sweep reads it (OPS-05).
     if (prefix === 'devices') {
       if (type === 'online') {
         const isOnline = message.toString() === 'true';
@@ -361,15 +367,21 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
       if (type === 'status') {
         let statusData: any;
         try { statusData = JSON.parse(message.toString()); } catch { console.warn(`Invalid JSON in manifold status from ${manifoldId}`); return; }
+        // Only well-formed entries (valveNumber + ON/OFF/FAULT) reach the valves (services/valveCommands.ts).
+        const reported = validStatusEntries(statusData?.valves);
         const manifold = await Manifold.findOne({ manifoldId });
         if (manifold) {
-          for (const valveData of statusData.valves || []) {
+          for (const valveData of reported) {
+            const reportedAt = new Date();
             const updatedValve = await Valve.findOneAndUpdate(
               { manifoldId: manifold._id, valveNumber: valveData.valveNumber },
               {
+                // Device-reported state (SCADA-02): currentStatus mirrors reportedStatus.
                 'operationalData.currentStatus': valveData.status,
+                'operationalData.reportedStatus': valveData.status,
+                'operationalData.reportedAt': reportedAt,
                 ...(valveData.mode ? { 'operationalData.mode': valveData.mode } : {}),
-                updatedAt: new Date()
+                updatedAt: reportedAt
               },
               { new: true }
             );
@@ -398,8 +410,8 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
         }
         io.to(`manifold-${manifoldId}`).emit('manifoldStatus', {
           manifoldId,
-          valves: statusData.valves,
-          timestamp: statusData.timestamp || Date.now()
+          valves: reported,
+          timestamp: statusData?.timestamp || Date.now()
         });
       } else if (type === 'online') {
         const isOnline = message.toString() === 'true';
@@ -412,14 +424,11 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
           io.to(`manifold-${manifoldId}`).emit('manifoldOnline', manifoldOnlineEvent(manifoldId, isOnline));
         }
       } else if (type === 'ack') {
-        const { commandId } = JSON.parse(message.toString());
-        const command = await ValveCommand.findOneAndUpdate(
-          { commandId },
-          { status: 'ACKNOWLEDGED', acknowledgedAt: new Date() },
-          { new: true }
-        );
-        if (command) {
-          io.to(`manifold-${manifoldId}`).emit('commandAcknowledged', { commandId, manifoldId, timestamp: new Date() });
+        // { commandId, manifoldId } lookup (MQTT-02); success:false → FAILED (SCADA-03); a successful
+        // ACK records the device-reported valve state and emits commandAcknowledged + manifoldStatus.
+        const outcome = await handleManifoldAck(manifoldId, message, { emit: emitToRoom });
+        if (outcome.result !== 'acknowledged' && outcome.result !== 'failed') {
+          console.warn(`[Manifold ACK] ${manifoldId}: ${outcome.result}`);
         }
       }
     }
@@ -667,47 +676,8 @@ async function setupMqtt() {
   }
 }
 
-// Mark devices offline after 90s of silence (ESP32 heartbeats every 10s, data every 5s)
-const checkDevicesStatus = async () => {
-  const now = new Date();
-  const TIMEOUT_MS = 90_000;
-  for (const [deviceId, lastSeen] of deviceHeartbeats.entries()) {
-    if (now.getTime() - lastSeen.getTime() > TIMEOUT_MS) {
-      deviceHeartbeats.delete(deviceId); // remove so we don't re-fire every tick
-      try {
-        let device = await Device.findOneAndUpdate(
-          { mqttTopic: `devices/${deviceId}` },
-          { status: 'offline' },
-          { new: true }
-        );
-        if (!device && mongoose.isValidObjectId(deviceId)) {
-          device = await Device.findByIdAndUpdate(
-            deviceId,
-            { status: 'offline' },
-            { new: true }
-          );
-        }
-        if (device) {
-          io.to(`device_${device._id}`).emit('deviceStatus', { deviceId: device._id, status: 'offline' });
-          console.log(`Device ${device.name} marked offline (no data for 90s)`);
-        }
-      } catch (error) {
-        console.error(`Error updating offline status for device ${deviceId}:`, error);
-      }
-    }
-  }
-};
-
-setInterval(checkDevicesStatus, 15000);
-
-// Expire old valve commands every 60 seconds
-setInterval(async () => {
-  try {
-    await (ValveCommand as any).expireOldCommands();
-  } catch (err) {
-    console.error('Error expiring valve commands:', err);
-  }
-}, 60000);
+// Background sweeps (device offline, valve command expiry, valve auto-off, TTN sync) start in
+// startServer() once MongoDB is connected, and are stopped by shutdown().
 
 // Socket.io authentication middleware — accepts access tokens only
 io.use(socketAuth);
@@ -743,6 +713,9 @@ io.on('connection', (socket) => {
 // ============================================================
 
 if (!isProduction) {
+  // Development only, and admin-only even there (SEC-15): a mis-set NODE_ENV must not expose the
+  // device inventory to anonymous callers.
+  app.use('/api/debug', auth, authorize('admin'));
   // Debug endpoint to list all devices with their MQTT topics
   app.get('/api/debug/devices', async (req, res) => {
     try {
@@ -753,8 +726,9 @@ if (!isProduction) {
           id: d._id, name: d.name, mqttTopic: d.mqttTopic, status: d.status, lastSeen: d.lastSeen
         }))
       });
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
+    } catch (error) {
+      console.error('[debug] devices:', error);
+      res.status(500).json({ error: 'Debug query failed' });
     }
   });
 
@@ -769,8 +743,9 @@ if (!isProduction) {
         stats.collections.push({ name: col.name, count });
       }
       res.json(stats);
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
+    } catch (error) {
+      console.error('[debug] db-status:', error);
+      res.status(500).json({ error: 'Debug query failed' });
     }
   });
 } else {
@@ -801,6 +776,26 @@ app.use('/api/reports', reportRoutes);
 app.use('/api/board-profiles', boardProfileRoutes);
 app.use('/api/provisioning-tokens', provisioningTokenRoutes);
 
+// Final error handler (OPS-07): malformed JSON, oversized bodies, refused CORS origins and any error
+// a route passes to next() get a JSON answer without internal details; the error is logged here.
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) return next(err);   // Express closes the half-sent response
+  if (err?.type === 'entity.parse.failed') {
+    res.status(400).json({ error: 'INVALID_JSON', message: 'The request body is not valid JSON' });
+    return;
+  }
+  if (err?.type === 'entity.too.large') {
+    res.status(413).json({ error: 'PAYLOAD_TOO_LARGE', message: 'The request body is too large' });
+    return;
+  }
+  if (typeof err?.message === 'string' && (err.message.startsWith('CORS') || err.message === 'Not allowed by CORS')) {
+    res.status(403).json({ error: 'CORS_REFUSED', message: 'Origin not allowed' });
+    return;
+  }
+  console.error(`[HTTP] Unhandled error on ${req.method} ${req.originalUrl}:`, err);
+  res.status(500).json({ error: 'INTERNAL_SERVER_ERROR', message: 'An unexpected error occurred' });
+});
+
 // ============================================================
 // ===== SERVER STARTUP =====
 // ============================================================
@@ -826,6 +821,12 @@ async function startServer() {
       console.error('[DeviceData] Could not check the retention index:', err);
     }
     console.log('Connected to MongoDB');
+    // SEC-14: the system configuration document is created here, never by the public GET.
+    try {
+      if ((await ensureSystemConfig()) === 'created') console.log('[SystemConfig] Seeded default configuration');
+    } catch (err) {
+      console.error('[SystemConfig] Could not seed the default configuration:', err);
+    }
     await seedDefaultRoles();
   } catch (mongoErr) {
     console.error('MongoDB connection error:', mongoErr);
@@ -908,53 +909,31 @@ console.log('[GSM] Separate MQTT service initialized');
     console.warn('[TTN] Error connecting MQTT on startup:', err);
   }
 
-  // Periodic TTN sync every 5 minutes
-  setInterval(async () => {
-    try {
-      const apps = await TTNApplication.find({ isActive: true }).select('+apiKeyEncrypted');
-      for (const app of apps) {
-        const apiKey = app.getApiKey();
-        if (!apiKey) continue;
-
-        try {
-          ttnService.initialize({
-            region: app.ttnRegion,
-            applicationId: app.applicationId,
-            apiKey,
-          });
-
-          const ttnDevices = await ttnService.getDevices();
-          for (const ttnDevice of ttnDevices) {
-            await TTNDevice.findOneAndUpdate(
-              { deviceId: ttnDevice.ids.device_id, applicationId: app.applicationId },
-              {
-                $set: {
-                  deviceId: ttnDevice.ids.device_id,
-                  applicationId: app.applicationId,
-                  owner: app.owner,
-                  name: ttnDevice.name || ttnDevice.ids.device_id,
-                  description: ttnDevice.description,
-                  devEui: ttnDevice.ids.dev_eui,
-                  joinEui: ttnDevice.ids.join_eui,
-                  devAddr: ttnDevice.ids.dev_addr,
-                  attributes: ttnDevice.attributes,
-                },
-              },
-              { upsert: true }
-            );
-          }
-
-          app.lastSync = new Date();
-          await app.save();
-          console.log(`[TTN Sync] ${app.applicationId}: ${ttnDevices.length} devices synced`);
-        } catch (syncErr) {
-          console.warn(`[TTN Sync] Error syncing ${app.applicationId}:`, syncErr);
-        }
-      }
-    } catch (err) {
-      console.error('[TTN Sync] Periodic sync error:', err);
-    }
-  }, 5 * 60 * 1000);
+  // Background sweeps (all tracked in `intervals` for shutdown).
+  const guarded = (name: string, fn: () => Promise<unknown>) => {
+    let running = false;
+    return () => {
+      if (running) return;   // never overlap a slow sweep with the next tick
+      running = true;
+      fn().catch((err) => console.error(`[${name}] sweep error:`, err)).finally(() => { running = false; });
+    };
+  };
+  // Legacy device offline detection from MongoDB lastSeen (OPS-05): survives restarts.
+  const offlineSweep = guarded('Devices', () => markSilentDevicesOffline({ emit: emitToRoom }));
+  intervals.push(setInterval(offlineSweep, DEVICE_OFFLINE_SWEEP_INTERVAL_MS));
+  // Valve commands without an ACK → EXPIRED, announced with `commandStatus`.
+  intervals.push(setInterval(guarded('ValveCommands', () => expireValveCommands({ emit: emitToRoom })), 60_000));
+  // Valve auto-off (SCADA-01): DB-backed, never an in-memory timer. The first run, shortly after
+  // startup (once the MQTT publisher is connected), reconciles timed ONs that fell due while the
+  // server was down.
+  const autoOffSweep = guarded('ValveAutoOff', async () => {
+    const sent = await runValveAutoOffSweep({ publisher: app.get('mqttClient'), emit: emitToRoom });
+    if (sent.length > 0) console.log(`[ValveAutoOff] ${sent.length} auto-OFF command(s): ${sent.map((r) => r.status).join(', ')}`);
+  });
+  timeouts.push(setTimeout(autoOffSweep, 2_000));
+  intervals.push(setInterval(autoOffSweep, AUTO_OFF_SWEEP_INTERVAL_MS));
+  // Periodic TTN sync every 5 minutes; one client per application (SEC-03).
+  intervals.push(setInterval(guarded('TTN Sync', () => syncAllTTNApplications()), 5 * 60 * 1000));
 
   // Start HTTP server
   httpServer.listen(config.port, '0.0.0.0', () => {
@@ -965,53 +944,73 @@ console.log('[GSM] Separate MQTT service initialized');
   });
 }
 
-// Graceful shutdown handler
-process.on('SIGTERM', async () => {
-  console.log('SIGTERM received, shutting down gracefully...');
+// Graceful shutdown (OPS-06): stop the timers, close Socket.IO and the HTTP server (in-flight
+// requests finish), the MQTT clients / broker, GSM and TTN connections, then MongoDB. A hard timeout
+// guarantees the process exits even if something hangs.
+const SHUTDOWN_TIMEOUT_MS = 10_000;
+let shuttingDown = false;
 
-  // Close HTTP server
-  httpServer.close(() => {
-    console.log('HTTP server closed');
-  });
+const withTimeout = (label: string, p: Promise<unknown>, ms = 5_000) =>
+  Promise.race([
+    p.catch((err) => console.error(`[Shutdown] ${label}:`, err)),
+    new Promise((resolve) => setTimeout(() => { console.warn(`[Shutdown] ${label}: timed out`); resolve(undefined); }, ms).unref()),
+  ]);
 
-  // Close TTN MQTT
-  ttnMqttService.disconnect();
+const endMqttClient = (client: mqtt.MqttClient | null) =>
+  client ? new Promise<void>((resolve) => client.end(false, {}, () => resolve())) : Promise.resolve();
 
-  // Stop 4G controller tracker
+async function shutdown(signal: string, exitCode = 0): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`${signal} received, shutting down gracefully...`);
+  const hardStop = setTimeout(() => {
+    console.error(`[Shutdown] Did not finish within ${SHUTDOWN_TIMEOUT_MS} ms; exiting.`);
+    process.exit(exitCode || 1);
+  }, SHUTDOWN_TIMEOUT_MS);
+  hardStop.unref();
+
+  intervals.forEach(clearInterval);
+  timeouts.forEach(clearTimeout);
   controllerService.stop();
+  ttnMqttService.disconnect();
+  disconnectGsmMqtt();
 
-  // Close MQTT connections
+  // io.close() disconnects every socket and then closes the HTTP server (waits for in-flight requests).
+  await withTimeout('HTTP / Socket.IO', new Promise<void>((resolve) => {
+    io.close(() => resolve());
+    httpServer.closeIdleConnections?.();
+  }));
+  console.log('HTTP server closed');
+
   if (config.mqttMode === 'aws') {
-    await awsIotService.disconnect();
+    await withTimeout('AWS IoT', awsIotService.disconnect());
   } else if (config.mqttMode === 'cloud') {
-    if (cloudMqttClient) {
-      cloudMqttClient.end();
-    }
+    await withTimeout('cloud MQTT', endMqttClient(cloudMqttClient));
   } else {
-    if (mqttClient) {
-      mqttClient.end();
-    }
-    if (mqttServer) {
-      mqttServer.close();
-    }
-    if (mqttTlsServer) {
-      mqttTlsServer.close();
-    }
-    if (aedes) {
-      aedes.close();
-    }
+    await withTimeout('MQTT publisher', endMqttClient(mqttClient));
+    if (mqttServer) await withTimeout('MQTT listener', new Promise<void>((resolve) => mqttServer!.close(() => resolve())));
+    if (mqttTlsServer) await withTimeout('MQTT TLS listener', new Promise<void>((resolve) => mqttTlsServer!.close(() => resolve())));
+    if (aedes) await withTimeout('MQTT broker', new Promise<void>((resolve) => aedes!.close(() => resolve())));
   }
 
-  // Close MongoDB connection
-  await mongoose.connection.close();
+  await withTimeout('MongoDB', mongoose.connection.close());
   console.log('MongoDB connection closed');
+  clearTimeout(hardStop);
+  process.exit(exitCode);
+}
 
-  process.exit(0);
+process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
+process.on('SIGINT', () => { void shutdown('SIGINT'); });
+
+// OPS-07: never let a stray rejection or exception disappear silently. A rejection is logged; an
+// uncaught exception leaves the process in an unknown state, so it is logged and the server shuts
+// down (the platform restarts it).
+process.on('unhandledRejection', (reason) => {
+  console.error('[Process] Unhandled promise rejection:', reason);
 });
-
-process.on('SIGINT', async () => {
-  console.log('SIGINT received, shutting down...');
-  process.emit('SIGTERM', 'SIGTERM');
+process.on('uncaughtException', (err) => {
+  console.error('[Process] Uncaught exception:', err);
+  void shutdown('uncaughtException', 1);
 });
 
 // Start the server

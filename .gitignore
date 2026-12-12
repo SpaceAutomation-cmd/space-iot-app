@@ -37,3 +37,6 @@ certs/
 
 # Large binary files
 *.pdf
+
+# Local agent/brainstorm scratch output
+.superpowers/

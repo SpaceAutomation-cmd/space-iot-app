@@ -184,7 +184,7 @@ const manifoldSchema = new mongoose.Schema({
 // Indexes for performance optimization (scale to 100+ manifolds)
 manifoldSchema.index({ owner: 1, status: 1 });
 manifoldSchema.index({ 'installationDetails.location': 1 });
-manifoldSchema.index({ manifoldId: 1 });
+// manifoldId: unique index is declared on the field (duplicate .index() removed, DB-03).
 
 /**
  * Pre-delete middleware

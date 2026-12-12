@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 import { User, UserRole, PagePermission, ALL_ROLES, ROLE_DEFAULT_PERMISSIONS, ALL_PAGES, ADMIN_EMAIL_CONST } from '../models/User';
 import { applyRoleMatrix, defaultSubpagesForRole, moduleAccessChanges, sanitizeSubpages, PermissionSubject } from '../models/modulePermissions';
 import { Role, roleMatrixFromStored } from '../models/Role';
-import { AdminAccessMode, SystemConfig, SystemMode, invalidateSystemModeCache } from '../models/SystemConfig';
+import { AdminAccessMode, SystemConfig, SystemMode, invalidateSystemModeCache, DEFAULT_SYSTEM_CONFIG } from '../models/SystemConfig';
 import { logActivity } from '../utils/logActivity';
 import { auditSnapshot } from '../utils/auditSanitize';
 import { containsText, pageParams, queryText } from '../utils/queryParams';
@@ -654,14 +654,15 @@ export const getStats = async (req: Request, res: Response) => {
  */
 export const getSystemConfig = async (req: Request, res: Response) => {
   try {
-    let cfg = await SystemConfig.findOne();
-    if (!cfg) cfg = await SystemConfig.create({ mode: 'team' });
+    // Read-only (SEC-14): the document is seeded at startup (ensureSystemConfig); until then the
+    // schema defaults are reported. An anonymous GET never writes.
+    const cfg = await SystemConfig.findOne().lean();
     res.json({
       success: true,
       config: {
-        mode: cfg.mode,
-        adminAccessMode: cfg.adminAccessMode ?? 'super',
-        companyName: cfg.companyName
+        mode: cfg?.mode ?? DEFAULT_SYSTEM_CONFIG.mode,
+        adminAccessMode: cfg?.adminAccessMode ?? DEFAULT_SYSTEM_CONFIG.adminAccessMode,
+        companyName: cfg?.companyName
       }
     });
   } catch (error) {

@@ -2,7 +2,7 @@ import express from 'express';
 import {
   register, login, getMe, googleAuth, logout, setupSystem,
   updateProfile, updatePassword,
-  sendOTP, verifyOTP,
+  sendOTP, verifyOTP, phoneOtpDisabled,
   forgotPassword, resetPassword,
   refreshTokens,
   setup2FA, verify2FA, disable2FA, login2FA,
@@ -42,9 +42,9 @@ router.get('/me',              auth, getMe);
 router.put('/profile',         auth, updateProfile);
 router.put('/password',        auth, updatePassword);
 
-// Protected — phone OTP (requires JWT so we know which user to update)
-router.post('/send-phone-otp', auth, authLimiter, sendOTP);
-router.post('/verify-phone-otp', auth, authLimiter, verifyOTP);
+// Protected — phone OTP: disabled (501) until a real SMS provider is integrated (SEC-05)
+router.post('/send-phone-otp', auth, authLimiter, phoneOtpDisabled);
+router.post('/verify-phone-otp', auth, authLimiter, phoneOtpDisabled);
 
 // Protected — 2FA management
 router.post('/setup-2fa',      auth, setup2FA);

@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { sendServerError } from '../utils/httpErrors';
 import { Component } from '../models/Component';
 import { Manifold } from '../models/Manifold';
 import { v4 as uuidv4 } from 'uuid';
@@ -60,10 +61,7 @@ export const createComponent = async (req: Request, res: Response): Promise<void
     });
   } catch (error: any) {
     console.error('Error creating component:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error creating component'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error creating component');
   }
 };
 
@@ -105,10 +103,7 @@ export const getComponent = async (req: Request, res: Response): Promise<void> =
     });
   } catch (error: any) {
     console.error('Error fetching component:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error fetching component'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error fetching component');
   }
 };
 
@@ -172,10 +167,7 @@ export const updateComponent = async (req: Request, res: Response): Promise<void
     });
   } catch (error: any) {
     console.error('Error updating component:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error updating component'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error updating component');
   }
 };
 
@@ -219,10 +211,7 @@ export const deleteComponent = async (req: Request, res: Response): Promise<void
     });
   } catch (error: any) {
     console.error('Error deleting component:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error deleting component'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error deleting component');
   }
 };
 
@@ -299,10 +288,7 @@ export const addMaintenanceRecord = async (req: Request, res: Response): Promise
     });
   } catch (error: any) {
     console.error('Error adding maintenance record:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error adding maintenance record'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error adding maintenance record');
   }
 };
 
@@ -349,10 +335,7 @@ export const getMaintenanceHistory = async (req: Request, res: Response): Promis
     });
   } catch (error: any) {
     console.error('Error fetching maintenance history:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error fetching maintenance history'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error fetching maintenance history');
   }
 };
 
@@ -397,9 +380,6 @@ export const getManifoldComponents = async (req: Request, res: Response): Promis
     });
   } catch (error: any) {
     console.error('Error fetching manifold components:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error fetching manifold components'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error fetching manifold components');
   }
 };

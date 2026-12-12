@@ -22,8 +22,7 @@ const wifiConfigSchema = new mongoose.Schema({
     type: String,
     required: true,
     unique: true,
-    trim: true,
-    index: true
+    trim: true
   },
   ssid: {
     type: String,
@@ -37,8 +36,7 @@ const wifiConfigSchema = new mongoose.Schema({
   apiKey: {
     type: String,
     required: true,
-    unique: true,
-    index: true
+    unique: true
   },
   apiKeyPrefix: {
     type: String,
@@ -77,8 +75,7 @@ wifiConfigSchema.pre('save', function(next) {
 });
 
 // Index for faster queries
-wifiConfigSchema.index({ deviceId: 1 });
-wifiConfigSchema.index({ apiKey: 1 });
+// deviceId / apiKey: unique indexes are declared on the fields (duplicate .index() removed, DB-03).
 wifiConfigSchema.index({ owner: 1 });
 
 export const WiFiConfig = mongoose.model<IWiFiConfig>('WiFiConfig', wifiConfigSchema);

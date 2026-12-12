@@ -30,6 +30,18 @@ interface Schedule {
   createdAt: string;
 }
 
+/** `commandStatus` socket payload (backend services/valveCommands.ts commandStatusEvent). */
+export interface CommandStatusEvent {
+  commandId: string;
+  manifoldId: string;
+  valveId?: string;
+  valveNumber?: number;
+  action?: 'ON' | 'OFF';
+  status: 'FAILED' | 'EXPIRED' | string;
+  message?: string;
+  timestamp?: string;
+}
+
 interface Valve {
   _id: string;
   valveId: string;
@@ -45,7 +57,14 @@ interface Valve {
     serialNumber: string;
   };
   operationalData: {
+    /** Last state the controller reported. Only device reports change it. */
     currentStatus: 'ON' | 'OFF' | 'FAULT';
+    /** State the last sent command asked for, until the controller reports it. */
+    requestedStatus?: 'ON' | 'OFF';
+    requestedAt?: string;
+    reportedStatus?: 'ON' | 'OFF' | 'FAULT';
+    reportedAt?: string;
+    autoOffAt?: string;
     mode: 'AUTO' | 'MANUAL';
     lastCommand?: {
       action: 'ON' | 'OFF' | 'PULSE';
@@ -173,6 +192,8 @@ interface ManifoldState {
   sensorData: { [deviceId: string]: DeviceSensorData };
   /** Last `commandAcknowledged` socket event (manifold-{code} room). */
   lastCommandAck: { commandId: string; manifoldId: string; at: string } | null;
+  /** Last `commandStatus` socket event: a command that FAILED or EXPIRED. */
+  lastCommandStatus: CommandStatusEvent | null;
   loading: boolean;
   error: string | null;
 }
@@ -184,6 +205,7 @@ const initialState: ManifoldState = {
   components: {},
   sensorData: {},
   lastCommandAck: null,
+  lastCommandStatus: null,
   loading: false,
   error: null,
 };
@@ -553,6 +575,11 @@ const manifoldSlice = createSlice({
           );
           if (valve) {
             valve.operationalData.currentStatus = update.status;
+            valve.operationalData.reportedStatus = update.status;
+            // The controller now reports what was asked for: nothing is pending.
+            if (valve.operationalData.requestedStatus === update.status) {
+              valve.operationalData.requestedStatus = undefined;
+            }
           }
         });
       }
@@ -584,6 +611,20 @@ const manifoldSlice = createSlice({
     commandAcknowledged: (state, action: PayloadAction<{ commandId: string; manifoldId: string; timestamp?: string }>) => {
       const { commandId, manifoldId, timestamp } = action.payload;
       state.lastCommandAck = { commandId, manifoldId, at: timestamp ?? new Date().toISOString() };
+    },
+    /** A command FAILED or EXPIRED: drop the pending request so the UI shows the reported state. */
+    commandStatusUpdate: (state, action: PayloadAction<CommandStatusEvent>) => {
+      const event = action.payload;
+      if (!event || typeof event.commandId !== 'string') return;
+      state.lastCommandStatus = event;
+      if (event.status !== 'FAILED' && event.status !== 'EXPIRED') return;
+      Object.values(state.valves).forEach((valveList) => {
+        const valve = valveList.find((v) => v._id === event.valveId);
+        if (valve) valve.operationalData.requestedStatus = undefined;
+      });
+      const verb = event.status === 'FAILED' ? 'failed' : 'timed out';
+      state.error = `Valve ${event.valveNumber ?? ''} ${event.action ?? ''} command ${verb}${event.message ? `: ${event.message}` : ''}`
+        .replace(/\s+/g, ' ');
     },
     updateDeviceSensorData: (state, action: PayloadAction<DeviceSensorData>) => {
       state.sensorData[action.payload.deviceId] = action.payload;
@@ -685,15 +726,17 @@ const manifoldSlice = createSlice({
         state.error = null;
       })
       .addCase(sendValveCommand.fulfilled, (state, action) => {
-        const { valveId, action: valveAction } = action.payload;
+        const { valveId, action: valveAction, requestedAt, autoOffAt } = action.payload;
 
         Object.values(state.valves).forEach((valveList) => {
           const valve = valveList.find((v) => v._id === valveId);
           if (valve) {
-            // PULSE: firmware-timed momentary relay — only track cycle count
-            // ON / OFF: persistent state change
-            if (valveAction !== 'PULSE') {
-              valve.operationalData.currentStatus = valveAction as 'ON' | 'OFF';
+            // SCADA-02: a sent command is only a request. currentStatus changes when
+            // the controller reports (manifoldStatus), never optimistically here.
+            if (valveAction === 'ON' || valveAction === 'OFF') {
+              valve.operationalData.requestedStatus = valveAction;
+              valve.operationalData.requestedAt = requestedAt ?? new Date().toISOString();
+              valve.operationalData.autoOffAt = valveAction === 'ON' ? autoOffAt : undefined;
             }
             valve.operationalData.cycleCount += 1;
           }
@@ -820,6 +863,7 @@ export const {
   updateValveStatus,
   updateManifoldStatus,
   commandAcknowledged,
+  commandStatusUpdate,
   updateDeviceSensorData,
   clearError,
 } = manifoldSlice.actions;

@@ -11,7 +11,7 @@ import { TTNDevice } from '../models/TTNDevice';
 import { TTNUplink } from '../models/TTNUplink';
 import { TTNDownlink } from '../models/TTNDownlink';
 import { TTNGateway } from '../models/TTNGateway';
-import { ttnService, TTNConfig, TTNAuthError, TTNRateLimitError, TTNNetworkError, TTNCreateDeviceConfig } from '../services/ttnService';
+import { ttnService, createTTNClient, TTNConfig, TTNAuthError, TTNRateLimitError, TTNNetworkError, TTNCreateDeviceConfig } from '../services/ttnService';
 import { ttnMqttService } from '../services/ttnMqttService';
 import { logActivity } from '../utils/logActivity';
 
@@ -87,10 +87,10 @@ export const createApplication = async (req: Request, res: Response) => {
       apiKey,
     };
 
-    ttnService.initialize(config);
+    const ttn = createTTNClient(config);
 
     try {
-      const ttnApp = await ttnService.getApplication();
+      const ttnApp = await ttn.getApplication();
       if (!ttnApp) {
         return res.status(400).json({ error: 'Could not verify TTN application. Check your API key and application ID.' });
       }
@@ -192,10 +192,10 @@ export const updateApiKey = async (req: Request, res: Response) => {
       apiKey,
     };
 
-    ttnService.initialize(config);
+    const ttn = createTTNClient(config);
 
     try {
-      const ttnApp = await ttnService.getApplication();
+      const ttnApp = await ttn.getApplication();
       if (!ttnApp) {
         return res.status(400).json({ error: 'Could not verify TTN application with new API key.' });
       }
@@ -293,12 +293,12 @@ export const syncDevices = async (req: Request, res: Response) => {
       apiKey,
     };
 
-    ttnService.initialize(config);
+    const ttn = createTTNClient(config);
 
     // Fetch devices from TTN
     let ttnDevices;
     try {
-      ttnDevices = await ttnService.getDevices();
+      ttnDevices = await ttn.getDevices();
     } catch (ttnError: unknown) {
       return handleTTNError(res, ttnError, 'Failed to fetch devices from TTN');
     }
@@ -454,9 +454,9 @@ export const updateDevice = async (req: Request, res: Response) => {
       if (application) {
         const apiKey = application.getApiKey();
         if (apiKey) {
-          ttnService.initialize({ region: application.ttnRegion, applicationId, apiKey });
+          const ttn = createTTNClient({ region: application.ttnRegion, applicationId, apiKey });
           try {
-            await ttnService.updateDeviceName(deviceId, name, description);
+            await ttn.updateDeviceName(deviceId, name, description);
             ttnSynced = true;
             console.log(`[TTN] Device ${deviceId} name updated on TTN`);
           } catch (ttnErr) {
@@ -553,7 +553,7 @@ export const createDevice = async (req: Request, res: Response) => {
     }
 
     // Initialize TTN service
-    ttnService.initialize({ region: application.ttnRegion, applicationId, apiKey });
+    const ttn = createTTNClient({ region: application.ttnRegion, applicationId, apiKey });
 
     // Create on TTN
     const deviceConfig: TTNCreateDeviceConfig = {
@@ -570,7 +570,7 @@ export const createDevice = async (req: Request, res: Response) => {
 
     let ttnDevice;
     try {
-      ttnDevice = await ttnService.createDevice(deviceConfig);
+      ttnDevice = await ttn.createDevice(deviceConfig);
     } catch (ttnError: unknown) {
       return handleTTNError(res, ttnError, 'Failed to create device on TTN');
     }
@@ -633,10 +633,10 @@ export const deleteTTNDevice = async (req: Request, res: Response) => {
     }
 
     // Initialize TTN service and delete from TTN
-    ttnService.initialize({ region: application.ttnRegion, applicationId, apiKey });
+    const ttn = createTTNClient({ region: application.ttnRegion, applicationId, apiKey });
 
     try {
-      await ttnService.deleteDevice(deviceId);
+      await ttn.deleteDevice(deviceId);
     } catch (ttnError: unknown) {
       // Log TTN error but continue to delete locally if it's a 404 (already gone)
       if (ttnError instanceof Error && ttnError.message.includes('404')) {
@@ -752,7 +752,7 @@ export const sendDownlink = async (req: Request, res: Response) => {
       apiKey,
     };
 
-    ttnService.initialize(config);
+    const ttn = createTTNClient(config);
 
     // Generate correlation ID
     const correlationId = `dl-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
@@ -775,7 +775,7 @@ export const sendDownlink = async (req: Request, res: Response) => {
 
     // Send to TTN
     try {
-      await ttnService.sendDownlink({
+      await ttn.sendDownlink({
         deviceId,
         fPort: fPort || 1,
         payload,

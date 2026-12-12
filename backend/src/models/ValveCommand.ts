@@ -22,6 +22,12 @@ export interface IValveCommand extends mongoose.Document {
 
   errorMessage: string;
 
+  /** USER: issued through the API; AUTO_OFF: the timed-ON sweep (SCADA-01). */
+  source?: 'USER' | 'AUTO_OFF';
+  /** Timed ON: seconds sent to the firmware, and when the server-side sweep turns it OFF. */
+  durationSec?: number;
+  autoOffAt?: Date;
+
   createdAt: Date;
   updatedAt: Date;
 }
@@ -112,7 +118,10 @@ const valveCommandSchema = new mongoose.Schema({
     type: String,
     default: '',
     maxlength: [500, 'Error message must be less than 500 characters']
-  }
+  },
+  source: { type: String, enum: ['USER', 'AUTO_OFF'], default: 'USER' },
+  durationSec: { type: Number, min: 1 },
+  autoOffAt: { type: Date }
 }, {
   timestamps: true
 });

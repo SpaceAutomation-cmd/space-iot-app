@@ -12,7 +12,7 @@ import { OTPModel, generateOTP, hashOTP, OTPType } from '../models/OTP';
 import bcrypt from 'bcryptjs';
 import { OAuth2Client } from 'google-auth-library';
 import { SystemConfig, invalidateSystemModeCache } from '../models/SystemConfig';
-import { sendOTPEmail, sendPasswordResetEmail, sendSMSOTP } from '../services/emailService';
+import { sendOTPEmail, sendPasswordResetEmail } from '../services/emailService';
 import {
   signAccessToken,
   signRefreshToken,
@@ -621,6 +621,19 @@ async function _sendOTPToEmail(email: string): Promise<void> {
   await sendOTPEmail(email, otp, OTP_EXPIRY_MINUTES);
 }
 
+const OTP_TYPES: readonly OTPType[] = ['email_verification', 'phone_verification', 'password_reset'];
+
+/** SEC-05: phone OTP had no SMS provider (codes were only logged). Disabled until one exists. */
+function sendPhoneOtpDisabled(res: Response) {
+  return res.status(501).json({
+    error: 'PHONE_OTP_DISABLED',
+    message: 'Phone verification is not available yet',
+  });
+}
+
+/** POST /api/auth/send-phone-otp and /verify-phone-otp — disabled (501). */
+export const phoneOtpDisabled = (_req: Request, res: Response) => sendPhoneOtpDisabled(res);
+
 /**
  * POST /api/auth/send-otp
  * Sends an OTP to email or phone.
@@ -629,22 +642,12 @@ export const sendOTP = async (req: Request, res: Response) => {
   try {
     const { email, phone, type } = req.body as { email?: string; phone?: string; type: OTPType };
 
-    const validTypes: OTPType[] = ['email_verification', 'phone_verification', 'password_reset'];
-    if (!type || !validTypes.includes(type)) {
+    if (typeof type !== 'string' || !OTP_TYPES.includes(type)) {
       return res.status(400).json({ error: 'Invalid type', message: 'OTP type must be email_verification, phone_verification, or password_reset' });
     }
 
     if (type === 'phone_verification') {
-      // Protected endpoint logic — phone verification requires auth (handled at route level)
-      if (!phone) return res.status(400).json({ error: 'Missing phone', message: 'Phone number is required' });
-      if (!isValidPhone(phone)) return res.status(400).json({ error: 'Invalid phone', message: 'Please provide a valid phone number' });
-
-      await OTPModel.deleteMany({ identifier: phone, type: 'phone_verification' });
-      const otp = generateOTP();
-      const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000);
-      await OTPModel.create({ identifier: phone, type: 'phone_verification', otpHash: hashOTP(otp), expiresAt });
-      await sendSMSOTP(phone, otp);
-      return res.json({ success: true, message: 'OTP sent to your phone number' });
+      return sendPhoneOtpDisabled(res);
     }
 
     if (!email) return res.status(400).json({ error: 'Missing email', message: 'Email is required' });
@@ -678,14 +681,20 @@ export const sendOTP = async (req: Request, res: Response) => {
 /**
  * POST /api/auth/verify-otp
  * Verifies OTP. On email_verification: issues JWT + user.
- * On phone_verification: marks phone verified (protected).
+ * phone_verification is disabled (501) until SMS delivery exists.
  */
 export const verifyOTP = async (req: Request, res: Response) => {
   try {
     const { identifier, otp, type } = req.body as { identifier: string; otp: string; type: OTPType };
 
-    if (!identifier || !otp || !type) {
+    if (typeof identifier !== 'string' || typeof otp !== 'string' || typeof type !== 'string' || !identifier || !otp || !type) {
       return res.status(400).json({ error: 'Missing fields', message: 'identifier, otp, and type are required' });
+    }
+    if (!OTP_TYPES.includes(type)) {
+      return res.status(400).json({ error: 'Invalid type', message: 'OTP type must be email_verification, phone_verification, or password_reset' });
+    }
+    if (type === 'phone_verification') {
+      return sendPhoneOtpDisabled(res);
     }
     if (otp.length !== 6 || !/^\d{6}$/.test(otp)) {
       return res.status(400).json({ error: 'Invalid OTP', message: 'OTP must be a 6-digit number' });
@@ -744,22 +753,6 @@ export const verifyOTP = async (req: Request, res: Response) => {
 
       console.log(`Email verified: ${user.email}`);
       return res.json({ success: true, token: accessToken, refreshToken: rawRefresh, user: buildUserResponse(user) });
-    }
-
-    // ── Phone verification ─────────────────────────────────────────────────────
-    if (type === 'phone_verification') {
-      if (!req.user) {
-        return res.status(401).json({ error: 'Unauthorized', message: 'Authentication required' });
-      }
-      const user = await User.findById(req.user._id);
-      if (!user) return res.status(404).json({ error: 'User not found', message: 'Account not found' });
-
-      user.phone = identifier;
-      user.isPhoneVerified = true;
-      await user.save();
-
-      console.log(`Phone verified: ${user.email} → ${identifier}`);
-      return res.json({ success: true, message: 'Phone number verified successfully', user: buildUserResponse(user) });
     }
 
     res.status(400).json({ error: 'Invalid type', message: 'Unknown OTP type' });

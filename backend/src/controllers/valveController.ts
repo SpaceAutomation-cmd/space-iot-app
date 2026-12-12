@@ -1,8 +1,10 @@
 import { Request, Response } from 'express';
+import { sendServerError } from '../utils/httpErrors';
 import { Valve } from '../models/Valve';
 import { Manifold } from '../models/Manifold';
 import { ValveCommand } from '../models/ValveCommand';
 import { v4 as uuidv4 } from 'uuid';
+import { issueValveCommand, parseValveDuration } from '../services/valveCommands';
 import { logActivity } from '../utils/logActivity';
 import { auditSnapshot } from '../utils/auditSanitize';
 
@@ -25,59 +27,6 @@ const auditValve = (req: Request, action: string, valve: any, details?: Record<s
     valve?._id ? String(valve._id) : req.params?.id, details, { before, after });
 
 
-const publishValveCommand = async (
-  req: Request,
-  manifold: any,
-  valve: any,
-  action: 'ON' | 'OFF',
-  duration?: number
-) => {
-  const commandId = uuidv4();
-  const command = new ValveCommand({
-    commandId,
-    manifoldId: manifold._id,
-    valveId: valve._id,
-    valveNumber: valve.valveNumber,
-    action,
-    issuedBy: req.user._id
-  });
-
-  await command.save();
-
-  const topic = `manifolds/${manifold.manifoldId}/command`;
-  const mqttMessage = {
-    commandId,
-    valveNumber: valve.valveNumber,
-    action,
-    duration: duration || 0,
-    timestamp: Date.now()
-  };
-
-  if (req.app.get('io')) {
-    req.app.get('io').to(`manifold-${manifold.manifoldId}`).emit('valveCommand', {
-      manifoldId: manifold.manifoldId,
-      valveId: valve._id,
-      valveNumber: valve.valveNumber,
-      action,
-      duration: duration || 0,
-      commandId
-    });
-  }
-
-  if (req.app.get('mqttClient')) {
-    const mqttClient = req.app.get('mqttClient');
-    mqttClient.publish(topic, JSON.stringify(mqttMessage));
-    command.status = 'SENT';
-    command.sentAt = new Date();
-    await command.save();
-  }
-
-  return { commandId, command };
-};
-
-// MQTT client (will be initialized in server.ts and passed via context)
-// For now, we'll import from server or use dependency injection
-// Temporary: We'll publish via global MQTT client
 
 /**
  * Create a new valve
@@ -146,10 +95,7 @@ export const createValve = async (req: Request, res: Response): Promise<void> =>
     });
   } catch (error: any) {
     console.error('Error creating valve:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error creating valve'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error creating valve');
   }
 };
 
@@ -191,10 +137,7 @@ export const getValve = async (req: Request, res: Response): Promise<void> => {
     });
   } catch (error: any) {
     console.error('Error fetching valve:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error fetching valve'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error fetching valve');
   }
 };
 
@@ -258,10 +201,7 @@ export const updateValve = async (req: Request, res: Response): Promise<void> =>
     });
   } catch (error: any) {
     console.error('Error updating valve:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error updating valve'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error updating valve');
   }
 };
 
@@ -344,10 +284,7 @@ export const updateValveMode = async (req: Request, res: Response): Promise<void
     });
   } catch (error: any) {
     console.error('Error updating valve mode:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error updating valve mode'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error updating valve mode');
   }
 };
 
@@ -425,10 +362,7 @@ export const configureValveAlarm = async (req: Request, res: Response): Promise<
     });
   } catch (error: any) {
     console.error('Error configuring valve alarm:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error configuring valve alarm'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error configuring valve alarm');
   }
 };
 
@@ -497,10 +431,7 @@ export const configureValveTimer = async (req: Request, res: Response): Promise<
     });
   } catch (error: any) {
     console.error('Error configuring valve timer:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error configuring valve timer'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error configuring valve timer');
   }
 };
 
@@ -544,23 +475,26 @@ export const deleteValve = async (req: Request, res: Response): Promise<void> =>
     });
   } catch (error: any) {
     console.error('Error deleting valve:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error deleting valve'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error deleting valve');
   }
 };
 
 /**
  * Send valve command (ON/OFF)
- * Creates command in queue, publishes to MQTT
+ *
+ * Lifecycle (services/valveCommands.ts): ValveCommand PENDING → MQTT publish, callback awaited →
+ * SENT (200) or FAILED (503, nothing changes on the valve). The valve records `requestedStatus`;
+ * `currentStatus` (= `reportedStatus`) changes only when the device ACKs or reports its status
+ * (SCADA-02). A timed ON (`duration`, 1..MAX_VALVE_DURATION_S s, SCADA-05) stores `autoOffAt` in
+ * MongoDB and sends `duration` to the firmware; the DB sweep sends the OFF even across restarts
+ * (SCADA-01).
  *
  * @route POST /api/valves/:id/command
- * @access Private (Rate limited: 10 commands/min per manifold)
+ * @access Private (control roles; rate limited)
  */
 export const sendValveCommand = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { action, duration } = req.body;
+    const { action } = req.body ?? {};
 
     // Validation
     if (!action || !['ON', 'OFF'].includes(action)) {
@@ -570,8 +504,15 @@ export const sendValveCommand = async (req: Request, res: Response): Promise<voi
       });
       return;
     }
+    const parsedDuration = parseValveDuration(req.body?.duration);
+    if (!parsedDuration.ok) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', code: 'INVALID_DURATION', message: parsedDuration.message });
+      return;
+    }
+    // A duration only means something for ON (OFF is immediate and final).
+    const durationSec = action === 'ON' ? parsedDuration.value : undefined;
 
-    const valve = await Valve.findById(req.params.id).populate('manifoldId');
+    const valve = await Valve.findById(req.params.id);
 
     if (!valve) {
       res.status(404).json({
@@ -604,57 +545,55 @@ export const sendValveCommand = async (req: Request, res: Response): Promise<voi
       return;
     }
 
-    const { commandId, command } = await publishValveCommand(
-      req,
+    const io = req.app.get('io');
+    const command: any = await issueValveCommand({
       manifold,
       valve,
       action,
-      duration
-    );
+      durationSec,
+      issuedBy: req.user._id,
+      publisher: req.app.get('mqttClient'),
+      emit: io ? (room, event, data) => io.to(room).emit(event, data) : undefined,
+    });
 
-    const statusBefore = auditSnapshot(valve, ['operationalData.currentStatus']);
-    // Update valve's last command
+    if (command.status !== 'SENT') {
+      auditValve(req, 'VALVE_COMMAND_FAILED', valve,
+        { command: action, durationSec: durationSec ?? null, commandId: command.commandId, manifoldId: manifold.manifoldId, reason: command.errorMessage });
+      res.status(503).json({
+        success: false,
+        error: 'COMMAND_NOT_SENT',
+        code: 'COMMAND_NOT_SENT',
+        message: command.errorMessage === 'broker_disconnected'
+          ? 'The MQTT broker is not connected. The command was not sent.'
+          : 'The command could not be published. It was not sent.',
+        commandId: command.commandId,
+        status: 'FAILED',
+        reportedStatus: valve.operationalData.currentStatus,
+      });
+      return;
+    }
+
+    const before = auditSnapshot(valve, ['operationalData.requestedStatus', 'operationalData.autoOffAt']);
+    const now = new Date();
     valve.operationalData.lastCommand = {
       action,
-      timestamp: new Date(),
+      timestamp: now,
       issuedBy: req.user._id
     };
-    valve.operationalData.currentStatus = action;
+    valve.operationalData.requestedStatus = action;
+    valve.operationalData.requestedAt = now;
     valve.operationalData.cycleCount += 1;
-    if (duration !== undefined && duration >= 0) {
-      valve.operationalData.autoOffDurationSec = Number(duration);
+    if (durationSec !== undefined) {
+      valve.operationalData.autoOffDurationSec = durationSec;
+      valve.operationalData.autoOffAt = command.autoOffAt;
+    } else {
+      // OFF, or an untimed ON, cancels any pending timed OFF.
+      valve.operationalData.autoOffAt = undefined;
     }
     await valve.save();
     auditValve(req, 'VALVE_COMMAND_SENT', valve,
-      { command: action, durationSec: duration ?? null, commandId, manifoldId: manifold.manifoldId },
-      statusBefore, auditSnapshot(valve, ['operationalData.currentStatus']));
-
-    if (action === 'ON' && duration && duration > 0) {
-      setTimeout(async () => {
-        try {
-          const liveValve = await Valve.findById(valve._id);
-          const liveManifold = await Manifold.findById(manifold._id);
-          if (!liveValve || !liveManifold) return;
-          if (liveValve.operationalData.mode !== 'AUTO' && liveValve.operationalData.currentStatus === 'ON') {
-            await publishValveCommand(
-              req,
-              liveManifold,
-              liveValve,
-              'OFF'
-            );
-            liveValve.operationalData.currentStatus = 'OFF';
-            liveValve.operationalData.lastCommand = {
-              action: 'OFF',
-              timestamp: new Date(),
-              issuedBy: req.user._id
-            };
-            await liveValve.save();
-          }
-        } catch (error) {
-          console.error('Error in auto-off timer:', error);
-        }
-      }, Number(duration) * 1000);
-    }
+      { command: action, durationSec: durationSec ?? null, commandId: command.commandId, manifoldId: manifold.manifoldId },
+      before, auditSnapshot(valve, ['operationalData.requestedStatus', 'operationalData.autoOffAt']));
 
     // Get queue position
     const queuePosition = await ValveCommand.countDocuments({
@@ -665,18 +604,19 @@ export const sendValveCommand = async (req: Request, res: Response): Promise<voi
 
     res.json({
       success: true,
-      message: `Valve command ${action} sent successfully`,
-      commandId,
+      message: `Valve command ${action} sent; waiting for the device to confirm`,
+      commandId: command.commandId,
       status: command.status,
+      requestedStatus: action,
+      // Device-confirmed state: unchanged until the ACK / status message arrives.
+      reportedStatus: valve.operationalData.currentStatus,
+      ...(valve.operationalData.autoOffAt ? { autoOffAt: valve.operationalData.autoOffAt } : {}),
       queuePosition,
       estimatedExecutionTime: new Date(Date.now() + (queuePosition * 500)) // 500ms per command
     });
   } catch (error: any) {
     console.error('Error sending valve command:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error sending valve command'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error sending valve command');
   }
 };
 
@@ -718,6 +658,10 @@ export const getValveStatus = async (req: Request, res: Response): Promise<void>
         valveId: valve.valveId,
         valveNumber: valve.valveNumber,
         currentStatus: valve.operationalData.currentStatus,
+        requestedStatus: valve.operationalData.requestedStatus ?? null,
+        reportedStatus: valve.operationalData.reportedStatus ?? valve.operationalData.currentStatus,
+        reportedAt: valve.operationalData.reportedAt ?? null,
+        autoOffAt: valve.operationalData.autoOffAt ?? null,
         mode: valve.operationalData.mode,
         cycleCount: valve.operationalData.cycleCount,
         totalRuntime: valve.operationalData.totalRuntime,
@@ -726,10 +670,7 @@ export const getValveStatus = async (req: Request, res: Response): Promise<void>
     });
   } catch (error: any) {
     console.error('Error fetching valve status:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error fetching valve status'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error fetching valve status');
   }
 };
 
@@ -778,10 +719,7 @@ export const getValveHistory = async (req: Request, res: Response): Promise<void
     });
   } catch (error: any) {
     console.error('Error fetching valve history:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error fetching valve history'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error fetching valve history');
   }
 };
 
@@ -833,10 +771,7 @@ export const getValveAlarms = async (req: Request, res: Response): Promise<void>
     });
   } catch (error: any) {
     console.error('Error fetching valve alarms:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error fetching valve alarms'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error fetching valve alarms');
   }
 };
 
@@ -895,10 +830,7 @@ export const acknowledgeAlarm = async (req: Request, res: Response): Promise<voi
     });
   } catch (error: any) {
     console.error('Error acknowledging alarm:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error acknowledging alarm'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error acknowledging alarm');
   }
 };
 
@@ -963,10 +895,7 @@ export const resolveAlarm = async (req: Request, res: Response): Promise<void> =
     });
   } catch (error: any) {
     console.error('Error resolving alarm:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error resolving alarm'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error resolving alarm');
   }
 };
 
@@ -1095,10 +1024,7 @@ export const createSchedule = async (req: Request, res: Response): Promise<void>
     });
   } catch (error: any) {
     console.error('Error creating schedule:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error creating schedule'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error creating schedule');
   }
 };
 
@@ -1194,10 +1120,7 @@ export const updateSchedule = async (req: Request, res: Response): Promise<void>
     });
   } catch (error: any) {
     console.error('Error updating schedule:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error updating schedule'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error updating schedule');
   }
 };
 
@@ -1254,10 +1177,7 @@ export const deleteSchedule = async (req: Request, res: Response): Promise<void>
     });
   } catch (error: any) {
     console.error('Error deleting schedule:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error deleting schedule'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error deleting schedule');
   }
 };
 
@@ -1292,9 +1212,6 @@ export const getManifoldValves = async (req: Request, res: Response): Promise<vo
     });
   } catch (error: any) {
     console.error('Error fetching manifold valves:', error);
-    res.status(500).json({
-      error: 'INTERNAL_SERVER_ERROR',
-      message: error.message || 'Error fetching manifold valves'
-    });
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error fetching manifold valves');
   }
 };

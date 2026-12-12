@@ -111,15 +111,23 @@ export interface TTNWebhookConfig {
   serviceData?: boolean;
 }
 
-class TTNService {
-  private config: TTNConfig | null = null;
+/**
+ * TTN v3 API client (audit SEC-03).
+ *
+ * A client is bound to ONE application's credentials for its whole life: the config is set in the
+ * constructor and can never change. Each request, and each round of the periodic sync, creates its
+ * own client with createTTNClient(config), so concurrent requests for different tenants can never
+ * run against each other's application or API key (the old shared singleton was re-initialized per
+ * request and then awaited).
+ *
+ * `ttnService` (below) is a client WITHOUT credentials, kept only for the stateless helpers
+ * (webhook parsing, signature check, secret generation); any API call on it throws.
+ */
+export class TTNService {
+  private readonly config: TTNConfig | null;
 
-  /**
-   * Initialize the TTN service with credentials
-   */
-  initialize(config: TTNConfig): void {
-    this.config = config;
-    console.log(`TTN Service initialized for application: ${config.applicationId} in region: ${config.region}`);
+  constructor(config?: TTNConfig) {
+    this.config = config ? Object.freeze({ ...config }) : null;
   }
 
   /**
@@ -738,5 +746,10 @@ class TTNService {
   }
 }
 
-// Singleton instance
+/** A TTN client bound to one application's credentials (create one per request / sync round). */
+export function createTTNClient(config: TTNConfig): TTNService {
+  return new TTNService(config);
+}
+
+/** Credential-less instance for the stateless helpers only (parse*, verifyWebhookSignature, …). */
 export const ttnService = new TTNService();

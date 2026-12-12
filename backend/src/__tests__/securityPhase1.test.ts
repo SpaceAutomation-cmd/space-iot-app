@@ -40,7 +40,7 @@ import { ownedDeviceStatus, registerResourceSocketHandlers } from '../sockets/re
 import { newPairCode, PAIR_CODE_ALPHABET, PAIR_CODE_LENGTH } from '../controllers/deviceController';
 import { generateApiKey, hashApiKey, isHashedApiKey, verifyApiKey } from '../utils/apiKeys';
 import { verifyDeviceLogin } from '../services/mqttBrokerPolicy';
-import { ttnService } from '../services/ttnService';
+import { TTNService } from '../services/ttnService';
 import { memoryCollection, installStubs, seed } from './helpers/memoryModel';
 
 const users = memoryCollection();
@@ -247,8 +247,10 @@ describe('H2/H3 — valves: commands audited, automation refused', () => {
     assert.ok(published.includes('manifolds/MAN-A/command'));
     const e = logsFor('VALVE_COMMAND_SENT').find((l) => l.targetId === String(valve._id));
     assert.equal(e.details.command, 'ON');
-    assert.equal(e.before['operationalData.currentStatus'], 'OFF');
-    assert.equal(e.after['operationalData.currentStatus'], 'ON');
+    // SCADA-02: sending records the request; currentStatus waits for the device's report.
+    assert.equal(e.before['operationalData.requestedStatus'], undefined);
+    assert.equal(e.after['operationalData.requestedStatus'], 'ON');
+    assert.equal(valve.operationalData.currentStatus, 'OFF');
   });
 
   test('H3: creating/editing schedules and switching to AUTO are refused (409) and audited', async () => {
@@ -294,10 +296,10 @@ describe('H2 — relay control and TTN downlinks are audited', () => {
     await seed(ttnDevices, { deviceId: 'node-1', applicationId: 'app-1', owner: engineer._id });
     const app = await seed(ttnApps, { applicationId: 'app-1', ttnRegion: 'eu1', owner: engineer._id });
     (app as any).getApiKey = () => 'NNSXS.SECRET-TTN-KEY';
-    const orig = { init: ttnService.initialize, send: ttnService.sendDownlink };
+    // Each request builds its own TTN client (SEC-03), so the class method is stubbed.
+    const orig = { send: TTNService.prototype.sendDownlink };
     let fail = false;
-    (ttnService as any).initialize = () => undefined;
-    (ttnService as any).sendDownlink = async () => { if (fail) throw new Error('ttn down'); };
+    (TTNService.prototype as any).sendDownlink = async () => { if (fail) throw new Error('ttn down'); };
     // TTNApplication.findOne(...).select('+apiKeyEncrypted') returns the doc via the stub's select().
     try {
       const ok = await call('POST', '/api/ttn/applications/app-1/devices/node-1/downlink', engineer, { fPort: 2, payload: 'AQ==' });
@@ -305,8 +307,7 @@ describe('H2 — relay control and TTN downlinks are audited', () => {
       fail = true;
       await call('POST', '/api/ttn/applications/app-1/devices/node-1/downlink', engineer, { fPort: 2, payload: 'AA==' });
     } finally {
-      (ttnService as any).initialize = orig.init;
-      (ttnService as any).sendDownlink = orig.send;
+      (TTNService.prototype as any).sendDownlink = orig.send;
     }
     const sent = logsFor('TTN_DOWNLINK_SENT')[0];
     assert.equal(sent.details.fPort, 2);

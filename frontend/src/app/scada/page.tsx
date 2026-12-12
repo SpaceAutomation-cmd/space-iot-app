@@ -15,6 +15,7 @@ import {
   updateValveStatus,
   updateManifoldStatus,
   commandAcknowledged,
+  commandStatusUpdate,
   updateDeviceSensorData,
   acknowledgeAlarm,
   resolveAlarm,
@@ -536,6 +537,7 @@ export default function ScadaPage() {
     socket.on('manifoldStatus', (d: unknown) => dispatch(updateValveStatus(d)));
     socket.on('manifoldOnline', (d: Parameters<typeof updateManifoldStatus>[0]) => dispatch(updateManifoldStatus(d)));
     socket.on('commandAcknowledged', (d: Parameters<typeof commandAcknowledged>[0]) => dispatch(commandAcknowledged(d)));
+    socket.on('commandStatus', (d: Parameters<typeof commandStatusUpdate>[0]) => dispatch(commandStatusUpdate(d)));
     socket.on('deviceTelemetry', (d: Parameters<typeof updateDeviceSensorData>[0]) => dispatch(updateDeviceSensorData(d)));
     return () => {
       socketRef.current = null;

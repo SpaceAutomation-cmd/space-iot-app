@@ -21,6 +21,7 @@ import {
   updateValveStatus,
   updateManifoldStatus,
   commandAcknowledged,
+  commandStatusUpdate,
   updateDeviceSensorData,
 } from '@/store/slices/manifoldSlice';
 import type { DeviceSensorData } from '@/store/slices/manifoldSlice';
@@ -704,6 +705,11 @@ export default function ManifoldDetailPage() {
     // Valve command acknowledged by the controller: { commandId, manifoldId, timestamp }
     socket.on('commandAcknowledged', (data: Parameters<typeof commandAcknowledged>[0]) => {
       dispatch(commandAcknowledged(data));
+    });
+
+    // A valve command FAILED (controller/broker) or EXPIRED (no ACK in time).
+    socket.on('commandStatus', (data: Parameters<typeof commandStatusUpdate>[0]) => {
+      dispatch(commandStatusUpdate(data));
     });
 
     // Sensor readings (PT1/PT2/battery/solar/tamper/rssi) from the manifold's linked device.

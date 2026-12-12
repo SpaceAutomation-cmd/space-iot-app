@@ -161,10 +161,10 @@ describe('P1-7 — GET /api/health exposes the flags (booleans only)', () => {
     }
   });
 
-  test('a failing broker probe reads as disconnected; health still answers', async () => {
+  test('a failing broker probe reads as disconnected; health still answers (503 while the DB is down, OPS-04)', async () => {
     await withHealth({ environment: 'test', databaseConnected: () => false, mqttConnected: () => { throw new Error('probe'); } }, async (url) => {
       const r = await fetch(`${url}/api/health`);
-      assert.equal(r.status, 200);
+      assert.equal(r.status, 503);
       const body = await r.json() as any;
       assert.deepEqual(body.services, { database: 'disconnected', mqtt: 'disconnected' });
       assert.equal(typeof body.controllers.controllerMqttSubscribe, 'boolean');
