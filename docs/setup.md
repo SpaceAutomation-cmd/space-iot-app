@@ -45,7 +45,7 @@ MONGODB_URI=mongodb://localhost:27017/iot-space
 
 # JWT Authentication
 JWT_SECRET=your-super-secret-key-change-in-production
-JWT_EXPIRES_IN=7d
+JWT_EXPIRE=15m        # access-token lifetime (default 15m, max 7d); sessions renew silently via the refresh token
 
 # MQTT Broker
 MQTT_BROKER_URL=mqtt://localhost:1883

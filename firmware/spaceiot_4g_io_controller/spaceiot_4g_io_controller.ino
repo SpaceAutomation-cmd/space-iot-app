@@ -28,7 +28,11 @@
       command ID, only for known channels and in-range values; anything else is rejected (ACK).
     - A repeated command ID is never applied twice.
     - Clean MQTT session, QoS 0 subscription: the broker never replays old commands on reconnect.
-    - Optional fail-safe (FAILSAFE_AFTER_S) drives outputs to safe state after link loss.
+    - Fail-safe (FAILSAFE_AFTER_S) drives outputs to safe state after link loss: 300 s when
+      config.h does not define it; an explicit 0 keeps the old "hold last state" behaviour.
+    - MQTT last will: the broker publishes "offline" on controllers/<CTRL_ID>/state when the
+      session dies without a DISCONNECT (4G drop, power loss), so the platform shows the
+      controller offline at once.
     - Secrets (MQTT password, provisioning token, bootstrap response) are never printed.
 */
 #include <Arduino.h>
@@ -48,6 +52,17 @@
 #include "config.h"
 #else
 #error "Generate config.h in SpaceIoT (Sketch Configuration card) or copy config.example.h to config.h (see docs/controllers-4g.md)."
+#endif
+
+// FW-03: safe default when config.h (an older or hand-written one) does not set the fail-safe.
+// config.h may still set 0 deliberately (hold outputs on link loss); that choice is reported at
+// compile time so it is never silent.
+#ifndef FAILSAFE_AFTER_S
+#define FAILSAFE_AFTER_S 300
+#endif
+static_assert(FAILSAFE_AFTER_S >= 0, "FAILSAFE_AFTER_S must be >= 0 seconds (0 = hold outputs on link loss)");
+#if FAILSAFE_AFTER_S == 0
+#warning "FAILSAFE_AFTER_S is 0: outputs HOLD their last state when the 4G link is lost. Set a site-appropriate timeout (e.g. 300) unless holding is intended."
 #endif
 
 #define FW_VERSION "spaceiot-4gio-3.0.0"
@@ -638,6 +653,12 @@ static bool connectMqtt() {
       !sendAndWait("AT+QMTCFG=\"session\"," + idx + ",1", "OK", 5000) ||           // clean session: no replay
       !sendAndWait("AT+QMTCFG=\"keepalive\"," + idx + "," + String(MQTT_KEEPALIVE_S), "OK", 5000)) {
     lastDiag = D_MQTT_OPEN; return false;
+  }
+  // FW-04: last will, registered before QMTOPEN/QMTCONN. QoS 0, NOT retained (a retained "offline"
+  // would outlive the reconnect), on the state topic the broker ACL already allows. A modem that
+  // refuses it still connects: the platform then falls back to telemetry age (30 s).
+  if (!sendAndWait("AT+QMTCFG=\"will\"," + idx + ",1,0,0,\"" + topicState + "\",\"offline\"", "OK", 5000)) {
+    Serial.println("warning: MQTT last will not accepted by the modem; offline is detected from telemetry age");
   }
 
   if (!sendAndWait("AT+QMTOPEN=" + idx + ",\"" + mqttHost + "\"," + String(mqttPort), "OK", 10000) ||

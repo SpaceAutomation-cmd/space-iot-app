@@ -5,10 +5,11 @@
  * notes (channel legend, truncation). Renderers never evaluate content:
  *   - CSV: UTF-8 with BOM, CRLF; text that a spreadsheet could run as a formula (=, +, -, @, tab,
  *     CR at the start) is prefixed with an apostrophe (CSV/formula injection guard);
- *   - Excel: cells are written as typed values (numbers stay numbers, text is never a formula);
- *     a second sheet "Info" carries the metadata and notes.
+ *   - Excel (ExcelJS, audit DEP-01: replaced the unmaintained `xlsx` package): cells are written as
+ *     typed values (numbers stay numbers, text is never a formula); a second sheet "Info" carries
+ *     the metadata and notes.
  */
-import XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 
 export type Cell = string | number | null;
 export interface ReportColumn { label: string; kind?: 'text' | 'number' }
@@ -65,32 +66,67 @@ export function toCsv(t: ReportTable): Buffer {
 
 // ─── Excel (.xlsx) ────────────────────────────────────────────────────────────
 
-const sheetSafe = (s: string) => s.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Report';
+/** A worksheet name Excel accepts: no \\ / ? * [ ] :, no leading/trailing apostrophe, 1–31 chars. */
+export const sheetSafe = (s: string): string => {
+  const name = s.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31).replace(/^'+|'+$/g, '');
+  return name.trim() && !['history', 'info'].includes(name.trim().toLowerCase()) ? name : 'Report';
+};
 
-export function toXlsx(t: ReportTable): Buffer {
-  const header = t.columns.map((c) => c.label);
-  const data = t.rows.map((r) => r.map((v) => (v === null ? null : typeof v === 'number' && !Number.isFinite(v) ? null : v)));
-  const ws = XLSX.utils.aoa_to_sheet([header, ...data]);
-  // Every text cell is a plain string cell (never a formula), whatever it starts with.
-  for (const key of Object.keys(ws)) {
-    const cell = (ws as Record<string, any>)[key];
-    if (key.startsWith('!') || !cell || typeof cell !== 'object') continue;
-    if (cell.t === 's') delete cell.f;
-  }
-  ws['!cols'] = t.columns.map((c, i) => {
+/** A cell value ExcelJS stores as data: strings stay strings (a leading "=" is text, never a formula). */
+const xlsxValue = (v: Cell): string | number | null =>
+  v === null || v === undefined ? null : typeof v === 'number' ? (Number.isFinite(v) ? v : null) : String(v);
+
+async function toBuffer(wb: ExcelJS.Workbook): Promise<Buffer> {
+  const out = await wb.xlsx.writeBuffer({ zip: { compression: 'DEFLATE' } } as any);
+  return Buffer.from(out as ArrayBuffer);
+}
+
+export async function toXlsx(t: ReportTable): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  wb.title = t.title;
+  wb.creator = 'SpaceIoT';
+  wb.created = new Date();
+
+  const ws = wb.addWorksheet(sheetSafe(t.title));
+  ws.addRow(t.columns.map((c) => c.label));
+  for (const r of t.rows) ws.addRow(r.map(xlsxValue));
+  ws.columns.forEach((col, i) => {
+    const c = t.columns[i];
+    if (!c) return;
     const longest = Math.max(c.label.length, ...t.rows.slice(0, 500).map((r) => String(r[i] ?? '').length));
-    return { wch: Math.min(48, Math.max(8, longest + 2)) };
+    col.width = Math.min(48, Math.max(8, longest + 2));
   });
-  if (t.rows.length) ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: t.rows.length, c: Math.max(0, t.columns.length - 1) } }) };
+  if (t.rows.length) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: t.rows.length + 1, column: Math.max(1, t.columns.length) } };
 
-  const info = XLSX.utils.aoa_to_sheet([
-    ['Report', t.title], ...t.meta.map(([k, v]) => [k, v]), [], ...(t.notes.length ? [['Notes'], ...t.notes.map((n) => [n])] : []),
-  ]);
-  info['!cols'] = [{ wch: 22 }, { wch: 90 }];
+  const info = wb.addWorksheet('Info');
+  info.addRow(['Report', t.title]);
+  for (const [k, v] of t.meta) info.addRow([k, v]);
+  info.addRow([]);
+  if (t.notes.length) {
+    info.addRow(['Notes']);
+    for (const n of t.notes) info.addRow([n]);
+  }
+  info.getColumn(1).width = 22;
+  info.getColumn(2).width = 90;
 
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, sheetSafe(t.title));
-  XLSX.utils.book_append_sheet(wb, info, 'Info');
-  wb.Props = { Title: t.title, Author: 'SpaceIoT', CreatedDate: new Date() };
-  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx', compression: true }) as Buffer;
+  return toBuffer(wb);
+}
+
+/**
+ * One-sheet workbook: a header row, then each object's values in header order (missing → '').
+ * Used by the TTN device export (sheet "ttn-devices").
+ */
+export async function objectsToXlsx(sheetName: string, header: string[], rows: Array<Record<string, unknown>>): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'SpaceIoT';
+  wb.created = new Date();
+  const ws = wb.addWorksheet(sheetSafe(sheetName));
+  ws.addRow(header);
+  for (const row of rows) {
+    ws.addRow(header.map((h) => {
+      const v = row[h];
+      return v === null || v === undefined ? '' : typeof v === 'number' ? (Number.isFinite(v) ? v : '') : String(v);
+    }));
+  }
+  return toBuffer(wb);
 }

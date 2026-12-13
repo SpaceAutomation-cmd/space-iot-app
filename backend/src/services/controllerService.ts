@@ -26,7 +26,7 @@ import { ControllerTelemetry } from '../models/ControllerTelemetry';
 import {
   ControllerCellular, ControllerChannels, ControllerLinkState, ControllerState, cellularFrom,
   COMMAND_TIMEOUT_MS, SNAPSHOT_PERSIST_INTERVAL_MS, HISTORY_MIN_CHANGE_GAP_MS,
-  commandTopic, computeLinkState, controllerRoom, detectReboot, genericStatusFor,
+  commandTopic, computeLinkState, controllerRoom, detectReboot, genericStatusFor, isOfflineWill,
   historySampleReason, observedValue, parseControllerTopic, parseTelemetry, stateChanged,
   telemetryConfirmsCommand, validateCommand,
   PRESENCE_EMIT_MIN_GAP_MS, PRESENCE_LOG_MIN_GAP_MS, PRESENCE_LOOKUPS_PER_MINUTE, PRESENCE_PERSIST_MIN_GAP_MS,
@@ -131,6 +131,8 @@ interface LiveEntry {
   name?: string;
   channels?: ControllerChannels;
   lastTelemetryAt?: number;
+  /** When the broker delivered the controller's last will ("offline", FW-04); memory only. */
+  offlineWillAt?: number;
   lastUptimeS?: number;
   state?: ControllerState;
   firmwareVersion?: string;
@@ -344,6 +346,10 @@ export class ControllerService implements PresenceSink {
     const now = this.now();
     if (!this.admit(entry, now)) return;
 
+    if (isOfflineWill(payload)) {
+      await this.ingestOfflineWill(entry, now);
+      return;
+    }
     const parsed = parseTelemetry(payload);
     if (!parsed.ok) {
       await this.recordRejection(entry, parsed.reason, now);
@@ -352,9 +358,10 @@ export class ControllerService implements PresenceSink {
     const t = parsed.telemetry;
     const state: ControllerState = { di: t.di, do: t.do, aiV: t.aiV, aoV: t.aoV, uptimeS: t.uptimeS };
     const rebooted = detectReboot(entry.lastUptimeS, t.uptimeS);
-    const prevLink = computeLinkState(entry.lastTelemetryAt, now);
+    const prevLink = this.linkOf(entry, entry.lastTelemetryAt, now);
 
     entry.lastTelemetryAt = now;
+    entry.offlineWillAt = undefined;   // valid telemetry after a last will: the controller is back
     entry.lastUptimeS = t.uptimeS;
     entry.state = state;
     entry.link = 'live';
@@ -390,6 +397,28 @@ export class ControllerService implements PresenceSink {
     await this.evaluateAlarms(entry, state);
     await this.sampleHistory(entry, state, rebooted, now);
     await this.persistSnapshot(entry, state, rebooted, prevLink !== 'live' || protocolChanged, now);
+  }
+
+  /**
+   * The broker published the controller's last will: its session died without a DISCONNECT. The
+   * controller is offline now (not after OFFLINE_AFTER_MS) until its next valid telemetry. A will
+   * from a controller that never reported stays 'provisioning'. Not a rejected message.
+   */
+  private async ingestOfflineWill(entry: LiveEntry, now: number): Promise<void> {
+    if (entry.lastTelemetryAt === undefined) return;
+    entry.offlineWillAt = now;
+    if (entry.link === 'offline') return;
+    entry.link = 'offline';
+    this.emitStatus(entry);
+    await NetworkDevice.updateOne({ _id: entry.deviceId, status: 'online' }, { $set: { status: 'offline' } })
+      .catch((e: unknown) => console.error('[Controllers] status write error:', e));
+  }
+
+  /** Link state from telemetry age, except 'offline' while a last will is newer than the last telemetry. */
+  private linkOf(entry: LiveEntry | undefined, lastTelemetryAt: number | undefined, now: number): ControllerLinkState {
+    const will = entry?.offlineWillAt;
+    if (will !== undefined && lastTelemetryAt !== undefined && will >= lastTelemetryAt) return 'offline';
+    return computeLinkState(lastTelemetryAt, now);
   }
 
   private alarmContext(entry: LiveEntry): AlarmSourceContext | null {
@@ -566,7 +595,7 @@ export class ControllerService implements PresenceSink {
     this.lastBrokerConnected = broker;
 
     for (const entry of this.live.values()) {
-      const link = computeLinkState(entry.lastTelemetryAt, now);
+      const link = this.linkOf(entry, entry.lastTelemetryAt, now);
       if (link === entry.link && !brokerChanged) continue;
       const wentOffline = link === 'offline' && entry.link !== 'offline';
       entry.link = link;
@@ -603,7 +632,7 @@ export class ControllerService implements PresenceSink {
     return {
       deviceId: String(device._id),
       controllerId: c.controllerId,
-      linkState: computeLinkState(lastTelemetryAt, now),
+      linkState: this.linkOf(entry, lastTelemetryAt, now),
       telemetryAgeMs: lastTelemetryAt !== undefined ? now - lastTelemetryAt : null,
       lastTelemetryAt: lastTelemetryAt !== undefined ? new Date(lastTelemetryAt).toISOString() : null,
       state: state ?? null,
@@ -872,7 +901,7 @@ export class ControllerService implements PresenceSink {
       const entry = this.live.get(controllerId);
       const lastTelemetryAt = entry?.lastTelemetryAt
         ?? (device.controller.lastTelemetryAt ? new Date(device.controller.lastTelemetryAt).getTime() : undefined);
-      if (computeLinkState(lastTelemetryAt, now) !== 'live') {
+      if (this.linkOf(entry, lastTelemetryAt, now) !== 'live') {
         throw new ControllerServiceError(409, 'CONTROLLER_NOT_LIVE', 'Controller is not live; commands require telemetry within the last 6 seconds');
       }
 
@@ -952,7 +981,7 @@ export class ControllerService implements PresenceSink {
   private async interlockHits(device: any, entry: LiveEntry | undefined, channel: string, turnOn: boolean, now: number): Promise<InterlockHit[]> {
     const rules = normalizeRules(device.controller?.interlocks);
     if (!rules.length) return [];
-    const fresh = entry?.state && computeLinkState(entry.lastTelemetryAt, now) === 'live' ? entry.state : null;
+    const fresh = entry?.state && this.linkOf(entry, entry.lastTelemetryAt, now) === 'live' ? entry.state : null;
     let critical: boolean | null = false;
     if (needsAlarmState(rules)) {
       try {

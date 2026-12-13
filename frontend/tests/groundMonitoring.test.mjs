@@ -32,7 +32,8 @@ describe('Ground Monitoring', () => {
 
   test('authenticated wrapper page: Ground Monitoring module, titled iframe, open-in-new-tab action', () => {
     const page = src('../src/app/scada/ground-monitoring/page.tsx');
-    assert.match(page, /const GROUND_MONITORING_SRC = '\/ground-monitoring\/index\.html'/);
+    assert.match(page, /const GROUND_MONITORING_SRC = `\/ground-monitoring\/index\.html\$\{CONTROLS_DEMO \? '\?controls=demo' : ''\}`/);
+    assert.match(page, /const CONTROLS_DEMO = process\.env\.NEXT_PUBLIC_GROUND_MONITORING_CONTROLS === 'true'/);
     assert.match(page, /<RoleGuard permission="scada" subpage="ground_monitoring" showDenied>/);
     assert.match(page, /<iframe\s+src=\{GROUND_MONITORING_SRC\}\s+title="Ground Monitoring"/);
     assert.match(page, /href=\{GROUND_MONITORING_SRC\}\s+target="_blank"\s+rel="noopener noreferrer"/);
@@ -55,7 +56,9 @@ describe('Ground Monitoring', () => {
     const valueFor = (source, key) => rules.find((r) => r.source === source)?.headers.find((h) => h.key === key)?.value;
     assert.equal(valueFor('/:path((?!ground-monitoring/).*)', 'X-Frame-Options'), 'DENY');
     assert.equal(valueFor('/ground-monitoring/:path*', 'X-Frame-Options'), 'SAMEORIGIN');
-    assert.equal(valueFor('/ground-monitoring/:path*', 'Content-Security-Policy'), "frame-ancestors 'self'");
+    const gmCsp = valueFor('/ground-monitoring/:path*', 'Content-Security-Policy');
+    assert.match(gmCsp, /(^|; )frame-ancestors 'self'(;|$)/);
+    assert.equal(gmCsp, require('../next.config.js').GROUND_MONITORING_CSP);
     const frameRules = rules.filter((r) => r.headers.some((h) => h.key === 'X-Frame-Options'));
     assert.equal(frameRules.length, 2, 'no other X-Frame-Options rule');
     assert.ok(valueFor('/:path*', 'X-Content-Type-Options'), 'nosniff still applies everywhere');
@@ -66,7 +69,7 @@ describe('Ground Monitoring', () => {
     const valueFor = (source, key) => vercel.headers.find((r) => r.source === source)?.headers.find((h) => h.key === key)?.value;
     assert.equal(valueFor('/((?!ground-monitoring/).*)', 'X-Frame-Options'), 'DENY');
     assert.equal(valueFor('/ground-monitoring/(.*)', 'X-Frame-Options'), 'SAMEORIGIN');
-    assert.equal(valueFor('/ground-monitoring/(.*)', 'Content-Security-Policy'), "frame-ancestors 'self'");
+    assert.equal(valueFor('/ground-monitoring/(.*)', 'Content-Security-Policy'), require('../next.config.js').GROUND_MONITORING_CSP, 'same dashboard CSP as next.config.js');
     assert.equal(vercel.headers.filter((r) => r.headers.some((h) => h.key === 'X-Frame-Options')).length, 2);
     // Same path semantics as path-to-regexp's compiled form.
     const deny = /^\/((?!ground-monitoring\/).*)$/;
@@ -413,16 +416,21 @@ describe('Ground Monitoring dashboard: controller online / offline', () => {
 describe('Ground Monitoring dashboard: existing features still work', () => {
   test('Google Sheets history loads on start and drives the period stats and the dry-run alarm', async () => {
     const page = loadDashboard({ localStorage: siteProfiles(SITES, 0) });
-    const jsonp = page.body.children.find((el) => String(el.src).startsWith('https://script.google.com/macros/s/'));
-    assert.ok(jsonp, 'JSONP request to the Apps Script endpoint');
-    const callback = new URL(jsonp.src).searchParams.get('callback');
-    page.context[callback]({
+    // GM-02: a plain fetch (no <script> injected), without credentials.
+    assert.equal(page.body.children.filter((el) => el.tagName === 'SCRIPT').length, 0, 'no remote <script> tag');
+    const sheet = page.requests.find((r) => r.url.startsWith('https://script.google.com/macros/s/'));
+    assert.ok(sheet, 'fetch to the Apps Script endpoint');
+    assert.equal(new URL(sheet.url).searchParams.get('callback'), null, 'no JSONP callback');
+    assert.equal(sheet.init.credentials, 'omit');
+    sheet.respond({
       ok: true,
       readings: [
         { timestamp: '2026-12-08T02:30:00Z', date: '08/12/2026', time: '08:00', level_voltage_v: '1.21', water_level_bgl_m: '12.100', temperature_voltage_v: '0.5', temperature_c: '26.0', status: 'valid' },
         { timestamp: '2026-12-08T03:30:00Z', date: '08/12/2026', time: '09:00', level_voltage_v: '1.20', water_level_bgl_m: '12.500', temperature_voltage_v: '0.5', temperature_c: '26.4', status: 'valid' },
       ],
     });
+    await flush();
+    await flush();
     await flush();
     assert.equal(page.$('historyCount').textContent, 'Showing 2 of 2 records');
     assert.equal(page.$('bgl').textContent, '12.500 m');
@@ -445,5 +453,110 @@ describe('Ground Monitoring dashboard: existing features still work', () => {
     }
     assert.equal(typeof page.$('csv').onclick, 'function');
     assert.equal(typeof page.$('pdf').onclick, 'function');
+  });
+});
+
+// ─── Audit Fix Batch B: GM-01 / GM-02 ─────────────────────────────────────────
+
+describe('GM-02 — the dashboard never shares the app origin', () => {
+  const page = src('../src/app/scada/ground-monitoring/page.tsx');
+  const sandboxValue = () => (page.match(/const GROUND_MONITORING_SANDBOX = '([^']*)'/) || [])[1];
+
+  test('the iframe is sandboxed: scripts and forms, never allow-same-origin', () => {
+    assert.match(page, /sandbox=\{GROUND_MONITORING_SANDBOX\}/);
+    const tokens = sandboxValue().split(/\s+/);
+    assert.ok(tokens.includes('allow-scripts') && tokens.includes('allow-forms'), tokens.join(' '));
+    for (const forbidden of ['allow-same-origin', 'allow-top-navigation', 'allow-popups-to-escape-sandbox']) {
+      assert.equal(tokens.includes(forbidden), false, forbidden);
+    }
+    assert.doesNotMatch(page, /['"`][^'"`\n]*allow-same-origin/, 'not in any string literal of the page');
+  });
+
+  test('opened in its own tab it is sandboxed too (CSP sandbox header, same tokens as the iframe)', () => {
+    const { GROUND_MONITORING_CSP } = require('../next.config.js');
+    const directive = GROUND_MONITORING_CSP.split('; ').find((d) => d.startsWith('sandbox '));
+    assert.ok(directive, 'sandbox directive');
+    assert.deepEqual(directive.split(' ').slice(1).sort(), sandboxValue().split(' ').sort());
+    assert.doesNotMatch(GROUND_MONITORING_CSP, /allow-same-origin/);
+  });
+
+  test('dashboard CSP: self-hosted scripts only, network limited to the broker, Apps Script and Open-Meteo', () => {
+    const { GROUND_MONITORING_CSP } = require('../next.config.js');
+    const d = Object.fromEntries(GROUND_MONITORING_CSP.split('; ').map((x) => { const [k, ...v] = x.split(' '); return [k, v]; }));
+    assert.deepEqual(d['default-src'], ["'none'"]);
+    assert.deepEqual(d['script-src'], ["'self'", "'unsafe-inline'"]);
+    assert.deepEqual(d['object-src'], ["'none'"]);
+    assert.deepEqual(d['connect-src'].sort(), [
+      'https://api.open-meteo.com', 'https://geocoding-api.open-meteo.com', 'https://script.google.com',
+      'https://script.googleusercontent.com', 'wss://broker.emqx.io:8084',
+    ]);
+  });
+
+  test('Paho and Chart.js are self-hosted; no third-party <script src>, no JSONP', () => {
+    const html = src('../public/ground-monitoring/index.html');
+    const srcs = [...html.matchAll(/<script[^>]*\ssrc="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(srcs, ['/ground-monitoring/vendor/paho-mqtt-1.1.0.min.js', '/ground-monitoring/vendor/chart-4.4.1.umd.js']);
+    for (const s of srcs) assert.ok(existsSync(new URL(`../public${s}`, import.meta.url)), s);
+    assert.doesNotMatch(html, /cdnjs|jsdelivr|unpkg/);
+    assert.doesNotMatch(html, /createElement\(['"]script['"]\)/);
+    assert.doesNotMatch(html, /callback=/);
+  });
+
+  test('a JSONP-wrapped Sheets answer is parsed as data, never executed', () => {
+    const page = loadDashboard();
+    assert.equal(page.run(`parseSheetResponse('{"ok":true,"readings":[]}').ok`), true);
+    assert.equal(page.run(`parseSheetResponse('gwmcb_1({"ok":true,"readings":[1]});').readings.length`), 1);
+    page.run('globalThis.__ran = false');
+    assert.throws(() => page.run(`parseSheetResponse('__ran = true')`), /Unexpected response/);
+    assert.equal(page.run('globalThis.__ran'), false);
+  });
+
+  test('a failed Sheets request is shown in the history table', async () => {
+    const page = loadDashboard({ localStorage: siteProfiles(SITES, 0) });
+    page.requests.find((r) => r.url.startsWith('https://script.google.com/')).respond('oops', { status: 500 });
+    await flush(); await flush();
+    assert.match(page.$('history').innerHTML, /Could not load Google Sheets: Google Sheets answered 500/);
+  });
+});
+
+describe('GM-01 — public broker: warning and locked controls', () => {
+  const GATED = ['air', 'applyWire', 'applyCorrection', 'commit', 'pressure', 'syncPressure', 'reboot', 'otaStart'];
+
+  test('a warning banner names the unauthenticated public broker', () => {
+    const page = loadDashboard();
+    assert.match(src('../public/ground-monitoring/index.html'), /<div class="broker-warning" id="brokerWarning" role="alert">[\s\S]*Unauthenticated public MQTT broker/);
+    assert.match(page.$('controlsNote').textContent, /disabled/);
+  });
+
+  test('by default calibration, configuration, restart and OTA buttons are locked and send() refuses them', () => {
+    const page = loadDashboard({ localStorage: siteProfiles(SITES, 0) });
+    const client = page.brokerAccepts();
+    for (const id of GATED) assert.equal(page.$(id).disabled, true, id);
+    for (const cmd of ['AIR_CAL=1', 'REBOOT=1', 'OTA_REQUEST=1', 'OTA_BEGIN=1,abc,mac', 'INTERVAL=60,30.000,0.000', 'ATM_PA=101325.0', 'WIRE=30.000']) {
+      assert.equal(page.run(`send(${JSON.stringify(cmd)})`), false, cmd);
+    }
+    assert.deepEqual(client.sent, [], 'nothing published to the public broker');
+    assert.ok(page.alerts.every((a) => /disabled/.test(a)));
+    page.$('readNow').click();
+    assert.deepEqual(client.sent.map((m) => m.payload), ['READ_NOW=1'], 'a reading request is still allowed');
+  });
+
+  test('dev/demo mode (?controls=demo or a localhost dev server) enables them, with the banner saying so', () => {
+    for (const location of [{ hostname: 'iot.spaceautotech.com', search: '?controls=demo' }, { hostname: 'localhost', search: '' }]) {
+      const page = loadDashboard({ localStorage: siteProfiles(SITES, 0), location });
+      const client = page.brokerAccepts();
+      assert.equal(page.$('reboot').disabled, false, JSON.stringify(location));
+      assert.equal(page.run(`send('REBOOT=1')`), true);
+      assert.deepEqual(client.sent.map((m) => m.payload), ['REBOOT=1']);
+      assert.match(page.$('controlsNote').textContent, /ENABLED/);
+    }
+    const other = loadDashboard({ location: { hostname: 'iot.spaceautotech.com', search: '?controls=1' } });
+    assert.equal(other.$('reboot').disabled, true, 'only the exact flag');
+  });
+
+  test('the migration plan exists', () => {
+    const doc = readFileSync(new URL('../../docs/ground-monitoring-broker-migration.md', import.meta.url), 'utf8');
+    assert.match(doc, /broker\.emqx\.io/);
+    assert.match(doc, /SpaceIoT broker/);
   });
 });

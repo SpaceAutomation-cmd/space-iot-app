@@ -5,7 +5,7 @@
 
 import { Request, Response } from 'express';
 import crypto from 'crypto';
-import XLSX from 'xlsx';
+import { objectsToXlsx } from '../services/reports/reportTable';
 import { TTNApplication } from '../models/TTNApplication';
 import { TTNDevice } from '../models/TTNDevice';
 import { TTNUplink } from '../models/TTNUplink';
@@ -1671,10 +1671,7 @@ export const exportDevices = async (req: Request, res: Response) => {
     }
 
     if (format === 'xlsx' || format === 'excel') {
-      const worksheet = XLSX.utils.json_to_sheet(exportRows, { header: HEADERS });
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, worksheet, 'ttn-devices');
-      const xlsxBuffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+      const xlsxBuffer = await objectsToXlsx('ttn-devices', HEADERS, exportRows);
 
       res.setHeader(
         'Content-Type',

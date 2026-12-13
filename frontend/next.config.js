@@ -1,4 +1,4 @@
-const { PHASE_PRODUCTION_BUILD } = require('next/constants');
+const { PHASE_PRODUCTION_BUILD, PHASE_DEVELOPMENT_SERVER } = require('next/constants');
 
 /**
  * NEXT_PUBLIC_API_URL is inlined into the client bundle at build time, so a production build without
@@ -29,8 +29,68 @@ function assertProductionApiUrl(env = process.env) {
   );
 }
 
-/** @type {import('next').NextConfig} */
-const nextConfig = {
+/** http(s) origin of the API plus its Socket.IO ws(s) origin; [] when the URL is unusable. */
+function apiOrigins(apiUrl) {
+  try {
+    const url = new URL(apiUrl);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return [];
+    return [url.origin, `${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}`];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Content-Security-Policy for the app (audit SEC-01, safe phase). Scripts only from this origin and
+ * Google Identity Services; network only to this origin, the API (HTTPS + Socket.IO WSS) and Google;
+ * images also from OpenStreetMap tiles, the Leaflet marker icons on unpkg and Google avatars.
+ * 'unsafe-inline' stays in script-src because Next.js 14 emits inline bootstrap scripts and nonces
+ * would force every page to render dynamically; third-party script ORIGINS are still blocked, and
+ * object/base/form/frame-ancestors are locked. `next dev` also needs eval and the HMR websocket.
+ */
+function buildContentSecurityPolicy({ apiUrl, dev = false } = {}) {
+  const api = apiOrigins(apiUrl || 'http://localhost:5000');
+  const google = 'https://accounts.google.com';
+  const directives = {
+    'default-src': ["'self'"],
+    'script-src': ["'self'", "'unsafe-inline'", ...(dev ? ["'unsafe-eval'"] : []), google],
+    'style-src': ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com', google],
+    'font-src': ["'self'", 'data:', 'https://fonts.gstatic.com'],
+    'img-src': ["'self'", 'data:', 'blob:', 'https://*.tile.openstreetmap.org', 'https://unpkg.com', 'https://*.googleusercontent.com', ...api.slice(0, 1)],
+    'connect-src': ["'self'", ...api, google, 'data:', 'blob:', ...(dev ? ['ws://localhost:*', 'http://localhost:*'] : [])],
+    'frame-src': ["'self'", google],
+    'worker-src': ["'self'", 'blob:'],
+    'media-src': ["'self'", 'data:', 'blob:'],
+    'object-src': ["'none'"],
+    'base-uri': ["'self'"],
+    'form-action': ["'self'", google],
+    'frame-ancestors': ["'none'"],
+  };
+  return Object.entries(directives).map(([k, v]) => `${k} ${[...new Set(v)].join(' ')}`).join('; ');
+}
+
+/**
+ * public/ground-monitoring/ (audit GM-02). Served sandboxed WITHOUT allow-same-origin even when
+ * opened in its own tab, so it never shares this origin's localStorage tokens; may only talk to the
+ * groundwater broker, Google Apps Script and Open-Meteo; only this origin may frame it.
+ * Keep in sync with vercel.json and the iframe sandbox in app/scada/ground-monitoring/page.tsx.
+ */
+const GROUND_MONITORING_CSP = [
+  'sandbox allow-scripts allow-forms allow-modals allow-downloads',
+  "default-src 'none'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  'connect-src wss://broker.emqx.io:8084 https://script.google.com https://script.googleusercontent.com https://api.open-meteo.com https://geocoding-api.open-meteo.com',
+  "frame-ancestors 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "object-src 'none'",
+].join('; ');
+
+/** @type {(opts: { apiUrl: string, dev: boolean }) => import('next').NextConfig} */
+const makeNextConfig = ({ apiUrl, dev }) => ({
   reactStrictMode: true,
   poweredByHeader: false,
 
@@ -84,6 +144,7 @@ const nextConfig = {
         ],
       },
       // Nothing may frame the app — except the static Ground Monitoring dashboard below.
+      // The app CSP is built here (not in vercel.json) because it depends on NEXT_PUBLIC_API_URL.
       {
         source: '/:path((?!ground-monitoring/).*)',
         headers: [
@@ -91,10 +152,14 @@ const nextConfig = {
             key: 'X-Frame-Options',
             value: 'DENY',
           },
+          {
+            key: 'Content-Security-Policy',
+            value: buildContentSecurityPolicy({ apiUrl, dev }),
+          },
         ],
       },
       // public/ground-monitoring/ is embedded by /scada/ground-monitoring (same-origin iframe
-      // only). Keep in sync with vercel.json.
+      // only), sandboxed (GM-02). Keep in sync with vercel.json.
       {
         source: '/ground-monitoring/:path*',
         headers: [
@@ -104,17 +169,21 @@ const nextConfig = {
           },
           {
             key: 'Content-Security-Policy',
-            value: "frame-ancestors 'self'",
+            value: GROUND_MONITORING_CSP,
           },
         ],
       },
     ];
   },
-};
+});
 
 // Function form: Next passes the phase, so only `next build` checks the API URL.
 module.exports = (phase) => {
-  if (phase === PHASE_PRODUCTION_BUILD) assertProductionApiUrl(process.env);
-  return nextConfig;
+  const apiUrl = phase === PHASE_PRODUCTION_BUILD
+    ? assertProductionApiUrl(process.env).apiUrl
+    : ((process.env.NEXT_PUBLIC_API_URL || '').trim() || 'http://localhost:5000');
+  return makeNextConfig({ apiUrl, dev: phase === PHASE_DEVELOPMENT_SERVER });
 };
 module.exports.assertProductionApiUrl = assertProductionApiUrl;
+module.exports.buildContentSecurityPolicy = buildContentSecurityPolicy;
+module.exports.GROUND_MONITORING_CSP = GROUND_MONITORING_CSP;

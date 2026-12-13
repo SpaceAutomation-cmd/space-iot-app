@@ -105,7 +105,7 @@ export const exportControllerReport = async (req: Request, res: Response) => {
     }
 
     const generated = `generated ${formatTime(new Date(), utcOffset)} ${utcOffsetLabel(utcOffset)}`;
-    const body = format === 'csv' ? toCsv(table) : format === 'xlsx' ? toXlsx(table) : toPdf(table, generated);
+    const body = format === 'csv' ? toCsv(table) : format === 'xlsx' ? await toXlsx(table) : toPdf(table, generated);
     void logActivity(req.user, 'REPORT_EXPORTED', 'reports', table.title, undefined, {
       report: type, format, rows: table.rows.length,
       truncated: table.notes.some((n) => n.startsWith('Showing the first')),

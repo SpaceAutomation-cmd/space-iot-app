@@ -87,7 +87,8 @@ across instances and timeouts could fire twice. Horizontal scaling would require
 
 `controllerId` = `c4g-` + 16 hex chars. It is also the MQTT **client ID** and **username**.
 There is one topic standard, the `controllers/` namespace. Nothing else exists for this
-controller type, so there are no status, LWT or firmware-update topics.
+controller type, so there are no status or firmware-update topics. The MQTT last will (FW-04)
+reuses the state topic: the plain-text payload `offline`, QoS 0, not retained.
 
 | Topic | Direction | Publisher → subscriber | QoS / retain | Authorization (local ACL; replicate on HiveMQ/AWS) |
 |---|---|---|---|---|
@@ -505,7 +506,14 @@ sequence is compile-verified; confirm it on the target modem firmware before a f
 | offline | > 30 s |
 | provisioning | never reported |
 
-The firmware has no MQTT last-will, so offline is detected only by silence.
+**Last will (FW-04).** Before connecting, the firmware registers an MQTT last will:
+`AT+QMTCFG="will",…,"controllers/{id}/state","offline"`, QoS 0, not retained. When the session
+dies without a DISCONNECT (4G drop, power loss), the broker publishes `offline` on the state topic,
+on any broker (local, HiveMQ, AWS). The backend then shows the controller `offline` at once and
+blocks commands. Before, it waited for 30 s of silence. The will is not counted as rejected
+telemetry. The next valid telemetry makes the controller `live` again. The marker is kept in
+memory: after a backend restart, telemetry age decides as before. If a modem refuses the will,
+offline is detected only by silence, as before.
 
 ### 7a. MQTT connection presence (D3.3, local Aedes broker only)
 
@@ -671,7 +679,10 @@ Connection presence (D3.3, local broker) adds `CONTROLLER_MQTT_CONNECTED`,
 | 60 | CONNECT refused (credentials/ACL) |
 | 70 | SUBSCRIBE refused (ACL) |
 
-**Fail-safe:** `FAILSAFE_AFTER_S` sets the seconds without a session before all outputs go to the safe state. The default `0` means hold the last state, as the prototype does. Choose it per installation.
+**Fail-safe:** `FAILSAFE_AFTER_S` sets the seconds without a session before all outputs go to the safe state.
+- When config.h does not define it, the sketch uses **300 s** (FW-03).
+- An explicit `0` (still what `config.example.h` and the generated config.h contain) means hold the last state, as the prototype does. The compiler prints a warning for `0`.
+- Choose the value per installation.
 
 ## 10a. Network and deployment (4G reachability)
 

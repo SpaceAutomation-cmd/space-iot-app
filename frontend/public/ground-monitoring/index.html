@@ -1,7 +1,8 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Groundwater Monitor V2 — Space Automation</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.1.0/paho-mqtt.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js"></script>
+<!-- GM-02: self-hosted (no third-party script origins). Sources: npm paho-mqtt@1.1.0, chart.js@4.4.1. -->
+<script src="/ground-monitoring/vendor/paho-mqtt-1.1.0.min.js"></script>
+<script src="/ground-monitoring/vendor/chart-4.4.1.umd.js"></script>
 <style>
 /* ============ Design tokens ============ */
 :root{
@@ -324,6 +325,11 @@ ol.steps li::before{content:counter(s);position:absolute;left:12px;top:11px;widt
   th:nth-child(7),td:nth-child(7){width:23%!important}
   .report-foot{display:block!important;margin-top:4mm;font-size:7.5pt;color:#64748b;border-top:1px solid #cbd5e1;padding-top:2mm}
 }
+/* GM-01: public-broker warning */
+.broker-warning{background:#fef3c7;color:#713f12;border-bottom:1px solid #f59e0b;font-size:13px;line-height:1.45}
+.broker-warning .wrap{display:flex;gap:10px;align-items:flex-start;padding-top:10px;padding-bottom:10px}
+.broker-warning b{color:#92400e}
+button.gm-locked{opacity:.55;cursor:not-allowed}
 </style></head><body>
 
 <!-- SVG icon sprite -->
@@ -376,6 +382,13 @@ ol.steps li::before{content:counter(s);position:absolute;left:12px;top:11px;widt
     </div>
   </div>
 </header>
+<div class="broker-warning" id="brokerWarning" role="alert">
+  <div class="wrap"><span aria-hidden="true">⚠</span><div><b>Unauthenticated public MQTT broker.</b>
+  This dashboard talks to <code>broker.emqx.io</code>, a public broker without authentication: anyone can read this
+  site's readings or publish to its topics. <span id="controlsNote">Calibration, configuration, restart and firmware
+  update commands are disabled.</span> Migration to the authenticated SpaceIoT broker is planned
+  (docs/ground-monitoring-broker-migration.md).</div></div>
+</div>
 
 <div class="wrap">
 <nav class="tabs" aria-label="Dashboard sections">
@@ -662,6 +675,13 @@ ol.steps li::before{content:counter(s);position:absolute;left:12px;top:11px;widt
 <script>
 const SHEETS_URL='https://script.google.com/macros/s/AKfycbxU9IsIQpvxx7c5jTZAf1O7db2SFzJ4NGGpiIazifKkOfdkNfYiqsJg_B4sB4QOlxlZ/exec';
 const BROKER='wss://broker.emqx.io:8084/mqtt';
+/* GM-01: on the unauthenticated public broker only READ_NOW is sent unless control commands are
+   explicitly enabled for a dev/demo session: a localhost dev server, or the ?controls=demo query that
+   the SCADA page adds only when NEXT_PUBLIC_GROUND_MONITORING_CONTROLS=true. */
+const CONTROLS_ENABLED=(()=>{try{const h=location.hostname;return h==='localhost'||h==='127.0.0.1'||new URLSearchParams(location.search).get('controls')==='demo';}catch(e){return false;}})();
+const SAFE_COMMANDS=['READ_NOW'];
+const GATED_BUTTONS=['air','applyWire','applyCorrection','commit','pressure','syncPressure','reboot','otaStart'];
+function commandAllowed(payload){return CONTROLS_ENABLED||SAFE_COMMANDS.includes(String(payload).split('=')[0]);}
 let client=null,root='',latest=null,countTimer=null,countEnd=0,calRequested=false,calStartedSeen=false,historyRows=[],installValuesLoaded=false,pendingInstall={wire:null,corr:null};
 const $=id=>document.getElementById(id);
 
@@ -815,7 +835,7 @@ function connectTo(topicRoot,{manual=false,retry=false}={}){
   const r=normTopic(topicRoot);
   if(typeof Paho==='undefined'||!Paho.Client){
     teardown();setBroker('unavailable','MQTT library did not load — check internet access and reload');
-    eventStatus('Paho MQTT library is unavailable. Check whether the browser can load cdnjs.cloudflare.com.');
+    eventStatus('Paho MQTT library is unavailable. Reload the dashboard; it is served from /ground-monitoring/vendor/.');
     if(manual)alert('The MQTT library did not load. Check your internet connection and reload the dashboard.');
     return false;
   }
@@ -944,6 +964,11 @@ function handleMessage(message){
   }catch(e){eventStatus('Could not process the MQTT message on '+topic+': '+e.message);}
 }
 function send(payload){
+  if(!commandAllowed(payload)){
+    eventStatus('Blocked: '+String(payload).split('=')[0]+' is disabled on the public broker.');
+    alert('This command is disabled: the dashboard is connected to an unauthenticated public MQTT broker. Calibration, configuration, restart and firmware updates are only available in dev/demo mode until the device moves to the SpaceIoT broker.');
+    return false;
+  }
   if(!client || !client.isConnected()){
     alert('The dashboard is not connected to the MQTT broker ('+brokerText+'). Wait for it to connect, or press Connect in Field Calibration.');
     return false;
@@ -1107,8 +1132,28 @@ $('pressure').onclick=fetchPressure;
 $('syncPressure').onclick=fetchPressure;
 
 /* ---------- Google Sheets history (JSONP) ---------- */
-function jsonp(url){return new Promise((resolve,reject)=>{let cb='gwmcb_'+Date.now()+'_'+Math.floor(Math.random()*10000),s=document.createElement('script'),timer=setTimeout(()=>{cleanup();reject(Error('Google Sheets request timed out'))},20000);function cleanup(){clearTimeout(timer);delete window[cb];s.remove()}window[cb]=d=>{cleanup();resolve(d)};s.onerror=()=>{cleanup();reject(Error('Could not load Google Sheets data'))};s.src=url+(url.includes('?')?'&':'?')+'callback='+cb;document.body.appendChild(s);});}
-async function loadHistory(){ if(!historyRows.length)$('history').innerHTML='<tr><td colspan="7">Loading…</td></tr>';try{let d=await jsonp(SHEETS_URL);if(!d.ok)throw Error(d.error||'Sheet returned an error');historyRows=d.readings||[];applyFilter();if(historyRows.length){let x=historyRows[historyRows.length-1];$('bgl').textContent=x.water_level_bgl_m+' m';$('voltage').textContent=x.level_voltage_v+' V';$('temperature').textContent=x.temperature_c+' °C';$('measurementStatus').textContent='Latest saved scheduled reading · '+(x.timestamp||'');}else $('history').innerHTML='<tr><td colspan="7">No scheduled readings in Google Sheets yet.</td></tr>';}catch(e){$('history').innerHTML='<tr><td colspan="7">Could not load Google Sheets: '+esc(e.message)+'</td></tr>';}}
+/* GM-02: Google Sheets is read with fetch (no remote <script> is ever executed). The Apps Script answers
+   GET with JSON; a JSONP-style wrapper, if the script still adds one, is stripped and parsed as data. */
+function parseSheetResponse(text){
+  const t=String(text).trim();
+  try{return JSON.parse(t);}catch(e){}
+  const m=/^[A-Za-z_$][\w$.]*\(([\s\S]*)\)\s*;?$/.exec(t);
+  if(m)return JSON.parse(m[1]);
+  throw Error('Unexpected response from Google Sheets');
+}
+async function fetchSheet(url){
+  const ctl=typeof AbortController!=='undefined'?new AbortController():null;
+  const timer=setTimeout(()=>ctl&&ctl.abort(),20000);
+  try{
+    const r=await fetch(url,{method:'GET',credentials:'omit',redirect:'follow',cache:'no-store',signal:ctl?ctl.signal:undefined});
+    if(!r.ok)throw Error('Google Sheets answered '+r.status);
+    return parseSheetResponse(await r.text());
+  }catch(e){
+    if(e&&e.name==='AbortError')throw Error('Google Sheets request timed out');
+    throw e instanceof Error&&/Google Sheets|Unexpected/.test(e.message)?e:Error('Could not load Google Sheets data');
+  }finally{clearTimeout(timer);}
+}
+async function loadHistory(){ if(!historyRows.length)$('history').innerHTML='<tr><td colspan="7">Loading…</td></tr>';try{let d=await fetchSheet(SHEETS_URL);if(!d.ok)throw Error(d.error||'Sheet returned an error');historyRows=d.readings||[];applyFilter();if(historyRows.length){let x=historyRows[historyRows.length-1];$('bgl').textContent=x.water_level_bgl_m+' m';$('voltage').textContent=x.level_voltage_v+' V';$('temperature').textContent=x.temperature_c+' °C';$('measurementStatus').textContent='Latest saved scheduled reading · '+(x.timestamp||'');}else $('history').innerHTML='<tr><td colspan="7">No scheduled readings in Google Sheets yet.</td></tr>';}catch(e){$('history').innerHTML='<tr><td colspan="7">Could not load Google Sheets: '+esc(e.message)+'</td></tr>';}}
 function statusPill(v){const s=String(v??'');const cls=/invalid|error|fail|fault|bad/i.test(s)?'err':(/valid|ok|normal|good|success|diagnostic/i.test(s)?'ok':'');return s?`<span class="pill ${cls}">${esc(s)}</span>`:'';}
 function renderHistory(){const thr=getThreshold();let rows=filteredRows.slice().reverse();$('history').innerHTML=rows.length?rows.map(x=>`<tr${rowAlarm(x,thr)?' class="row-alarm"':''}><td>${esc(x.date)}</td><td>${esc(x.time)}</td><td>${esc(x.level_voltage_v)}</td><td>${esc(x.water_level_bgl_m)}</td><td>${esc(x.temperature_voltage_v)}</td><td>${esc(x.temperature_c)}</td><td>${statusPill(x.status)}</td></tr>`).join(''):`<tr><td colspan="7">${historyRows.length?'No readings in the selected period.':'No saved readings.'}</td></tr>`;$('historyCount').textContent=`Showing ${filteredRows.length} of ${historyRows.length} records`;}
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -1198,7 +1243,7 @@ function renderAnalytics(){
 function fmtTick(v,span){const d=new Date(v);if(span<=2*864e5)return d.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:false});return d.toLocaleDateString('en-IN',{day:'2-digit',month:'short'});}
 function renderChart(){
   const empty=$('chartEmpty');
-  if(typeof Chart==='undefined'){empty.textContent='Trend chart library could not load. Check internet access to cdn.jsdelivr.net and reload.';empty.classList.remove('hidden');return;}
+  if(typeof Chart==='undefined'){empty.textContent='Trend chart library could not load. Reload the dashboard.';empty.classList.remove('hidden');return;}
   const bglPts=filteredRows.filter(usable).map(x=>({x:rowTime(x),y:bglOf(x)})).filter(p=>p.x!=null).sort((a,b)=>a.x-b.x);
   const tPts=filteredRows.map(x=>({x:rowTime(x),y:parseFloat(x.temperature_c)})).filter(p=>p.x!=null&&Number.isFinite(p.y)).sort((a,b)=>a.x-b.x);
   if(trendChart){trendChart.destroy();trendChart=null;}
@@ -1518,4 +1563,10 @@ setInterval(()=>{if(filter&&filter.mode!=='custom'&&!(filter.mode==='preset'&&fi
    signal, the active configuration and the device state arrive without pressing Connect. */
 if(manualOff){setBroker('idle','Disconnected');eventStatus('Automatic connection is paused in this browser tab (Disconnect was pressed). Press Connect in Field Calibration to resume.');}
 else connectTo(currentSite().topic);
+
+/* GM-01: show the gated controls as locked (send() refuses them regardless). */
+(function lockPublicBrokerControls(){
+  if(CONTROLS_ENABLED){const n=$('controlsNote');if(n)n.textContent='Dev/demo mode: control commands are ENABLED on the public broker — use only with test devices.';return;}
+  GATED_BUTTONS.forEach(id=>{const b=$(id);if(!b)return;b.disabled=true;b.classList.add('gm-locked');b.title='Disabled on the unauthenticated public broker';});
+})();
 </script></body></html>

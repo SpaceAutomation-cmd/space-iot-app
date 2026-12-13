@@ -28,6 +28,7 @@
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.5.0",
+    "exceljs": "^4.4.0",
     "express": "^4.21.2",
     "express-rate-limit": "^8.2.1",
     "google-auth-library": "^10.5.0",
@@ -41,7 +42,6 @@
     "socket.io": "^4.8.1",
     "speakeasy": "^2.0.0",
     "uuid": "^9.0.1",
-    "xlsx": "^0.18.5",
     "zod": "^4.3.6"
   },
   "devDependencies": {
@@ -65,5 +65,10 @@
     "nodemon": "^2.0.22",
     "ts-node": "^10.9.1",
     "typescript": "^5.0.3"
+  },
+  "overrides": {
+    "exceljs": {
+      "unzipper": "^0.12.5"
+    }
   }
 }

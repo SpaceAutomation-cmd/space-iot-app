@@ -15,6 +15,11 @@
  * Backward compatibility (tokens issued before this module existed, all signed
  * with JWT_SECRET and without iss/aud):
  *   - legacy access tokens had NO `type` claim     → still accepted as access (expire ≤ 7 days)
+ *
+ * Access tokens live 15 minutes (audit SEC-01; JWT_EXPIRE overrides). The frontend renews them
+ * silently: apiFetch refreshes once on a TOKEN_EXPIRED 401 (single flight) and retries, and the
+ * Socket.IO client refreshes when a reconnect handshake is refused. Access tokens issued earlier with
+ * the old 7-day lifetime stay valid until they expire.
  *   - legacy refresh tokens had `type: 'refresh'`  → still accepted by verifyRefreshToken only
  *                                                     (expire ≤ 30 days; also DB-hash checked)
  *   - legacy totp_challenge tokens                  → no longer accepted (5-minute lifetime)
@@ -34,10 +39,28 @@ const AUDIENCE: Record<TokenType, string> = {
   totp_challenge: 'spaceiot:totp',
 };
 
-const EXPIRES_IN: Record<TokenType, string> = {
-  access: '7d',          // unchanged: frontend stores it in localStorage
-  refresh: '30d',        // unchanged: matches DB-stored refresh token expiry
-  totp_challenge: '5m',  // unchanged
+/** Default access-token lifetime (SEC-01). */
+export const DEFAULT_ACCESS_TOKEN_TTL = '15m';
+/** Longest JWT_EXPIRE accepted: the old lifetime. Anything longer falls back to the default. */
+const MAX_ACCESS_TOKEN_TTL_S = 7 * 24 * 3600;
+const TTL_UNITS: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86_400 };
+
+/**
+ * Access-token lifetime: JWT_EXPIRE when it is a plain duration such as 900s, 15m, 1h or 1d (at most
+ * 7 days), otherwise 15m. Read on every sign so tests and deploys can change it.
+ */
+export function accessTokenTtl(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = (env.JWT_EXPIRE ?? '').trim();
+  const m = /^(\d{1,7})([smhd])$/.exec(raw);
+  if (!m) return DEFAULT_ACCESS_TOKEN_TTL;
+  const seconds = Number(m[1]) * TTL_UNITS[m[2]];
+  return seconds >= 60 && seconds <= MAX_ACCESS_TOKEN_TTL_S ? raw : DEFAULT_ACCESS_TOKEN_TTL;
+}
+
+const EXPIRES_IN: Record<TokenType, () => string> = {
+  access: () => accessTokenTtl(),
+  refresh: () => '30d',        // unchanged: matches DB-stored refresh token expiry
+  totp_challenge: () => '5m',  // unchanged
 };
 
 export class TokenError extends Error {
@@ -85,7 +108,7 @@ function signingKey(type: TokenType): string {
 function sign(type: TokenType, userId: string): string {
   return jwt.sign({ _id: userId, type }, signingKey(type), {
     algorithm: ALGORITHM,
-    expiresIn: EXPIRES_IN[type],
+    expiresIn: EXPIRES_IN[type](),
     issuer: ISSUER,
     audience: AUDIENCE[type],
     // Unique ID: guarantees every issued token differs, so refresh-token rotation

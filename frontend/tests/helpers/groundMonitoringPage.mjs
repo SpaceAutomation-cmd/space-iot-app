@@ -4,15 +4,16 @@
 //    not in the markup returns null, as in a browser;
 //  - a recording fake of the Paho MQTT client (no socket; tests play the broker's side);
 //  - fake localStorage / sessionStorage, a manual clock (Date + timers) and Math.random() = 0.5.
-// Nothing reaches the network: there is no WebSocket in the context, and the Google Sheets JSONP
-// <script> is only recorded, never loaded.
+// Nothing reaches the network: there is no WebSocket in the context, and fetch() (Google Sheets,
+// Open-Meteo) is a recording fake that tests answer with page.requests[i].respond(...).
+// `location` defaults to the production host without query (control commands locked, GM-01).
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 
 const HTML_URL = new URL('../../public/ground-monitoring/index.html', import.meta.url);
 export const dashboardHtml = () => readFileSync(HTML_URL, 'utf8');
 
-/** The inline dashboard script (the CDN <script src> tags in <head> are not part of it). */
+/** The inline dashboard script (the self-hosted vendor <script src> tags in <head> are not part of it). */
 export function inlineScript(html = dashboardHtml()) {
   const start = html.indexOf('<script>');
   const end = html.indexOf('</script>', start);
@@ -199,13 +200,34 @@ function makePaho() {
 
 export const START = Date.UTC(2026, 11, 8, 4, 30, 0);
 
+/** Recording fetch: each call waits until the test answers it. */
+function makeFetch() {
+  const requests = [];
+  const fetch = (url, init = {}) => new Promise((resolve, reject) => {
+    const req = {
+      url: String(url), init,
+      respond(body, { status = 200 } = {}) {
+        const text = typeof body === 'string' ? body : JSON.stringify(body);
+        resolve({ ok: status >= 200 && status < 300, status, text: async () => text, json: async () => JSON.parse(text) });
+      },
+      fail(err = new TypeError('Failed to fetch')) { reject(err); },
+    };
+    requests.push(req);
+  });
+  return { fetch, requests };
+}
+
 /**
  * Loads the dashboard the way a browser would on page load / refresh / new tab.
  * `localStorage` / `sessionStorage` are string maps (values as the page stores them, i.e. JSON for
  * localStorage). `paho: false` simulates the MQTT library failing to load from the CDN. `html`
  * replaces the page source (e.g. an older version, to prove a test catches a regression).
  */
-export function loadDashboard({ localStorage = {}, sessionStorage = {}, start = START, paho = true, html = dashboardHtml() } = {}) {
+export function loadDashboard({
+  localStorage = {}, sessionStorage = {}, start = START, paho = true, html = dashboardHtml(),
+  location = { hostname: 'iot.spaceautotech.com', search: '' },
+} = {}) {
+  const net = makeFetch();
   const elements = parseElements(html);
   const clock = makeClock(start);
   const fake = makePaho();
@@ -244,7 +266,11 @@ export function loadDashboard({ localStorage = {}, sessionStorage = {}, start = 
     TextEncoder,
     btoa,
     URL,
+    URLSearchParams,
     Blob,
+    AbortController,
+    fetch: net.fetch,
+    location,
   };
   if (paho) sandbox.Paho = fake.Paho;
   sandbox.window = sandbox;
@@ -258,6 +284,7 @@ export function loadDashboard({ localStorage = {}, sessionStorage = {}, start = 
     local,
     session,
     body,
+    requests: net.requests,
     $: (id) => {
       const el = elements.get(id);
       if (!el) throw new Error(`no #${id} in the markup`);

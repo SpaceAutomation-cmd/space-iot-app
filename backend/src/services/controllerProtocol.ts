@@ -142,6 +142,21 @@ export function computeLinkState(lastTelemetryAt: Date | number | undefined | nu
   return 'offline';
 }
 
+/**
+ * MQTT last will of the 4G firmware (audit FW-04): `offline` (plain text, not retained) on
+ * controllers/{id}/state, registered with AT+QMTCFG="will" before connecting. The broker publishes it
+ * when the session dies without a DISCONNECT (4G drop, power loss), so the controller shows offline at
+ * once instead of after OFFLINE_AFTER_MS. Plain text because AT string parameters cannot carry quotes.
+ */
+export const OFFLINE_WILL_PAYLOAD = 'offline';
+
+/** True only for the exact last-will payload (never for telemetry, which is a JSON object). */
+export function isOfflineWill(raw: Buffer | string): boolean {
+  const size = typeof raw === 'string' ? Buffer.byteLength(raw) : raw.length;
+  if (size === 0 || size > 16) return false;
+  return (typeof raw === 'string' ? raw : raw.toString('utf8')).trim() === OFFLINE_WILL_PAYLOAD;
+}
+
 /** Generic NetworkDevice.status value for a link state (only existing enum values). */
 export function genericStatusFor(link: ControllerLinkState): 'provisioning' | 'online' | 'offline' {
   if (link === 'provisioning') return 'provisioning';
