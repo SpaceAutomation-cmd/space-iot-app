@@ -1,33 +1,97 @@
 'use client';
 
 /**
- * SCADA › Ground Monitoring — the Groundwater Monitor V2 dashboard, a self-contained static page
- * in public/ground-monitoring/index.html, embedded in the authenticated SCADA shell.
+ * SCADA › Ground Monitoring — the GLT500T groundwater SCADA dashboard, a self-contained static page in
+ * public/ground-monitoring/index.html, embedded in the authenticated SCADA shell.
  *
  * /ground-monitoring/* is the only path allowed to be framed (X-Frame-Options SAMEORIGIN +
  * frame-ancestors 'self'; every other path stays DENY), see next.config.js and vercel.json.
  *
  * GM-02: the dashboard runs in a sandbox WITHOUT allow-same-origin, both here (iframe sandbox) and when
- * opened in a new tab (CSP `sandbox` response header). It gets an opaque origin, so nothing it loads can
- * read this app's localStorage session tokens or call the API with them. Its own settings no longer
- * persist across reloads (its storage wrappers fall back to defaults). allow-modals keeps its
- * confirm()/alert() dialogs and printing working, allow-downloads its CSV export.
+ * opened directly (CSP `sandbox` response header, with connect-src 'none'). It gets an opaque origin and
+ * no network access: nothing it loads can read this app's session tokens or reach any server.
  *
- * GM-01: control commands to the public broker are off unless NEXT_PUBLIC_GROUND_MONITORING_CONTROLS
- * is 'true' (dev/demo), which adds ?controls=demo to the dashboard URL.
+ * GM-01: live data comes from the private HiveMQ Cloud broker through the SpaceIoT backend
+ * (services/groundMonitoringMqttService.ts). This wrapper owns the authenticated Socket.IO connection and
+ * the API calls (apiFetch) and serves the dashboard over a schema-checked postMessage channel
+ * (lib/groundCalibrationBridge.ts): live telemetry / LWT status / calibration ACKs of the watched site,
+ * GET /api/ground-monitoring/status, POST /api/ground-monitoring/command (WIRE / CORRECTION) and the
+ * GLT500T calibration API. Tokens and broker credentials never enter the iframe.
  */
-import { useState } from 'react';
-import { Droplets, ExternalLink, Loader2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Socket } from 'socket.io-client';
+import { Droplets, Loader2, Maximize2 } from 'lucide-react';
 import { MainLayout } from '@/components/MainLayout';
 import { RoleGuard } from '@/components/RoleGuard';
+import { useRole } from '@/hooks/useRole';
+import { apiFetch } from '@/lib/apiFetch';
+import { API_ENDPOINTS } from '@/lib/config';
+import { createAuthenticatedSocket } from '@/lib/socket';
+import { createGroundMonitoringBridge, joinWithTimeout, JoinResult } from '@/lib/groundCalibrationBridge';
 
-const CONTROLS_DEMO = process.env.NEXT_PUBLIC_GROUND_MONITORING_CONTROLS === 'true';
-const GROUND_MONITORING_SRC = `/ground-monitoring/index.html${CONTROLS_DEMO ? '?controls=demo' : ''}`;
+const GROUND_MONITORING_SRC = '/ground-monitoring/index.html';
 /** No allow-same-origin (GM-02): the framed page must never share this origin's storage. */
 const GROUND_MONITORING_SANDBOX = 'allow-scripts allow-forms allow-modals allow-downloads';
+/** Roles the API lets change calibration and send commands (UI hint for the dashboard; the API decides). */
+const CALIBRATION_EDIT_ROLES = ['super_admin', 'admin', 'engineer'];
 
 function GroundMonitoringView() {
   const [loaded, setLoaded] = useState(false);
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const socketRef = useRef<Socket | null>(null);
+  const { role } = useRole();
+  const roleRef = useRef(role);
+  roleRef.current = role;
+
+  const bridge = useMemo(() => createGroundMonitoringBridge({
+    getFrameWindow: () => frameRef.current?.contentWindow ?? null,
+    apiFetch: (input, init) => apiFetch(input, init),
+    endpoints: {
+      calibration: API_ENDPOINTS.GROUND_CALIBRATION,
+      restore: API_ENDPOINTS.GROUND_CALIBRATION_RESTORE,
+      status: API_ENDPOINTS.GROUND_STATUS,
+      command: API_ENDPOINTS.GROUND_COMMAND,
+    },
+    canEdit: () => CALIBRATION_EDIT_ROLES.includes(roleRef.current),
+    canCommand: () => CALIBRATION_EDIT_ROLES.includes(roleRef.current),
+    live: {
+      join: (topic) => {
+        const socket = socketRef.current;
+        if (!socket || !socket.connected) return Promise.resolve<JoinResult>({ ok: false, error: 'not_connected' });
+        return joinWithTimeout((t, ack) => { socket.emit('joinGroundSite', t, ack); }, topic);
+      },
+      leave: () => { socketRef.current?.emit('leaveGroundSite'); },
+    },
+  }), []);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => bridge.onMessage(event);
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [bridge]);
+
+  useEffect(() => {
+    const socket = createAuthenticatedSocket();
+    socketRef.current = socket;
+    socket.on('connect', () => bridge.onLinkChange(true));
+    socket.on('disconnect', () => bridge.onLinkChange(false));
+    socket.on('groundTelemetry', (data: unknown) => bridge.pushLive('telemetry', data));
+    socket.on('groundStatus', (data: unknown) => bridge.pushLive('status', data));
+    socket.on('groundAck', (data: unknown) => bridge.pushLive('ack', data));
+    socket.on('groundBroker', (data: unknown) => bridge.pushLive('broker', data));
+    return () => {
+      bridge.dispose();
+      socketRef.current = null;
+      socket.disconnect();
+    };
+  }, [bridge]);
+
+  const fullscreen = () => {
+    const box = boxRef.current;
+    if (box && document.fullscreenElement !== box) void box.requestFullscreen?.().catch(() => undefined);
+  };
+
   return (
     <div className="flex flex-col h-full min-h-[36rem] gap-3 px-4 py-4 md:py-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -35,18 +99,17 @@ function GroundMonitoringView() {
           <h1 className="flex items-center gap-2 text-xl sm:text-2xl font-bold text-foreground">
             <Droplets className="w-5 h-5 text-brand-600 dark:text-brand-400" aria-hidden="true" /> Ground Monitoring
           </h1>
-          <p className="text-sm text-muted-foreground mt-0.5">Groundwater Monitor V2 — groundwater level, field calibration and reports.</p>
+          <p className="text-sm text-muted-foreground mt-0.5">GLT500T groundwater SCADA — live level, controller calibration and events.</p>
         </div>
-        <a
-          href={GROUND_MONITORING_SRC}
-          target="_blank"
-          rel="noopener noreferrer"
+        <button
+          type="button"
+          onClick={fullscreen}
           className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-xl border border-border/50 bg-card/80 hover:border-brand-500/40 transition-colors"
         >
-          <ExternalLink className="w-4 h-4" aria-hidden="true" /> Open Fullscreen / New Tab
-        </a>
+          <Maximize2 className="w-4 h-4" aria-hidden="true" /> Fullscreen
+        </button>
       </header>
-      <div className="relative flex-1 min-h-0 rounded-2xl border border-border/50 bg-white overflow-hidden shadow-sm">
+      <div ref={boxRef} className="relative flex-1 min-h-0 rounded-2xl border border-border/50 bg-white overflow-hidden shadow-sm">
         {!loaded && (
           <div className="absolute inset-0 flex items-center justify-center gap-2 text-sm text-slate-500" role="status">
             <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> Loading Ground Monitoring…
@@ -55,7 +118,8 @@ function GroundMonitoringView() {
         <iframe
           src={GROUND_MONITORING_SRC}
           title="Ground Monitoring"
-          onLoad={() => setLoaded(true)}
+          ref={frameRef}
+          onLoad={() => { setLoaded(true); bridge.hello(); }}
           sandbox={GROUND_MONITORING_SANDBOX}
           referrerPolicy="no-referrer"
           className="absolute inset-0 w-full h-full border-0"

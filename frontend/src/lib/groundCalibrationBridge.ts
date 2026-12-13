@@ -1,0 +1,391 @@
+/**
+ * Ground Monitoring bridge: the authenticated SCADA wrapper (app/scada/ground-monitoring) is the sandboxed
+ * dashboard's only way out (public/ground-monitoring/index.html runs without allow-same-origin, has no
+ * token and no network access of its own).
+ *
+ * Requests from the dashboard (one action each):
+ *   load / save / restore   GLT500T two-point calibration   → /api/ground-monitoring/calibration (apiFetch)
+ *   status                  broker state, known sites, cache → GET /api/ground-monitoring/status
+ *   watch                   live data for one site           → Socket.IO joinGroundSite (this page's socket)
+ *   command                 WIRE / CORRECTION                → POST /api/ground-monitoring/command
+ * Pushed to the dashboard ('live' messages): telemetry / status / ack of the watched site, broker state,
+ * the socket link state, and a fresh snapshot after the socket reconnects.
+ *
+ * Channel rules:
+ *  - accept only messages whose source is the dashboard iframe's window and whose origin is the opaque
+ *    sandbox origin ('null'); every message must match the schema below exactly;
+ *  - replies and live events carry whitelisted data fields only; no token, header or user record ever
+ *    crosses the channel.
+ * The dashboard's side of the protocol is in index.html (gmBridge*).
+ */
+
+export const BRIDGE_CHANNEL = 'spaceiot.gm.calibration';
+export const BRIDGE_VERSION = 1;
+export const BRIDGE_ACTIONS = ['load', 'save', 'restore', 'status', 'watch', 'command'] as const;
+export type BridgeAction = (typeof BRIDGE_ACTIONS)[number];
+
+/** Same rule as the backend (controllers/groundCalibrationController.ts SITE_KEY_REGEX). */
+export const SITE_KEY_REGEX = /^(?!(?:.*\/)?\.{1,2}(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+){0,9}$/;
+const REQUEST_ID_REGEX = /^[A-Za-z0-9_-]{1,64}$/;
+const MAX_MESSAGE_CHARS = 8192;
+const MAX_IN_FLIGHT = 4;
+const WATCH_TIMEOUT_MS = 10_000;
+
+/** Same limits as the backend (services/groundMonitoringMqttService.ts GROUND_COMMANDS); the API re-checks. */
+export const GROUND_COMMAND_LIMITS = { WIRE: { min: 0.1, max: 1000 }, CORRECTION: { min: 0, max: 60 } } as const;
+export type GroundCommandKey = keyof typeof GROUND_COMMAND_LIMITS;
+
+const NUMBER_FIELDS = [
+  'actualZeroV', 'actualSpanV', 'spanReferenceHeadM', 'installationDepthM', 'cableLengthM',
+  'sensorRangeM', 'factoryZeroV', 'factoryFullScaleV',
+] as const;
+
+export interface BridgeRequest {
+  type: 'request';
+  requestId: string;
+  action: BridgeAction;
+  /** Calibration site key / site topic; absent only for `status` without a site. */
+  siteKey?: string;
+  calibration?: Record<string, unknown>;
+  command?: { key: GroundCommandKey; value: number };
+}
+export type BridgeInbound = { type: 'ready' } | BridgeRequest;
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
+
+export function validSiteKey(v: unknown): v is string {
+  return typeof v === 'string' && v.length > 0 && v.length <= 128 && SITE_KEY_REGEX.test(v);
+}
+
+/** The calibration fields a save may carry, type-checked; anything else makes the message invalid. */
+export function sanitizeCalibrationInput(v: unknown): Record<string, unknown> | null {
+  if (!isPlainObject(v)) return null;
+  const out: Record<string, unknown> = {};
+  for (const [k, value] of Object.entries(v)) {
+    if ((NUMBER_FIELDS as readonly string[]).includes(k)) {
+      if (value !== null && !(typeof value === 'number' && Number.isFinite(value))) return null;
+      out[k] = value;
+    } else if (k === 'activeProfile') {
+      if (value !== 'factory' && value !== 'field') return null;
+      out[k] = value;
+    } else if (k === 'sensorModel') {
+      if (typeof value !== 'string' || value.length > 32) return null;
+      out[k] = value;
+    } else if (k === 'notes') {
+      if (typeof value !== 'string' || value.length > 1000) return null;
+      out[k] = value;
+    } else if (k === 'zeroDeviationAcknowledged') {
+      if (typeof value !== 'boolean') return null;
+      out[k] = value;
+    } else {
+      return null;
+    }
+  }
+  return out;
+}
+
+/** { key: 'WIRE' | 'CORRECTION', value: finite number within the firmware limits }, exactly. */
+export function sanitizeCommand(v: unknown): { key: GroundCommandKey; value: number } | null {
+  if (!isPlainObject(v)) return null;
+  const keys = Object.keys(v);
+  if (keys.length !== 2 || !keys.includes('key') || !keys.includes('value')) return null;
+  if (v.key !== 'WIRE' && v.key !== 'CORRECTION') return null;
+  const value = v.value;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  const lim = GROUND_COMMAND_LIMITS[v.key];
+  if (value < lim.min || value > lim.max) return null;
+  return { key: v.key, value };
+}
+
+/** Schema check of a message from the dashboard: the parsed message, or null to ignore it. */
+export function parseBridgeMessage(data: unknown): BridgeInbound | null {
+  if (!isPlainObject(data)) return null;
+  try {
+    if (JSON.stringify(data).length > MAX_MESSAGE_CHARS) return null;
+  } catch {
+    return null;
+  }
+  if (data.channel !== BRIDGE_CHANNEL || data.v !== BRIDGE_VERSION) return null;
+  if (data.type === 'ready') return Object.keys(data).length === 3 ? { type: 'ready' } : null;
+  if (data.type !== 'request') return null;
+  const allowed = new Set(['channel', 'v', 'type', 'requestId', 'action', 'siteKey', 'calibration', 'command']);
+  if (!Object.keys(data).every((k) => allowed.has(k))) return null;
+  if (typeof data.requestId !== 'string' || !REQUEST_ID_REGEX.test(data.requestId)) return null;
+  if (!(BRIDGE_ACTIONS as readonly unknown[]).includes(data.action)) return null;
+  const action = data.action as BridgeAction;
+  const base = { type: 'request' as const, requestId: data.requestId, action };
+
+  if (action === 'status' && data.siteKey === undefined) {
+    return data.calibration === undefined && data.command === undefined ? base : null;
+  }
+  if (!validSiteKey(data.siteKey)) return null;
+  const siteKey = data.siteKey;
+  if (action === 'save') {
+    if (data.command !== undefined) return null;
+    const calibration = sanitizeCalibrationInput(data.calibration);
+    return calibration ? { ...base, siteKey, calibration } : null;
+  }
+  if (action === 'command') {
+    if (data.calibration !== undefined) return null;
+    const command = sanitizeCommand(data.command);
+    return command ? { ...base, siteKey, command } : null;
+  }
+  if (data.calibration !== undefined || data.command !== undefined) return null;
+  return { ...base, siteKey };
+}
+
+/** What the API may send back across the channel (its JSON body, filtered to these keys). */
+const RESPONSE_KEYS = [
+  // calibration
+  'siteKey', 'persisted', 'calibration', 'history', 'warnings', 'report', 'reportText', 'canEdit', 'spec',
+  // status / command
+  'broker', 'sites', 'topic', 'siteId', 'siteTopic', 'telemetry', 'telemetryAt', 'status', 'statusAt', 'lastAck',
+  'ok', 'commandId', 'payload', 'sentAt', 'key', 'value',
+  // errors
+  'errors', 'code', 'error', 'message',
+];
+export function filterResponseBody(body: unknown): Record<string, unknown> {
+  if (!isPlainObject(body)) return {};
+  const out: Record<string, unknown> = {};
+  for (const k of RESPONSE_KEYS) if (k in body) out[k] = body[k];
+  return out;
+}
+
+// ─── Live events (Socket.IO → dashboard) ─────────────────────────────────────
+
+const TELEMETRY_NUMBERS = [
+  'water_level_bgl_m', 'temperature_c', 'level_voltage_v', 'temperature_voltage_v', 'depth_m',
+  'wire_length_m', 'correction_m', 'uptime_s', 'cal_count', 'seq', 'signal_csq',
+];
+const TELEMETRY_TEXTS = ['level_status', 'temperature_status', 'fw'];
+const shortText = (v: unknown, max = 48): string | undefined => (typeof v === 'string' && v.length <= max ? v : undefined);
+const finite = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+
+export function filterTelemetry(t: unknown): Record<string, number | string> | null {
+  if (!isPlainObject(t)) return null;
+  const out: Record<string, number | string> = {};
+  for (const k of TELEMETRY_NUMBERS) { const n = finite(t[k]); if (n !== undefined) out[k] = n; }
+  for (const k of TELEMETRY_TEXTS) { const s = shortText(t[k]); if (s !== undefined) out[k] = s; }
+  return out;
+}
+
+function filterAck(a: unknown) {
+  if (!isPlainObject(a)) return null;
+  const key = shortText(a.key, 24);
+  const result = shortText(a.result, 24);
+  if (!key || !result) return null;
+  const out: Record<string, unknown> = { key, result, accepted: a.accepted === true, value: finite(a.value) ?? shortText(a.value) ?? null };
+  const reason = shortText(a.reason, 200);
+  if (reason) out.reason = reason;
+  const cal = finite(a.cal_count);
+  if (cal !== undefined) out.cal_count = cal;
+  return out;
+}
+
+export function filterBroker(b: unknown) {
+  if (!isPlainObject(b)) return null;
+  return {
+    configured: b.configured === true, connected: b.connected === true,
+    state: shortText(b.state, 24) ?? 'unknown', prefix: shortText(b.prefix, 96) ?? '',
+  };
+}
+
+function filterSnapshot(s: unknown) {
+  if (!isPlainObject(s)) return {};
+  return {
+    telemetry: s.telemetry ? filterTelemetry(s.telemetry) : null,
+    telemetryAt: shortText(s.telemetryAt, 40) ?? null,
+    status: s.status === 'online' || s.status === 'offline' ? s.status : null,
+    statusAt: shortText(s.statusAt, 40) ?? null,
+  };
+}
+
+export type LiveEvent = 'telemetry' | 'status' | 'ack' | 'broker';
+
+/** A Socket.IO payload → the fields the dashboard may see, or null to drop it. */
+export function filterLiveEvent(event: LiveEvent, d: unknown): Record<string, unknown> | null {
+  if (event === 'broker') return filterBroker(d);
+  if (!isPlainObject(d) || !validSiteKey(d.siteTopic)) return null;
+  const head = { siteTopic: d.siteTopic, receivedAt: shortText(d.receivedAt, 40) ?? null };
+  if (event === 'telemetry') {
+    const telemetry = filterTelemetry(d.telemetry);
+    return telemetry ? { ...head, retained: d.retained === true, telemetry } : null;
+  }
+  if (event === 'status') {
+    return d.status === 'online' || d.status === 'offline' ? { ...head, retained: d.retained === true, status: d.status } : null;
+  }
+  const ack = filterAck(d.ack);
+  return ack ? { ...head, ack, commandId: shortText(d.commandId, 64) ?? null } : null;
+}
+
+// ─── The wrapper's side ──────────────────────────────────────────────────────
+
+export interface GroundEndpoints {
+  calibration: (siteKey: string) => string;
+  restore: (siteKey: string) => string;
+  status?: (topic?: string) => string;
+  command?: string;
+}
+/** @deprecated name kept for existing imports. */
+export type CalibrationEndpoints = GroundEndpoints;
+
+export type JoinResult = { ok: true; siteTopic: string; snapshot: unknown; broker: unknown } | { ok: false; error: string };
+
+export interface LiveLink {
+  /** socket.emit('joinGroundSite', topic, ack); resolve with the server's ack. */
+  join: (topic: string) => Promise<JoinResult>;
+  leave: () => void;
+}
+
+interface MessageLike { source: unknown; origin: string; data: unknown }
+interface FrameWindow { postMessage: (message: unknown, targetOrigin: string) => void }
+
+export interface BridgeDeps {
+  /** The dashboard iframe's contentWindow (null before it loads). */
+  getFrameWindow: () => FrameWindow | null;
+  apiFetch: (input: string, init?: RequestInit) => Promise<Response>;
+  endpoints: GroundEndpoints;
+  /** UI hints only (the API decides): engineer / admin / super_admin. */
+  canEdit: () => boolean;
+  canCommand?: () => boolean;
+  /** Socket.IO site rooms (omit: `watch` answers LIVE_UNAVAILABLE). */
+  live?: LiveLink;
+}
+
+/** Join with a timeout (a socket that is down never answers). */
+export function joinWithTimeout(emitJoin: (topic: string, ack: (r: JoinResult) => void) => void, topic: string, ms = WATCH_TIMEOUT_MS): Promise<JoinResult> {
+  return new Promise((resolve) => {
+    let done = false;
+    const timer = setTimeout(() => { if (!done) { done = true; resolve({ ok: false, error: 'timeout' }); } }, ms);
+    emitJoin(topic, (r) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(r && typeof r === 'object' ? r : { ok: false, error: 'server_error' });
+    });
+  });
+}
+
+const JOIN_ERRORS: Record<string, string> = {
+  invalid_topic: 'That is not a Ground Monitoring site topic.',
+  unauthorized: 'Your session is not valid for live data; sign in again.',
+  forbidden: 'Ground Monitoring is not enabled for your account.',
+  rate_limited: 'Too many site changes; wait a minute.',
+  timeout: 'The SpaceIoT backend did not answer (live link down?).',
+  not_connected: 'The live link to the SpaceIoT backend is down.',
+};
+
+/**
+ * The wrapper's side of the channel. `onMessage` is the window 'message' listener; `hello` tells the
+ * dashboard the bridge is there (call it on iframe load); `pushLive` / `onLinkChange` forward the
+ * page's Socket.IO events. Messages use targetOrigin '*' because a sandboxed document's origin is
+ * opaque and cannot be named; they go only to the iframe's own window and never carry credentials.
+ */
+export function createGroundMonitoringBridge(deps: BridgeDeps) {
+  let inFlight = 0;
+  let watched: string | null = null;
+  let link: boolean | null = null;
+  const post = (message: Record<string, unknown>) => {
+    const frame = deps.getFrameWindow();
+    if (frame) frame.postMessage({ channel: BRIDGE_CHANNEL, v: BRIDGE_VERSION, ...message }, '*');
+  };
+  const hello = () => {
+    post({ type: 'hello', canEdit: !!deps.canEdit(), canCommand: !!deps.canCommand?.() });
+    if (link !== null) post({ type: 'live', event: 'link', data: { connected: link } });
+  };
+  const reply = (req: BridgeRequest, ok: boolean, status: number, data: Record<string, unknown>) =>
+    post({ type: 'response', requestId: req.requestId, action: req.action, ok, status, data });
+
+  function joinView(r: JoinResult) {
+    if (!r.ok) return null;
+    return { siteTopic: r.siteTopic, snapshot: filterSnapshot(r.snapshot), broker: filterBroker(r.broker) };
+  }
+
+  async function watch(req: BridgeRequest) {
+    if (!deps.live) return reply(req, false, 503, { code: 'LIVE_UNAVAILABLE', error: 'Live data is not available.' });
+    const topic = req.siteKey!;
+    const r = await deps.live.join(topic);
+    if (!r.ok) return reply(req, false, r.error === 'forbidden' ? 403 : r.error === 'invalid_topic' ? 400 : 503, { code: r.error.toUpperCase(), error: JOIN_ERRORS[r.error] ?? 'Live data could not be opened.' });
+    watched = r.siteTopic;
+    reply(req, true, 200, joinView(r)!);
+  }
+
+  async function run(req: BridgeRequest) {
+    if (req.action === 'watch') return watch(req);
+    let url: string;
+    let init: RequestInit;
+    if (req.action === 'status') {
+      if (!deps.endpoints.status) return reply(req, false, 503, { code: 'LIVE_UNAVAILABLE', error: 'Live data is not available.' });
+      url = deps.endpoints.status(req.siteKey);
+      init = { method: 'GET' };
+    } else if (req.action === 'command') {
+      if (!deps.endpoints.command) return reply(req, false, 503, { code: 'LIVE_UNAVAILABLE', error: 'Commands are not available.' });
+      url = deps.endpoints.command;
+      init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ topic: req.siteKey, command: req.command!.key, value: req.command!.value }) };
+    } else {
+      url = req.action === 'restore' ? deps.endpoints.restore(req.siteKey!) : deps.endpoints.calibration(req.siteKey!);
+      init = req.action === 'load'
+        ? { method: 'GET' }
+        : req.action === 'save'
+          ? { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req.calibration) }
+          : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' };
+    }
+    let status = 0;
+    let body: unknown = null;
+    try {
+      const res = await deps.apiFetch(url, init);
+      status = res.status;
+      try { body = await res.json(); } catch { body = null; }
+    } catch {
+      reply(req, false, 0, { code: 'NETWORK_ERROR', error: 'The SpaceIoT API could not be reached.' });
+      return;
+    }
+    reply(req, status >= 200 && status < 300, status, filterResponseBody(body));
+  }
+
+  function onMessage(event: MessageLike) {
+    const frame = deps.getFrameWindow();
+    if (!frame || event.source !== frame || event.origin !== 'null') return;
+    const msg = parseBridgeMessage(event.data);
+    if (!msg) return;
+    if (msg.type === 'ready') { hello(); return; }
+    if (inFlight >= MAX_IN_FLIGHT) {
+      reply(msg, false, 429, { code: 'BRIDGE_BUSY', error: 'Too many requests at once.' });
+      return;
+    }
+    inFlight++;
+    void run(msg).finally(() => { inFlight--; });
+  }
+
+  /** A Socket.IO event for the dashboard; site events only for the watched site. */
+  function pushLive(event: LiveEvent, payload: unknown) {
+    const data = filterLiveEvent(event, payload);
+    if (!data) return;
+    if (event !== 'broker' && data.siteTopic !== watched) return;
+    post({ type: 'live', event, data });
+  }
+
+  /** The page's socket (dis)connected: tell the dashboard; after a reconnect re-join and send a snapshot. */
+  function onLinkChange(connected: boolean) {
+    link = connected;
+    post({ type: 'live', event: 'link', data: { connected } });
+    if (connected && watched && deps.live) {
+      const topic = watched;
+      void deps.live.join(topic).then((r) => {
+        const view = joinView(r);
+        if (view && watched === topic) post({ type: 'live', event: 'snapshot', data: view });
+      });
+    }
+  }
+
+  function dispose() {
+    if (watched && deps.live) deps.live.leave();
+    watched = null;
+  }
+
+  return { onMessage, hello, pushLive, onLinkChange, dispose, get watchedTopic() { return watched; } };
+}
+
+/** The original name, kept for existing callers and tests. */
+export const createCalibrationBridge = createGroundMonitoringBridge;

@@ -1,17 +1,18 @@
 // Test-only runner for public/ground-monitoring/index.html. The page's own inline <script> runs in a
 // node:vm context with:
-//  - a small fake DOM built from the page's markup (ids, classes, values, plain text); an id that is
-//    not in the markup returns null, as in a browser;
-//  - a recording fake of the Paho MQTT client (no socket; tests play the broker's side);
-//  - fake localStorage / sessionStorage, a manual clock (Date + timers) and Math.random() = 0.5.
-// Nothing reaches the network: there is no WebSocket in the context, and fetch() (Google Sheets,
-// Open-Meteo) is a recording fake that tests answer with page.requests[i].respond(...).
-// `location` defaults to the production host without query (control commands locked, GM-01).
+//  - a small fake DOM built from the page's markup (ids, classes, values, plain text, attributes); an id
+//    that is not in the markup returns null, as in a browser;
+//  - fake localStorage / sessionStorage, a manual clock (Date + timers) and Math.random() = 0.5;
+//  - a fake parent window (fakeParent) playing the SpaceIoT app's side of the postMessage bridge.
+// The page has no network access of its own: there is no WebSocket in the context, and fetch() is a
+// recording fake (page.requests) so tests can prove it is never called.
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 
 const HTML_URL = new URL('../../public/ground-monitoring/index.html', import.meta.url);
+const GLT_URL = new URL('../../public/ground-monitoring/glt500t-calibration.js', import.meta.url);
 export const dashboardHtml = () => readFileSync(HTML_URL, 'utf8');
+export const gltModuleSource = () => readFileSync(GLT_URL, 'utf8');
 
 /** The inline dashboard script (the self-hosted vendor <script src> tags in <head> are not part of it). */
 export function inlineScript(html = dashboardHtml()) {
@@ -143,61 +144,6 @@ function makeStorage(initial = {}) {
   };
 }
 
-/** Fake Paho: records clients; tests drive the broker's side (accept, refuse, deliver, drop). */
-function makePaho() {
-  const clients = [];
-  class Client {
-    constructor(host, port, path, clientId) {
-      Object.assign(this, { host, port, path, clientId, connected: false, connectOptions: null, subscriptions: [], sent: [], disconnects: 0 });
-      clients.push(this);
-    }
-    isConnected() { return this.connected; }
-    connect(options) {
-      if (this.connectOptions) throw new Error('AMQJS0011E Invalid state already connected.');
-      this.connectOptions = options;
-    }
-    subscribe(filter, options) {
-      if (!this.connected) throw new Error('AMQJS0011E Invalid state not connected.');
-      this.subscriptions.push({ filter, options });
-    }
-    send(message) {
-      if (!this.connected) throw new Error('AMQJS0011E Invalid state not connected.');
-      this.sent.push({ topic: message.destinationName, payload: message.payloadString });
-    }
-    // Like Paho 1.1: disconnect() throws unless connected, then reports the closed session through
-    // onConnectionLost (errorCode 0).
-    disconnect() {
-      if (!this.connected) throw new Error('AMQJS0011E Invalid state not connected.');
-      this.connected = false;
-      this.disconnects++;
-      this.onConnectionLost?.({ errorCode: 0, errorMessage: 'AMQJS0000I OK.' });
-    }
-    // ---- the broker's side ----
-    acceptConnection() { this.connected = true; this.connectOptions.onSuccess({}); }
-    refuseConnection(errorMessage = 'AMQJS0007E Socket error:undefined.') {
-      this.connectOptions.onFailure({ errorCode: 7, errorMessage });
-    }
-    acceptSubscription() { this.subscriptions.at(-1).options.onSuccess({ grantedQos: [0] }); }
-    refuseSubscription() { this.subscriptions.at(-1).options.onFailure({ errorCode: 128, errorMessage: 'Not authorized' }); }
-    deliver(topic, payload, { retained = false } = {}) {
-      if (!this.connected) throw new Error('deliver() on a client that is not connected');
-      this.onMessageArrived({
-        destinationName: topic,
-        payloadString: typeof payload === 'string' ? payload : JSON.stringify(payload),
-        retained,
-      });
-    }
-    drop(errorMessage = 'AMQJS0008I Socket closed.') {
-      this.connected = false;
-      this.onConnectionLost({ errorCode: 8, errorMessage });
-    }
-  }
-  class Message {
-    constructor(payload) { this.payloadString = payload; this.destinationName = ''; this.qos = 0; }
-  }
-  return { Paho: { Client, Message }, clients };
-}
-
 export const START = Date.UTC(2026, 11, 8, 4, 30, 0);
 
 /** Recording fetch: each call waits until the test answers it. */
@@ -219,18 +165,19 @@ function makeFetch() {
 
 /**
  * Loads the dashboard the way a browser would on page load / refresh / new tab.
- * `localStorage` / `sessionStorage` are string maps (values as the page stores them, i.e. JSON for
- * localStorage). `paho: false` simulates the MQTT library failing to load from the CDN. `html`
- * replaces the page source (e.g. an older version, to prove a test catches a regression).
+ * `parent` (optional) stands in for the SpaceIoT app window around the iframe: an object with
+ * postMessage(message, targetOrigin) — see fakeParent(). Without it the page is top-level (new tab).
+ * `glt500t: false` simulates glt500t-calibration.js failing to load.
+ * `html` replaces the page source (e.g. an older version, to prove a test catches a regression).
  */
 export function loadDashboard({
-  localStorage = {}, sessionStorage = {}, start = START, paho = true, html = dashboardHtml(),
+  localStorage = {}, sessionStorage = {}, start = START, html = dashboardHtml(),
   location = { hostname: 'iot.spaceautotech.com', search: '' },
+  parent = undefined, glt500t = true,
 } = {}) {
   const net = makeFetch();
   const elements = parseElements(html);
   const clock = makeClock(start);
-  const fake = makePaho();
   const local = makeStorage(localStorage);
   const session = makeStorage(sessionStorage);
   const alerts = [];
@@ -272,14 +219,14 @@ export function loadDashboard({
     fetch: net.fetch,
     location,
   };
-  if (paho) sandbox.Paho = fake.Paho;
   sandbox.window = sandbox;
+  sandbox.parent = parent ?? sandbox;
   const context = vm.createContext(sandbox);
+  if (glt500t) vm.runInContext(gltModuleSource(), context, { filename: 'public/ground-monitoring/glt500t-calibration.js' });
   vm.runInContext(inlineScript(html), context, { filename: 'public/ground-monitoring/index.html' });
 
   const page = {
     context,
-    clients: fake.clients,
     alerts,
     local,
     session,
@@ -294,22 +241,66 @@ export function loadDashboard({
     advance: (ms) => clock.advance(ms),
     /** Evaluates an expression inside the page (top-level functions and let/const are visible). */
     run: (code) => vm.runInContext(code, context),
-    fireWindow: (type) => { for (const fn of windowListeners[type] ?? []) fn({}); },
-    get client() { return fake.clients.at(-1); },
-    /** Header pill: the device state when the broker is connected, else the broker state. */
-    get header() { return page.$('conn').textContent; },
-    /** Accepts the latest client's connection and its root/# subscription. */
-    brokerAccepts() {
-      const c = page.client;
-      c.acceptConnection();
-      c.acceptSubscription();
-      return c;
-    },
+    fireWindow: (type, event = {}) => { for (const fn of windowListeners[type] ?? []) fn(event); },
   };
   return page;
 }
 
-/** localStorage entries for saved site profiles (stored as JSON, as the page's `store` does). */
-export function siteProfiles(sites, activeSite = 0) {
-  return { 'gwm.sites': JSON.stringify(sites), 'gwm.activeSite': JSON.stringify(activeSite) };
+/**
+ * The SpaceIoT app window around the dashboard: records what the page posts to it; `reply(page, data)`
+ * delivers a message from it to the page (event.source = this window, event.origin = `origin`).
+ */
+export function fakeParent(origin = 'https://iot.spaceautotech.com') {
+  const parent = {
+    origin,
+    posted: [],
+    postMessage(message, targetOrigin) { parent.posted.push({ message: JSON.parse(JSON.stringify(message)), targetOrigin }); },
+    reply(page, data, { from = parent, fromOrigin = origin } = {}) { page.fireWindow('message', { source: from, origin: fromOrigin, data }); },
+    get requests() { return parent.posted.filter((p) => p.message.type === 'request'); },
+    answered: new Set(),
+    /** Oldest unanswered request for `action` (undefined if none). */
+    pendingRequest(action) { return parent.requests.find((r) => r.message.action === action && !parent.answered.has(r.message.requestId)); },
+    /** Answers the oldest unanswered `action` request as the app would. */
+    answer(page, action, data, { ok = true, status = ok ? 200 : 400 } = {}) {
+      const req = parent.pendingRequest(action);
+      if (!req) throw new Error(`no pending ${action} request`);
+      parent.answered.add(req.message.requestId);
+      parent.reply(page, { channel: 'spaceiot.gm.calibration', v: 1, type: 'response', requestId: req.message.requestId, action, ok, status, data });
+      return req;
+    },
+    /** A Socket.IO event forwarded by the app. */
+    live(page, event, data) { parent.reply(page, { channel: 'spaceiot.gm.calibration', v: 1, type: 'live', event, data }); },
+  };
+  return parent;
 }
+
+export const PREFIX = 'capuf/glt500t';
+export const BROKER_UP = { configured: true, connected: true, state: 'connected', prefix: PREFIX };
+const flushOnce = () => new Promise((resolve) => setImmediate(resolve));
+export async function flush(n = 3) { for (let i = 0; i < n; i++) await flushOnce(); }
+
+/**
+ * Plays the app's side of the start-up handshake: hello → status (broker + sites) → watch (snapshot of
+ * the first site) → GLT500T calibration load (factory defaults unless `calibration` is given).
+ */
+export async function connectApp(page, parent, {
+  canEdit = true, canCommand = true, broker = BROKER_UP, sites = [{ siteTopic: `${PREFIX}/bw3`, siteId: 'bw3', status: 'online', telemetryAt: null }],
+  snapshot = {}, calibration = undefined, persisted = false, link = true,
+} = {}) {
+  parent.reply(page, { channel: 'spaceiot.gm.calibration', v: 1, type: 'hello', canEdit, canCommand });
+  if (link !== null) parent.live(page, 'link', { connected: link });
+  await flush();
+  parent.answer(page, 'status', { broker, sites });
+  await flush();
+  if (!sites.length) return;
+  const siteTopic = sites[0].siteTopic;
+  parent.answer(page, 'watch', { siteTopic, broker, snapshot: { telemetry: null, telemetryAt: null, status: null, statusAt: null, ...snapshot } });
+  await flush();
+  if (calibration !== null && parent.pendingRequest('load')) {
+    const cal = calibration ?? page.run('GLT500T.factoryDefaults()');
+    parent.answer(page, 'load', { siteKey: siteTopic, persisted, calibration: cal, history: [], canEdit });
+    await flush();
+  }
+}
+
+

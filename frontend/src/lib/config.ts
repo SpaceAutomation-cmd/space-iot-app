@@ -117,6 +117,12 @@ export const API_ENDPOINTS = {
   CONTROLLER_RESET_PROVISIONING: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/reset-provisioning`,
   CONTROLLER_REVOKE_PROVISIONING: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/revoke-provisioning`,
   CONTROLLER_BULK_IMPORT: `${API_BASE_URL}/api/controllers/bulk-import`,
+  // Ground Monitoring GLT500T calibration; siteKey = the site's MQTT topic root (one encoded segment).
+  GROUND_CALIBRATION: (siteKey: string) => `${API_BASE_URL}/api/ground-monitoring/calibration/${encodeURIComponent(siteKey)}`,
+  GROUND_CALIBRATION_RESTORE: (siteKey: string) => `${API_BASE_URL}/api/ground-monitoring/calibration/${encodeURIComponent(siteKey)}/restore-factory`,
+  // Ground Monitoring live data (private HiveMQ broker, via the backend) and WIRE / CORRECTION commands.
+  GROUND_STATUS: (topic?: string) => `${API_BASE_URL}/api/ground-monitoring/status${topic ? `?topic=${encodeURIComponent(topic)}` : ''}`,
+  GROUND_COMMAND: `${API_BASE_URL}/api/ground-monitoring/command`,
   // Plug & Approve inbox (engineer / admin / super_admin): devices that bootstrapped with a valid
   // batch token but are not registered yet. Approve registers + arms; reject dismisses.
   CONTROLLER_PENDING: `${API_BASE_URL}/api/controllers/pending`,

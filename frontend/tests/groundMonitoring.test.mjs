@@ -1,25 +1,22 @@
-// SCADA › Ground Monitoring: the static Groundwater Monitor V2 dashboard in
-// public/ground-monitoring/, the authenticated iframe wrapper page, navigation / breadcrumb, and
-// the frame headers (only /ground-monitoring/* may be framed, and only by this origin).
+// SCADA › Ground Monitoring: the GLT500T groundwater SCADA dashboard in public/ground-monitoring/, the
+// authenticated wrapper page and its bridge (lib/groundCalibrationBridge.ts), navigation / breadcrumb,
+// the frame headers (only /ground-monitoring/* may be framed, and only by this origin) and the dashboard
+// sandbox: no allow-same-origin, no network access (connect-src 'none'), no third-party scripts.
+// The dashboard runs in a vm with the real page script; the SpaceIoT app's side of the postMessage
+// channel is played by fakeParent() (status / watch / command answers, Socket.IO 'live' events).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { loadDashboard, siteProfiles } from './helpers/groundMonitoringPage.mjs';
+import './helpers/tsResolve.mjs';
+import {
+  loadDashboard, fakeParent, connectApp, flush, dashboardHtml, inlineScript, PREFIX, BROKER_UP,
+} from './helpers/groundMonitoringPage.mjs';
 
 const src = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const require = createRequire(import.meta.url);
-const MIN = 60_000;
-const SITES = [
-  { name: 'Borewell 3 — Plant North', topic: 'spaceauto/gw/bw3' },
-  { name: 'Borewell 7 — Field East', topic: 'spaceauto/gw/bw7' },
-];
-const telemetry = (extra = {}) => ({
-  csq: 18, uptime_s: 3600, firmware: '2.3.1', interval_minutes: 60, schedule_mode: 'interval',
-  config_committed: true, wire_length_m: 30, correction_m: 0.25, level_voltage_v: 1.2,
-  measurement_valid: true, water_level_bgl_m: 12.5, ...extra,
-});
-const flush = () => new Promise((resolve) => setImmediate(resolve));
+const CH = 'spaceiot.gm.calibration';
+const APP = 'https://iot.spaceautotech.com';
 
 describe('Ground Monitoring', () => {
   test('the dashboard is served from its own public folder', () => {
@@ -30,14 +27,14 @@ describe('Ground Monitoring', () => {
     assert.match(html, /<title>[^<]+<\/title>/);
   });
 
-  test('authenticated wrapper page: Ground Monitoring module, titled iframe, open-in-new-tab action', () => {
+  test('authenticated wrapper page: Ground Monitoring module, titled iframe, fullscreen (no bare new-tab link)', () => {
     const page = src('../src/app/scada/ground-monitoring/page.tsx');
-    assert.match(page, /const GROUND_MONITORING_SRC = `\/ground-monitoring\/index\.html\$\{CONTROLS_DEMO \? '\?controls=demo' : ''\}`/);
-    assert.match(page, /const CONTROLS_DEMO = process\.env\.NEXT_PUBLIC_GROUND_MONITORING_CONTROLS === 'true'/);
+    assert.match(page, /const GROUND_MONITORING_SRC = '\/ground-monitoring\/index\.html';/);
     assert.match(page, /<RoleGuard permission="scada" subpage="ground_monitoring" showDenied>/);
     assert.match(page, /<iframe\s+src=\{GROUND_MONITORING_SRC\}\s+title="Ground Monitoring"/);
-    assert.match(page, /href=\{GROUND_MONITORING_SRC\}\s+target="_blank"\s+rel="noopener noreferrer"/);
-    assert.match(page, /Open Fullscreen \/ New Tab/);
+    assert.match(page, /requestFullscreen/);
+    assert.doesNotMatch(page, /target="_blank"/, 'a new tab would have no app bridge and show no data');
+    assert.doesNotMatch(page, /NEXT_PUBLIC_GROUND_MONITORING_CONTROLS|controls=demo/, 'the public-broker demo switch is gone');
   });
 
   test('sidebar item under SCADA and SCADA › Ground Monitoring breadcrumb', () => {
@@ -80,383 +77,6 @@ describe('Ground Monitoring', () => {
 
 // The dashboard's own inline script runs in node:vm (tests/helpers/groundMonitoringPage.mjs) with a
 // fake Paho client: the tests play the broker and the controller. No broker or device is contacted.
-describe('Ground Monitoring dashboard: MQTT auto-connect', () => {
-  test('page load connects to the active saved site profile without any click', () => {
-    const page = loadDashboard({ localStorage: siteProfiles(SITES, 1) });
-    assert.equal(page.run('typeof WebSocket'), 'undefined', 'the test context has no real socket');
-    assert.equal(page.clients.length, 1, 'one MQTT client created on load');
-    const client = page.client;
-    assert.equal(client.host, 'broker.emqx.io');
-    assert.equal(client.port, 8084);
-    assert.equal(client.path, '/mqtt');
-    assert.equal(client.connectOptions.useSSL, true);
-    assert.equal(page.header, 'Connecting…', 'header shows the broker state while it connects');
-    assert.equal(page.$('connCal').textContent, 'Connecting…');
-    assert.match(page.$('connect').innerHTML, /Disconnect$/, 'Field Calibration offers Disconnect');
-
-    client.acceptConnection();
-    assert.deepEqual(client.subscriptions.map((s) => s.filter), ['spaceauto/gw/bw7/#'], "the saved site's topic root");
-    client.acceptSubscription();
-    assert.equal(page.header, 'Checking device…', 'broker connected, device not heard yet');
-    assert.equal(page.$('connCal').textContent, 'Connected to broker');
-
-    // What the broker replays on subscribe: retained status (with the active config) and telemetry.
-    client.deliver('spaceauto/gw/bw7/status', { state: 'online', config: { interval_minutes: 60, wire_length_m: 30, correction_m: 0.25 } }, { retained: true });
-    client.deliver('spaceauto/gw/bw7/telemetry', telemetry(), { retained: true });
-    assert.equal(page.header, 'Device Online');
-    assert.equal(page.$('conn').className, 'status good');
-    assert.equal(page.$('csqText').textContent, 'CSQ 18 · -77 dBm', 'signal (dBm) filled in from the retained telemetry');
-    assert.equal(page.$('sig').classList.contains('stale'), false);
-    assert.equal(page.$('active').textContent, 'Every 60 minute(s) · Wire 30.000 m · Correction 0.250 m', 'active field configuration filled in');
-    assert.deepEqual(page.alerts, [], 'automatic connection never raises an alert');
-  });
-
-  test('the active configuration also fills in from telemetry alone', () => {
-    const page = loadDashboard({ localStorage: siteProfiles(SITES, 0) });
-    page.brokerAccepts().deliver('spaceauto/gw/bw3/telemetry', telemetry({ csq: 25 }));
-    assert.equal(page.$('csqText').textContent, 'CSQ 25 · -63 dBm');
-    assert.equal(page.$('active').textContent, 'Every 60 min · Wire 30.000 m · Correction 0.250 m');
-    assert.equal(page.header, 'Device Online');
-  });
-
-  test('refresh, returning to the page and a new tab connect again; Disconnect pauses that for its own tab only', () => {
-    const local = siteProfiles(SITES, 0);
-    const first = loadDashboard({ localStorage: local });
-    first.brokerAccepts();
-    first.$('connect').click();
-    assert.equal(first.client.connected, false, 'Disconnect closes the session');
-    assert.equal(first.header, 'Disconnected');
-    assert.equal(first.session.dump()['gwm.manualDisconnect'], '1');
-    assert.match(first.$('connect').innerHTML, /Connect$/);
-    first.advance(10 * MIN);
-    assert.equal(first.clients.length, 1, 'no automatic reconnect after a manual Disconnect');
-
-    // Same tab reloaded (sessionStorage survives): stays disconnected, and so does a site switch.
-    const reloaded = loadDashboard({ localStorage: local, sessionStorage: first.session.dump() });
-    assert.equal(reloaded.clients.length, 0);
-    assert.equal(reloaded.header, 'Disconnected');
-    assert.match(reloaded.$('deviceStatus').textContent, /paused in this browser tab/);
-    reloaded.$('siteSelect').value = '1';
-    reloaded.$('siteSelect').dispatch('change');
-    assert.equal(reloaded.clients.length, 0);
-    reloaded.$('connect').click();
-    assert.equal(reloaded.clients.length, 1, 'Connect resumes');
-    assert.equal(reloaded.session.dump()['gwm.manualDisconnect'], undefined, 'and clears the pause');
-
-    // A new tab (fresh sessionStorage), or the page opened again later, connects on its own.
-    const newTab = loadDashboard({ localStorage: local });
-    assert.equal(newTab.clients.length, 1);
-  });
-
-  test('switching the site in the header connects to that site and clears the previous controller', () => {
-    const page = loadDashboard({ localStorage: siteProfiles(SITES, 0) });
-    const bw3 = page.brokerAccepts();
-    bw3.deliver('spaceauto/gw/bw3/telemetry', telemetry({ csq: 20 }));
-    assert.equal(page.header, 'Device Online');
-
-    page.$('siteSelect').value = '1';
-    page.$('siteSelect').dispatch('change');
-    assert.equal(bw3.disconnects, 1, 'previous session closed');
-    assert.equal(page.clients.length, 2);
-    assert.equal(page.header, 'Connecting…');
-    assert.equal(page.$('csqText').textContent, 'Signal —', "previous site's signal cleared");
-    assert.equal(page.$('active').textContent, 'Waiting for device confirmation');
-    assert.equal(page.local.dump()['gwm.activeSite'], '1');
-    page.brokerAccepts();
-    assert.deepEqual(page.client.subscriptions.map((s) => s.filter), ['spaceauto/gw/bw7/#']);
-    assert.equal(page.header, 'Checking device…', 'device state starts again for the new site');
-  });
-
-  test('a connection that completes after a site switch is closed and ignored', () => {
-    const page = loadDashboard({ localStorage: siteProfiles(SITES, 0) });
-    const stale = page.client;
-    page.$('siteSelect').value = '1';
-    page.$('siteSelect').dispatch('change');
-    stale.acceptConnection();
-    assert.equal(stale.connected, false, 'late session disconnected');
-    assert.equal(stale.subscriptions.length, 0, 'and never subscribed');
-    assert.equal(page.header, 'Connecting…', 'the new site is still connecting');
-  });
-
-  test('saving a site profile connects to its topic; deleting one falls back to the first site', () => {
-    const page = loadDashboard({ localStorage: siteProfiles(SITES, 1) });
-    page.brokerAccepts();
-    page.$('siteName').value = 'Borewell 9';
-    page.$('topic').value = 'spaceauto/gw/bw9/';
-    page.$('topic').dispatch('input');
-    assert.match(page.$('connect').innerHTML, /Connect$/, 'an edited topic offers Connect to it');
-    page.$('saveSite').click();
-    assert.equal(JSON.parse(page.local.dump()['gwm.sites']).at(-1).topic, 'spaceauto/gw/bw9');
-    page.brokerAccepts();
-    assert.deepEqual(page.client.subscriptions.map((s) => s.filter), ['spaceauto/gw/bw9/#']);
-    page.$('deleteSite').click();
-    page.brokerAccepts();
-    assert.deepEqual(page.client.subscriptions.map((s) => s.filter), ['spaceauto/gw/bw3/#']);
-    assert.equal(page.$('siteNameHdr').textContent, SITES[0].name);
-  });
-
-  test('a dropped WebSocket reconnects with exponential backoff (2 s doubling to a 60 s cap), without alerts', () => {
-    const page = loadDashboard({ localStorage: siteProfiles(SITES, 0) });
-    page.brokerAccepts().drop();
-    assert.equal(page.header, 'Reconnecting…');
-    assert.equal(page.$('connCal').textContent, 'Reconnecting in 2 s');
-    page.advance(1999);
-    assert.equal(page.clients.length, 1);
-    page.advance(1);
-    assert.equal(page.clients.length, 2, 'retried after 2 s');
-
-    for (const seconds of [4, 8, 16, 32, 60, 60]) {
-      page.client.refuseConnection();
-      assert.equal(page.$('connCal').textContent, `Reconnecting in ${seconds} s`);
-      const before = page.clients.length;
-      page.advance(seconds * 1000);
-      assert.equal(page.clients.length, before + 1);
-    }
-    page.brokerAccepts();
-    assert.deepEqual(page.client.subscriptions.map((s) => s.filter), ['spaceauto/gw/bw3/#'], 'same topic after reconnecting');
-    page.client.drop();
-    assert.equal(page.$('connCal').textContent, 'Reconnecting in 2 s', 'backoff resets after a good connection');
-    page.fireWindow('online');
-    assert.equal(page.clients.length, 9, 'browser back online: retry at once');
-    assert.deepEqual(page.alerts, []);
-  });
-
-  test('backoffDelay doubles from 2 s, is capped at 60 s and has ±15 % jitter', () => {
-    const page = loadDashboard();
-    assert.equal(page.run('backoffDelay(0,0.5)'), 2000);
-    assert.equal(page.run('backoffDelay(1,0.5)'), 4000);
-    assert.equal(page.run('backoffDelay(4,0.5)'), 32000);
-    assert.equal(page.run('backoffDelay(5,0.5)'), 60000);
-    assert.equal(page.run('backoffDelay(0,0)'), 1700);
-    assert.equal(page.run('backoffDelay(0,1)'), 2300);
-    assert.equal(page.run('backoffDelay(50,1)'), 60000);
-  });
-
-  test('a missing MQTT library is reported in the header, without an alert on page load', () => {
-    const page = loadDashboard({ paho: false });
-    assert.equal(page.header, 'MQTT unavailable');
-    assert.equal(page.$('conn').className, 'status bad');
-    assert.deepEqual(page.alerts, []);
-  });
-});
-
-describe('Ground Monitoring dashboard: controller online / offline', () => {
-  const connected = (opts = {}) => {
-    const page = loadDashboard({ localStorage: siteProfiles(SITES, 0), ...opts });
-    return { page, client: page.brokerAccepts() };
-  };
-  const T = (s) => `spaceauto/gw/bw3${s}`;
-
-  test('the MQTT last will ("offline" on the status topic) marks the controller Offline at once', () => {
-    const { page, client } = connected();
-    client.deliver(T('/telemetry'), telemetry());
-    assert.equal(page.header, 'Device Online');
-    assert.match(page.$('conn').title, /^Live telemetry received/);
-
-    client.deliver(T('/status'), 'offline');
-    assert.equal(page.header, 'Device Offline');
-    assert.equal(page.$('conn').className, 'status bad');
-    assert.equal(page.$('sig').classList.contains('stale'), true, 'signal dimmed');
-    assert.equal(page.$('connCal').textContent, 'Connected to broker', 'the broker link itself is fine');
-    assert.match(page.$('deviceStatus').textContent, /Field controller is offline/);
-
-    client.deliver(T('/telemetry'), telemetry());
-    assert.equal(page.header, 'Device Online', 'live telemetry after the last will: back online');
-  });
-
-  test('a broker reconnect replaying the retained last will does not undo a live "offline"', () => {
-    const { page, client } = connected();
-    client.deliver(T('/telemetry'), telemetry());
-    page.advance(5 * MIN);
-    client.deliver(T('/status'), 'offline');
-    client.drop();
-    page.advance(2000);
-    const again = page.brokerAccepts();
-    again.deliver(T('/status'), 'offline', { retained: true });
-    assert.equal(page.header, 'Device Offline');
-  });
-
-  test('status payloads: plain text, JSON strings/booleans and JSON objects', () => {
-    const { page, client } = connected();
-    const cases = [
-      ['online', 'Device Online'], ['OFFLINE', 'Device Offline'], ['"online"', 'Device Online'],
-      ['{"online":false}', 'Device Offline'], ['{"connected":true}', 'Device Online'],
-      ['{"status":"disconnected"}', 'Device Offline'], ['{"state":"online","rssi":-70}', 'Device Online'],
-      ['false', 'Device Offline'], ['1', 'Device Online'],
-    ];
-    for (const [payload, expected] of cases) {
-      client.deliver(T('/status'), payload);
-      assert.equal(page.header, expected, payload);
-    }
-    client.deliver(T('/online'), 'offline');
-    assert.equal(page.header, 'Device Offline', 'ROOT/online is read as a status topic too');
-  });
-
-  test('a retained "offline" (controller stopped before the page opened) wins over retained telemetry', () => {
-    const { page, client } = connected();
-    client.deliver(T('/status'), 'offline', { retained: true });
-    client.deliver(T('/telemetry'), telemetry({ level_voltage_v: 2.9 }), { retained: true });
-    assert.equal(page.header, 'Device Offline');
-    assert.equal(page.$('csqText').textContent, 'CSQ 18 · -77 dBm', 'last known signal still shown');
-    assert.equal(page.$('sig').classList.contains('stale'), true, 'but dimmed');
-    assert.match(page.$('active').textContent, /^Every 60 min/, 'last known configuration still shown');
-    assert.doesNotMatch(page.$('alarmList').innerHTML, /Live probe voltage/, 'retained data never raises a live alarm');
-    assert.match(page.$('devLast').textContent, /retained/);
-  });
-
-  test('an hourly controller stays Online between readings and goes Offline once the window passes', () => {
-    const { page, client } = connected();
-    client.deliver(T('/telemetry'), telemetry({ interval_minutes: 60 }));
-    page.advance(45 * MIN);
-    assert.equal(page.header, 'Device Online', 'sleeping between scheduled readings is not offline');
-    assert.match(page.$('conn').title, /^Between scheduled reports: last controller message 45 min ago \(limit 75 min\)/);
-    page.advance(29 * MIN);
-    assert.equal(page.header, 'Device Online', '74 min');
-    page.advance(2 * MIN);
-    assert.equal(page.header, 'Device Offline', '76 min: past the 60 min + 15 min window');
-    assert.match(page.$('conn').title, /^No controller message for 76 min \(limit 75 min\)/);
-    assert.equal(page.$('connCal').textContent, 'Connected to broker');
-
-    client.deliver(T('/telemetry'), telemetry({ interval_minutes: 60 }));
-    assert.equal(page.header, 'Device Online');
-  });
-
-  test('a short schedule uses a short window (5 min interval → 10 min limit)', () => {
-    const { page, client } = connected();
-    client.deliver(T('/telemetry'), telemetry({ interval_minutes: 5 }));
-    page.advance(9 * MIN);
-    assert.equal(page.header, 'Device Online');
-    page.advance(2 * MIN);
-    assert.equal(page.header, 'Device Offline');
-  });
-
-  test('nothing heard: Checking device… for one reporting window, then Offline', () => {
-    const { page } = connected();
-    assert.equal(page.header, 'Checking device…');
-    page.advance(74 * MIN);
-    assert.equal(page.header, 'Checking device…');
-    page.advance(2 * MIN);
-    assert.equal(page.header, 'Device Offline');
-    assert.match(page.$('conn').title, /^No controller message during 76 min of listening/);
-  });
-
-  test('a retained "online" alone holds only until the window passes without a single message', () => {
-    const { page, client } = connected();
-    client.deliver(T('/status'), 'online', { retained: true });
-    assert.equal(page.header, 'Device Online');
-    page.advance(76 * MIN);
-    assert.equal(page.header, 'Device Offline');
-  });
-
-  test('while the broker link is down the header shows Reconnecting…, then the device again', () => {
-    const { page, client } = connected();
-    client.deliver(T('/telemetry'), telemetry());
-    client.drop();
-    assert.equal(page.header, 'Reconnecting…', 'not "Device Offline": the dashboard cannot see the device');
-    page.advance(2000);
-    page.brokerAccepts();
-    assert.equal(page.header, 'Device Online', 'recent evidence still holds after reconnecting');
-  });
-
-  test('echoes of our own commands are not controller activity; commands use the auto-connected session', () => {
-    const { page, client } = connected();
-    page.$('readNow').click();
-    assert.deepEqual(client.sent, [{ topic: T('/calibration/cmd'), payload: 'READ_NOW=1' }]);
-    client.deliver(T('/calibration/cmd'), 'READ_NOW=1');
-    assert.equal(page.header, 'Checking device…');
-    assert.doesNotMatch(page.$('deviceStatus').textContent, /non-JSON/);
-  });
-
-  test('retained command replies are shown but not acted on', () => {
-    const { page, client } = connected();
-    client.deliver(T('/calibration/ack'), { state: 'rebooting' }, { retained: true });
-    assert.equal(page.$('controlState').textContent, 'No action sent');
-    client.deliver(T('/calibration/ack'), { state: 'rebooting' });
-    assert.match(page.$('controlState').textContent, /restarting/);
-  });
-
-  test('pure helpers: reporting window, status parsing, device timestamps and the liveness decision', () => {
-    const page = loadDashboard();
-    const now = page.now();
-    assert.equal(page.run('expectedGapMs(60)'), 75 * MIN);
-    assert.equal(page.run('expectedGapMs(1)'), 6 * MIN);
-    assert.equal(page.run('expectedGapMs(1440)'), 30 * 60 * MIN);
-    assert.equal(page.run('expectedGapMs(undefined)'), 75 * MIN);
-
-    const status = (p) => page.run(`(r => [r.state, r.data === null ? null : typeof r.data])(readStatusPayload(${JSON.stringify(p)}))`).join('|');
-    assert.equal(status('online'), 'online|');
-    assert.equal(status(' Offline \n'), 'offline|');
-    assert.equal(status('{"state":"offline"}'), 'offline|object');
-    assert.equal(status('{"config":{"interval_minutes":30}}'), '|object');
-    assert.equal(status('rebooting'), '|');
-
-    assert.equal(page.run(`deviceTimestamp({ts:${Math.floor(now / 1000) - 60}}, ${now})`), (Math.floor(now / 1000) - 60) * 1000);
-    assert.equal(page.run(`deviceTimestamp({timestamp:'2026-12-08T04:00:00Z'}, ${now})`), Date.UTC(2026, 11, 8, 4, 0));
-    assert.equal(page.run(`deviceTimestamp({uptime_s:50, ts:50}, ${now})`), null, 'uptime-like numbers are not times');
-    assert.equal(page.run(`deviceTimestamp({ts:${now + 60 * MIN}}, ${now})`), null, 'far-future clocks are ignored');
-
-    const decide = (s) => page.run(`(r => r.state + '/' + r.reason)(deviceLiveness(${JSON.stringify(s)}, ${now}))`);
-    const iv = { intervalMin: 60 };
-    assert.equal(decide({ ...iv, status: 'offline', statusAt: 0 }), 'offline/lwt', 'retained last will');
-    assert.equal(decide({ ...iv, status: 'offline', statusAt: 0, lastLiveAt: now - 1000 }), 'online/live', 'live message after a retained last will');
-    assert.equal(decide({ ...iv, status: 'offline', statusAt: now - 1000, lastLiveAt: now - 5000 }), 'offline/lwt', 'last will after the last message');
-    assert.equal(decide({ ...iv, lastLiveAt: now - 10_000 }), 'online/live');
-    assert.equal(decide({ ...iv, lastLiveAt: now - 20 * MIN }), 'online/idle');
-    assert.equal(decide({ ...iv, lastLiveAt: now - 80 * MIN }), 'offline/stale');
-    assert.equal(decide({ ...iv, status: 'online', statusAt: 0, watchSince: now - 10 * MIN }), 'online/status');
-    assert.equal(decide({ ...iv, status: 'online', statusAt: 0, watchSince: now - 80 * MIN }), 'offline/silent');
-    assert.equal(decide({ ...iv, retainedTs: now - 10 * MIN, watchSince: now }), 'online/retained');
-    assert.equal(decide({ ...iv, retainedTs: now - 3 * 60 * MIN, watchSince: now }), 'offline/stale');
-    assert.equal(decide({ ...iv, watchSince: now - MIN }), 'unknown/waiting');
-    assert.equal(decide({ ...iv, watchSince: now - 80 * MIN }), 'offline/silent');
-    assert.equal(decide({ intervalMin: 1440, lastLiveAt: now - 20 * 60 * MIN }), 'online/idle', 'daily schedule');
-  });
-});
-
-describe('Ground Monitoring dashboard: existing features still work', () => {
-  test('Google Sheets history loads on start and drives the period stats and the dry-run alarm', async () => {
-    const page = loadDashboard({ localStorage: siteProfiles(SITES, 0) });
-    // GM-02: a plain fetch (no <script> injected), without credentials.
-    assert.equal(page.body.children.filter((el) => el.tagName === 'SCRIPT').length, 0, 'no remote <script> tag');
-    const sheet = page.requests.find((r) => r.url.startsWith('https://script.google.com/macros/s/'));
-    assert.ok(sheet, 'fetch to the Apps Script endpoint');
-    assert.equal(new URL(sheet.url).searchParams.get('callback'), null, 'no JSONP callback');
-    assert.equal(sheet.init.credentials, 'omit');
-    sheet.respond({
-      ok: true,
-      readings: [
-        { timestamp: '2026-12-08T02:30:00Z', date: '08/12/2026', time: '08:00', level_voltage_v: '1.21', water_level_bgl_m: '12.100', temperature_voltage_v: '0.5', temperature_c: '26.0', status: 'valid' },
-        { timestamp: '2026-12-08T03:30:00Z', date: '08/12/2026', time: '09:00', level_voltage_v: '1.20', water_level_bgl_m: '12.500', temperature_voltage_v: '0.5', temperature_c: '26.4', status: 'valid' },
-      ],
-    });
-    await flush();
-    await flush();
-    await flush();
-    assert.equal(page.$('historyCount').textContent, 'Showing 2 of 2 records');
-    assert.equal(page.$('bgl').textContent, '12.500 m');
-    assert.equal(page.$('statMax').textContent, '12.500 m');
-
-    page.$('threshold').value = '12.2';
-    page.$('threshold').dispatch('change');
-    assert.equal(page.$('alarmBanner').classList.contains('hidden'), false, 'dry-run alarm raised');
-    assert.match(page.$('alarmList').innerHTML, /Latest saved BGL 12\.500 m exceeds the 12\.2 m dry-run limit/);
-    assert.equal(page.local.dump()['gwm.threshold'], '"12.2"');
-
-    page.brokerAccepts().deliver('spaceauto/gw/bw3/telemetry', telemetry({ water_level_bgl_m: 13 }));
-    assert.match(page.$('alarmList').innerHTML, /Live BGL 13\.000 m exceeds the 12\.2 m dry-run limit/, 'live telemetry still feeds the alarm');
-  });
-
-  test('report, export and site controls are still on the page', () => {
-    const page = loadDashboard();
-    for (const id of ['presetChips', 'applyCustom', 'applyDays', 'csv', 'pdf', 'refresh', 'threshold', 'alarmMute', 'saveSite', 'deleteSite', 'siteSelect']) {
-      assert.ok(page.$(id), id);
-    }
-    assert.equal(typeof page.$('csv').onclick, 'function');
-    assert.equal(typeof page.$('pdf').onclick, 'function');
-  });
-});
-
-// ─── Audit Fix Batch B: GM-01 / GM-02 ─────────────────────────────────────────
 
 describe('GM-02 — the dashboard never shares the app origin', () => {
   const page = src('../src/app/scada/ground-monitoring/page.tsx');
@@ -480,83 +100,391 @@ describe('GM-02 — the dashboard never shares the app origin', () => {
     assert.doesNotMatch(GROUND_MONITORING_CSP, /allow-same-origin/);
   });
 
-  test('dashboard CSP: self-hosted scripts only, network limited to the broker, Apps Script and Open-Meteo', () => {
+  test('dashboard CSP: self-hosted scripts only and no network access at all (connect-src none)', () => {
     const { GROUND_MONITORING_CSP } = require('../next.config.js');
     const d = Object.fromEntries(GROUND_MONITORING_CSP.split('; ').map((x) => { const [k, ...v] = x.split(' '); return [k, v]; }));
     assert.deepEqual(d['default-src'], ["'none'"]);
     assert.deepEqual(d['script-src'], ["'self'", "'unsafe-inline'"]);
     assert.deepEqual(d['object-src'], ["'none'"]);
-    assert.deepEqual(d['connect-src'].sort(), [
-      'https://api.open-meteo.com', 'https://geocoding-api.open-meteo.com', 'https://script.google.com',
-      'https://script.googleusercontent.com', 'wss://broker.emqx.io:8084',
-    ]);
+    assert.deepEqual(d['connect-src'], ["'none'"]);
+    assert.doesNotMatch(GROUND_MONITORING_CSP, /emqx|script\.google|open-meteo/);
   });
 
-  test('Paho and Chart.js are self-hosted; no third-party <script src>, no JSONP', () => {
-    const html = src('../public/ground-monitoring/index.html');
+  test('only the self-hosted calibration module is loaded: no CDN, no MQTT client, no vendor bundle', () => {
+    const html = dashboardHtml();
     const srcs = [...html.matchAll(/<script[^>]*\ssrc="([^"]+)"/g)].map((m) => m[1]);
-    assert.deepEqual(srcs, ['/ground-monitoring/vendor/paho-mqtt-1.1.0.min.js', '/ground-monitoring/vendor/chart-4.4.1.umd.js']);
+    assert.deepEqual(srcs, ['/ground-monitoring/glt500t-calibration.js']);
     for (const s of srcs) assert.ok(existsSync(new URL(`../public${s}`, import.meta.url)), s);
-    assert.doesNotMatch(html, /cdnjs|jsdelivr|unpkg/);
+    assert.doesNotMatch(html, /cdnjs|jsdelivr|unpkg|googleapis|gstatic/);
     assert.doesNotMatch(html, /createElement\(['"]script['"]\)/);
-    assert.doesNotMatch(html, /callback=/);
+    assert.equal(existsSync(new URL('../public/ground-monitoring/vendor', import.meta.url)), false, 'Paho / Chart.js bundles removed');
   });
 
-  test('a JSONP-wrapped Sheets answer is parsed as data, never executed', () => {
-    const page = loadDashboard();
-    assert.equal(page.run(`parseSheetResponse('{"ok":true,"readings":[]}').ok`), true);
-    assert.equal(page.run(`parseSheetResponse('gwmcb_1({"ok":true,"readings":[1]});').readings.length`), 1);
-    page.run('globalThis.__ran = false');
-    assert.throws(() => page.run(`parseSheetResponse('__ran = true')`), /Unexpected response/);
-    assert.equal(page.run('globalThis.__ran'), false);
-  });
-
-  test('a failed Sheets request is shown in the history table', async () => {
-    const page = loadDashboard({ localStorage: siteProfiles(SITES, 0) });
-    page.requests.find((r) => r.url.startsWith('https://script.google.com/')).respond('oops', { status: 500 });
-    await flush(); await flush();
-    assert.match(page.$('history').innerHTML, /Could not load Google Sheets: Google Sheets answered 500/);
+  test('the page has no network code and no public broker: no fetch, WebSocket, XHR, EventSource, Paho or emqx', () => {
+    const html = dashboardHtml();
+    const code = inlineScript(html).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    assert.doesNotMatch(code, /\bfetch\(|WebSocket|XMLHttpRequest|EventSource|sendBeacon|Paho|importScripts/);
+    assert.doesNotMatch(html, /broker\.emqx\.io|brokerWarning|controls=demo/);
+    assert.doesNotMatch(code, /localStorage|sessionStorage|getAccessToken|Authorization|Bearer|password/i);
   });
 });
 
-describe('GM-01 — public broker: warning and locked controls', () => {
-  const GATED = ['air', 'applyWire', 'applyCorrection', 'commit', 'pressure', 'syncPressure', 'reboot', 'otaStart'];
+// ─── The dashboard (vm) ──────────────────────────────────────────────────────
 
-  test('a warning banner names the unauthenticated public broker', () => {
+const SITE = `${PREFIX}/bw3`;
+const T = (extra = {}) => ({
+  water_level_bgl_m: 18.42, temperature_c: 27.1, level_voltage_v: 1.234, temperature_voltage_v: 0.745, depth_m: 50,
+  wire_length_m: 52, correction_m: 0.15, uptime_s: 3600, level_status: 'OK', temperature_status: 'OK',
+  cal_count: 3, seq: 120, signal_csq: 21, fw: '2.0.1', ...extra,
+});
+async function inApp(opts = {}) {
+  const parent = fakeParent(APP);
+  const page = loadDashboard({ parent });
+  await connectApp(page, parent, { snapshot: { status: 'online', telemetry: T(), telemetryAt: new Date(page.now()).toISOString() }, ...opts });
+  return { page, parent };
+}
+const tele = (page, parent, extra = {}, site = SITE) => parent.live(page, 'telemetry', { siteTopic: site, retained: false, telemetry: T(extra) });
+
+describe('dashboard ↔ app bridge', () => {
+  test('in its own tab (no app around it) it says so and shows no data', () => {
     const page = loadDashboard();
-    assert.match(src('../public/ground-monitoring/index.html'), /<div class="broker-warning" id="brokerWarning" role="alert">[\s\S]*Unauthenticated public MQTT broker/);
-    assert.match(page.$('controlsNote').textContent, /disabled/);
+    assert.equal(page.$('standalone').classList.contains('hidden'), false);
+    assert.equal(page.$('lampBrokerText').textContent, 'No app');
+    assert.equal(page.$('kBgl').textContent, '—');
+    assert.equal(page.requests.length, 0);
   });
 
-  test('by default calibration, configuration, restart and OTA buttons are locked and send() refuses them', () => {
-    const page = loadDashboard({ localStorage: siteProfiles(SITES, 0) });
-    const client = page.brokerAccepts();
-    for (const id of GATED) assert.equal(page.$(id).disabled, true, id);
-    for (const cmd of ['AIR_CAL=1', 'REBOOT=1', 'OTA_REQUEST=1', 'OTA_BEGIN=1,abc,mac', 'INTERVAL=60,30.000,0.000', 'ATM_PA=101325.0', 'WIRE=30.000']) {
-      assert.equal(page.run(`send(${JSON.stringify(cmd)})`), false, cmd);
+  test('inside the app: ready (no data) → hello → status → watch + calibration load, all to the pinned origin', async () => {
+    const parent = fakeParent(APP);
+    const page = loadDashboard({ parent });
+    assert.deepEqual(parent.posted, [{ message: { channel: CH, v: 1, type: 'ready' }, targetOrigin: '*' }]);
+    page.advance(6000);
+    assert.equal(page.$('standalone').classList.contains('hidden'), false, 'no hello yet');
+    await connectApp(page, parent);
+    const actions = parent.requests.map((r) => `${r.message.action}:${r.message.siteKey ?? ''}`);
+    assert.deepEqual(actions.sort(), ['load:capuf/glt500t/bw3', 'status:', 'watch:capuf/glt500t/bw3']);
+    assert.ok(parent.requests.every((r) => r.targetOrigin === APP));
+    assert.equal(page.$('siteSelect').value, SITE);
+    assert.equal(page.$('lampBrokerText').textContent, 'Connected');
+    assert.equal(page.requests.length, 0, 'the page itself never used the network');
+  });
+
+  test('messages from another window or origin, off-channel, or before hello are ignored', async () => {
+    const parent = fakeParent(APP);
+    const page = loadDashboard({ parent, location: { hostname: 'iot.spaceautotech.com', search: '', origin: APP } });
+    parent.live(page, 'telemetry', { siteTopic: SITE, telemetry: T() });
+    parent.reply(page, { channel: CH, v: 1, type: 'hello', canEdit: true, canCommand: true }, { from: { postMessage() {} } });
+    parent.reply(page, { channel: CH, v: 1, type: 'hello', canEdit: true, canCommand: true }, { fromOrigin: 'https://evil.example' });
+    parent.reply(page, { channel: 'x', v: 1, type: 'hello' });
+    await flush();
+    assert.equal(parent.requests.length, 0);
+    assert.equal(page.$('kBgl').textContent, '—');
+  });
+});
+
+describe('Live Data tab', () => {
+  test('lamps, KPIs, ADS1115 / GPIO25 voltages, controller facts and the well schematic', async () => {
+    const { page } = await inApp();
+    assert.equal(page.$('lampController').className, 'lamp good');
+    assert.equal(page.$('lampData').className, 'lamp good');
+    assert.equal(page.$('kBgl').textContent, '18.42 m');
+    assert.equal(page.$('kTemp').textContent, '27.1 °C');
+    assert.equal(page.$('kLevelV').textContent, '1.234 V');
+    assert.equal(page.$('kTempV').textContent, '0.745 V');
+    assert.equal(page.$('fWire').textContent, '52.000 m');
+    assert.equal(page.$('fCorr').textContent, '0.150 m');
+    assert.equal(page.$('fCalCount').textContent, '3');
+    assert.equal(page.$('fCsq').textContent, '21 (-71 dBm)');
+    assert.equal(page.$('fFw').textContent, '2.0.1');
+    assert.equal(page.$('wellBglLabel').textContent, '18.42 m BGL');
+    assert.match(page.$('wellNote').textContent, /31\.58 m of water above it/);
+    assert.equal(page.$('alarmBanner').classList.contains('hidden'), true);
+  });
+
+  test('the 15-minute trend keeps live readings only inside its window', async () => {
+    const { page, parent } = await inApp();
+    for (let i = 0; i < 5; i++) { page.advance(60_000); tele(page, parent, { water_level_bgl_m: 18 + i / 10, seq: 121 + i }); }
+    assert.match(page.$('trendRange').textContent, /^6 readings · 18\.00–18\.42 m BGL$/);
+    assert.equal(page.$('trendEmpty').classList.contains('hidden'), true);
+    page.advance(20 * 60_000);
+    tele(page, parent, { water_level_bgl_m: 19, seq: 200 });
+    assert.match(page.$('trendRange').textContent, /^1 readings/);
+  });
+
+  test('alarms: LWT offline, sensor status, negative BGL (shown, not clamped), stale data; cleared and logged', async () => {
+    const { page, parent } = await inApp();
+    parent.live(page, 'status', { siteTopic: SITE, status: 'offline', retained: false });
+    assert.equal(page.$('lampControllerText').textContent, 'Offline');
+    assert.match(page.$('alarmList').innerHTML, /OFFLINE \(last will\)/);
+    tele(page, parent, { level_status: 'SENSOR_FAULT', water_level_bgl_m: -1.25 });
+    parent.live(page, 'status', { siteTopic: SITE, status: 'online', retained: false });
+    assert.equal(page.$('alarmCount').textContent, '2');
+    assert.match(page.$('alarmList').innerHTML, /Level sensor status: SENSOR_FAULT/);
+    assert.match(page.$('alarmList').innerHTML, /above ground level by 1\.25 m/);
+    assert.equal(page.$('kBgl').textContent, '-1.25 m', 'negative BGL is shown as is');
+    tele(page, parent);
+    assert.equal(page.$('alarmBanner').classList.contains('hidden'), true);
+    page.advance(16 * 60_000);
+    assert.match(page.$('alarmList').innerHTML, /data is stale/);
+    assert.equal(page.$('lampData').className, 'lamp bad');
+    const log = page.run('logRows.map((r) => r.type + ": " + r.text).join("\\n")');
+    assert.match(log, /alarm: ALARM: Controller bw3 is OFFLINE/);
+    assert.match(log, /alarm: Cleared: Level sensor status: SENSOR_FAULT/);
+  });
+
+  test('broker and app-link state: backend broker down and live link lost are alarms', async () => {
+    const { page, parent } = await inApp();
+    parent.live(page, 'broker', { configured: true, connected: false, state: 'reconnecting', prefix: PREFIX });
+    assert.equal(page.$('lampBrokerText').textContent, 'Reconnecting');
+    assert.match(page.$('alarmList').innerHTML, /disconnected from the Ground Monitoring broker/);
+    parent.live(page, 'broker', BROKER_UP);
+    parent.live(page, 'link', { connected: false });
+    assert.equal(page.$('lampBrokerText').textContent, 'App link lost');
+    assert.match(page.$('alarmList').innerHTML, /Live link to the SpaceIoT backend lost/);
+  });
+
+  test('events for other sites are ignored; switching sites clears the view and watches the new one', async () => {
+    const { page, parent } = await inApp({ sites: [{ siteTopic: SITE, siteId: 'bw3' }, { siteTopic: `${PREFIX}/bw7`, siteId: 'bw7' }] });
+    tele(page, parent, { water_level_bgl_m: 99 }, `${PREFIX}/bw7`);
+    assert.equal(page.$('kBgl').textContent, '18.42 m');
+    page.$('siteSelect').value = `${PREFIX}/bw7`;
+    page.$('siteSelect').dispatch('change');
+    await flush();
+    assert.equal(page.$('kBgl').textContent, '—');
+    assert.equal(parent.pendingRequest('watch').message.siteKey, `${PREFIX}/bw7`);
+    page.$('siteIdInput').value = 'new-well_1';
+    page.$('siteGo').click();
+    await flush();
+    assert.equal(parent.requests.at(-1).message.siteKey, `${PREFIX}/new-well_1`);
+    page.$('siteIdInput').value = '../x';
+    page.$('siteGo').click();
+    assert.match(page.alerts.at(-1), /Site ID/);
+  });
+});
+
+describe('Calibration tab — WIRE / CORRECTION', () => {
+  test('two clicks: Send arms, Confirm sends through the app; ACK, then telemetry verifies', async () => {
+    const { page, parent } = await inApp();
+    assert.equal(page.$('wireInput').value, '52.000', 'prefilled from telemetry');
+    assert.equal(page.$('curCorr').textContent, '0.150 m');
+    page.$('wireInput').value = '55.5';
+    page.$('wireSend').click();
+    assert.match(page.$('wireSend').innerHTML, /Confirm WIRE=55\.500/);
+    assert.equal(parent.pendingRequest('command'), undefined, 'one click sends nothing');
+    page.$('wireSend').click();
+    await flush();
+    const req = parent.pendingRequest('command');
+    assert.deepEqual(req.message.command, { key: 'WIRE', value: 55.5 });
+    assert.equal(req.message.siteKey, SITE);
+    assert.equal(req.targetOrigin, APP);
+    parent.answer(page, 'command', { ok: true, commandId: 'cmd-1', payload: 'WIRE=55.500', topic: `${SITE}/calibration/cmd` }, { status: 202 });
+    await flush();
+    assert.equal(page.$('wireStepSent').className, 'good');
+    assert.equal(page.$('wireSend').disabled, true, 'one command at a time');
+    parent.live(page, 'ack', { siteTopic: SITE, commandId: 'cmd-1', ack: { key: 'WIRE', value: 55.5, result: 'ok', accepted: true, cal_count: 4 } });
+    assert.equal(page.$('wireStepAck').className, 'good');
+    assert.equal(page.$('wireStepVerify').className, 'on', 'the ACK alone is not verification');
+    tele(page, parent, { wire_length_m: 55.5, cal_count: 4 });
+    assert.equal(page.$('wireStepVerify').className, 'good');
+    assert.match(page.$('wireState').textContent, /Verified: telemetry reports wire_length_m = 55\.500 m · cal_count 3 → 4/);
+    assert.equal(page.$('wireSend').disabled, false);
+  });
+
+  test('out-of-range or non-numeric values are refused before anything is sent', async () => {
+    const { page, parent } = await inApp();
+    for (const [id, btn, v] of [['wireInput', 'wireSend', '0.05'], ['wireInput', 'wireSend', '1000.5'], ['corrInput', 'corrSend', '-1'], ['corrInput', 'corrSend', '60.01'], ['corrInput', 'corrSend', 'abc']]) {
+      page.$(id).value = v;
+      page.$(btn).click(); page.$(btn).click();
     }
-    assert.deepEqual(client.sent, [], 'nothing published to the public broker');
-    assert.ok(page.alerts.every((a) => /disabled/.test(a)));
-    page.$('readNow').click();
-    assert.deepEqual(client.sent.map((m) => m.payload), ['READ_NOW=1'], 'a reading request is still allowed');
+    await flush();
+    assert.equal(parent.pendingRequest('command'), undefined);
+    assert.match(page.$('corrState').textContent, /must be a number/);
   });
 
-  test('dev/demo mode (?controls=demo or a localhost dev server) enables them, with the banner saying so', () => {
-    for (const location of [{ hostname: 'iot.spaceautotech.com', search: '?controls=demo' }, { hostname: 'localhost', search: '' }]) {
-      const page = loadDashboard({ localStorage: siteProfiles(SITES, 0), location });
-      const client = page.brokerAccepts();
-      assert.equal(page.$('reboot').disabled, false, JSON.stringify(location));
-      assert.equal(page.run(`send('REBOOT=1')`), true);
-      assert.deepEqual(client.sent.map((m) => m.payload), ['REBOOT=1']);
-      assert.match(page.$('controlsNote').textContent, /ENABLED/);
-    }
-    const other = loadDashboard({ location: { hostname: 'iot.spaceautotech.com', search: '?controls=1' } });
-    assert.equal(other.$('reboot').disabled, true, 'only the exact flag');
+  test('the confirmation expires after 10 s; changing the value disarms it', async () => {
+    const { page, parent } = await inApp();
+    page.$('corrInput').value = '0.2';
+    page.$('corrSend').click();
+    page.advance(10_001);
+    assert.match(page.$('corrState').textContent, /not confirmed within 10 s/);
+    page.$('corrSend').click();
+    page.$('corrInput').value = '0.3';
+    page.$('corrInput').dispatch('input');
+    page.$('corrSend').click();
+    await flush();
+    assert.equal(parent.pendingRequest('command'), undefined);
   });
 
-  test('the migration plan exists', () => {
+  test('rejected ACK, missing ACK and API refusals are shown', async () => {
+    const { page, parent } = await inApp();
+    const send = async (key, id, btn, value) => { page.$(id).value = String(value); page.$(btn).click(); page.$(btn).click(); await flush(); };
+    await send('CORRECTION', 'corrInput', 'corrSend', 1);
+    parent.answer(page, 'command', { ok: true, commandId: 'c2', payload: 'CORRECTION=1.000' });
+    await flush();
+    parent.live(page, 'ack', { siteTopic: SITE, commandId: 'c2', ack: { key: 'CORRECTION', value: 1, result: 'rejected', accepted: false, reason: 'busy' } });
+    assert.equal(page.$('corrStepAck').className, 'bad');
+    assert.match(page.$('corrState').textContent, /Rejected by the controller: busy/);
+
+    await send('WIRE', 'wireInput', 'wireSend', 60);
+    parent.answer(page, 'command', { ok: true, commandId: 'c3', payload: 'WIRE=60.000' });
+    await flush();
+    page.advance(60_001);
+    assert.match(page.$('wireState').textContent, /No ACK within 60 s/);
+
+    await send('WIRE', 'wireInput', 'wireSend', 61);
+    parent.answer(page, 'command', { code: 'RATE_LIMITED', message: 'Too many calibration commands.' }, { ok: false, status: 429 });
+    await flush();
+    assert.match(page.$('wireState').textContent, /Not sent: Too many calibration commands\./);
+  });
+
+  test('operators (canCommand false) and a disconnected backend broker cannot send', async () => {
+    const op = await inApp({ canCommand: false, canEdit: false });
+    assert.equal(op.page.$('wireSend').disabled, true);
+    assert.match(op.page.$('wireSend').title, /engineers and administrators/);
+    const down = await inApp({ broker: { configured: true, connected: false, state: 'offline', prefix: PREFIX } });
+    assert.equal(down.page.$('corrSend').disabled, true);
+    assert.match(down.page.$('cmdAccess').textContent, /not connected to the Ground Monitoring broker/);
+  });
+
+  test('the GLT500T two-point calibration panel and 10-step wizard sit alongside, in their own sub-tab', async () => {
+    const { page } = await inApp();
+    page.$('tabCal').click();
+    assert.equal(page.$('calFw').classList.contains('hidden'), false);
+    assert.equal(page.$('calGlt').classList.contains('hidden'), true);
+    page.$('calTabGlt').click();
+    assert.equal(page.$('calGlt').classList.contains('hidden'), false);
+    assert.ok(page.$('gltSettingsCard') && page.$('gltWizardCard') && page.$('gltWzNav10'));
+    const html = dashboardHtml();
+    assert.ok(html.indexOf('id="calGlt"') < html.indexOf('id="gltSettingsCard"') && html.indexOf('id="gltWizardCard"') < html.indexOf('id="log"'));
+  });
+});
+
+describe('Event Log tab', () => {
+  test('records link, status and command events newest first, exports CSV', async () => {
+    const { page, parent } = await inApp();
+    parent.live(page, 'status', { siteTopic: SITE, status: 'offline', retained: false });
+    const rows = page.run('logRows');
+    assert.equal(rows[0].type, 'alarm');
+    assert.match(page.$('logBody').innerHTML, /Controller bw3 is OFFLINE/);
+    const csv = page.run('logCsv()');
+    assert.match(csv, /^time,type,event\n/);
+    assert.match(csv, /,link,Connected to the SpaceIoT app\./);
+    page.$('logClear').click();
+    assert.equal(page.$('logCount').textContent, '0 events');
+  });
+});
+
+// ─── Wrapper side of the bridge (lib/groundCalibrationBridge.ts) ─────────────
+
+describe('SCADA wrapper bridge: live data, status and commands', async () => {
+  const B = await import('../src/lib/groundCalibrationBridge.ts');
+  const req = (o = {}) => ({ channel: B.BRIDGE_CHANNEL, v: 1, type: 'request', requestId: 'r1', action: 'watch', siteKey: SITE, ...o });
+
+  function harness({ joinResult = { ok: true, siteTopic: SITE, snapshot: { telemetry: T({ secret: 'x' }), status: 'online', lastAck: { token: 'x' } }, broker: { ...BROKER_UP, password: 'p' } } } = {}) {
+    const frame = { posted: [], postMessage(m, o) { this.posted.push({ m: JSON.parse(JSON.stringify(m)), o }); } };
+    const calls = [];
+    const joins = [];
+    let left = 0;
+    const bridge = B.createGroundMonitoringBridge({
+      getFrameWindow: () => frame,
+      apiFetch: async (url, init) => { calls.push({ url, init }); return { status: 202, json: async () => ({ ok: true, commandId: 'c1', payload: 'WIRE=52.000', token: 'SECRET' }) }; },
+      endpoints: { calibration: (k) => `/cal/${k}`, restore: (k) => `/cal/${k}/r`, status: (t) => `/api/ground-monitoring/status${t ? `?topic=${encodeURIComponent(t)}` : ''}`, command: '/api/ground-monitoring/command' },
+      canEdit: () => true,
+      canCommand: () => true,
+      live: { join: async (t) => { joins.push(t); return joinResult; }, leave: () => { left++; } },
+    });
+    const send = (data) => bridge.onMessage({ source: frame, origin: 'null', data });
+    return { frame, calls, joins, bridge, send, left: () => left };
+  }
+
+  test('schema: status (with or without a site), watch and command; commands only WIRE / CORRECTION in range', () => {
+    assert.deepEqual(B.parseBridgeMessage(req({ action: 'status', siteKey: undefined })), { type: 'request', requestId: 'r1', action: 'status' });
+    assert.deepEqual(B.parseBridgeMessage(req({ action: 'command', command: { key: 'WIRE', value: 52 } })).command, { key: 'WIRE', value: 52 });
+    const bad = [
+      req({ siteKey: undefined }), req({ action: 'command' }), req({ action: 'command', command: { key: 'REBOOT', value: 1 } }),
+      req({ action: 'command', command: { key: 'WIRE', value: '52' } }), req({ action: 'command', command: { key: 'WIRE', value: 0.01 } }),
+      req({ action: 'command', command: { key: 'CORRECTION', value: 61 } }), req({ action: 'command', command: { key: 'WIRE', value: 5, retain: true } }),
+      req({ action: 'watch', command: { key: 'WIRE', value: 5 } }), req({ action: 'status', siteKey: undefined, calibration: {} }), req({ siteKey: 'capuf/#' }),
+    ];
+    for (const m of bad) assert.equal(B.parseBridgeMessage(m), null, JSON.stringify(m));
+  });
+
+  test('watch joins the socket room and replies with a filtered snapshot; live events only for the watched site', async () => {
+    const { frame, joins, bridge, send } = harness();
+    bridge.pushLive('telemetry', { siteTopic: SITE, telemetry: T() });
+    assert.equal(frame.posted.length, 0, 'nothing before a watch');
+    send(req());
+    await flush();
+    assert.deepEqual(joins, [SITE]);
+    const reply = frame.posted.at(-1);
+    assert.equal(reply.o, '*');
+    assert.equal(reply.m.ok, true);
+    assert.equal(reply.m.data.snapshot.telemetry.water_level_bgl_m, 18.42);
+    assert.doesNotMatch(JSON.stringify(reply.m), /secret|token|password/);
+    bridge.pushLive('telemetry', { siteTopic: `${PREFIX}/other`, telemetry: T() });
+    bridge.pushLive('status', { siteTopic: SITE, status: 'maybe' });
+    const n = frame.posted.length;
+    bridge.pushLive('telemetry', { siteTopic: SITE, retained: false, telemetry: T({ evil: '<script>' }) });
+    bridge.pushLive('ack', { siteTopic: SITE, commandId: 'c1', ack: { key: 'WIRE', value: 52, result: 'ok', accepted: true, extra: 1 } });
+    bridge.pushLive('broker', { ...BROKER_UP, password: 'p' });
+    const live = frame.posted.slice(n).map((p) => p.m);
+    assert.deepEqual(live.map((m) => m.event), ['telemetry', 'ack', 'broker']);
+    assert.equal(live[0].data.telemetry.evil, undefined);
+    assert.deepEqual(live[1].data.ack, { key: 'WIRE', result: 'ok', accepted: true, value: 52 });
+    assert.deepEqual(live[2].data, BROKER_UP);
+  });
+
+  test('status and command go through apiFetch (GET / POST); replies are filtered', async () => {
+    const { calls, frame, send } = harness();
+    send(req({ requestId: 's1', action: 'status', siteKey: undefined }));
+    send(req({ requestId: 's2', action: 'status' }));
+    send(req({ requestId: 'c1', action: 'command', command: { key: 'CORRECTION', value: 0.15 } }));
+    await flush();
+    assert.deepEqual(calls.map((c) => [c.init.method, c.url]), [
+      ['GET', '/api/ground-monitoring/status'], ['GET', '/api/ground-monitoring/status?topic=capuf%2Fglt500t%2Fbw3'], ['POST', '/api/ground-monitoring/command'],
+    ]);
+    assert.deepEqual(JSON.parse(calls[2].init.body), { topic: SITE, command: 'CORRECTION', value: 0.15 });
+    for (const c of calls) assert.equal(c.init.headers?.Authorization, undefined);
+    assert.doesNotMatch(JSON.stringify(frame.posted), /SECRET/);
+  });
+
+  test('a refused join is reported; after a reconnect the watched site is re-joined and a snapshot pushed', async () => {
+    const refused = harness({ joinResult: { ok: false, error: 'forbidden' } });
+    refused.send(req());
+    await flush();
+    assert.equal(refused.frame.posted.at(-1).m.status, 403);
+    assert.match(refused.frame.posted.at(-1).m.data.error, /not enabled for your account/);
+
+    const h = harness();
+    h.send(req());
+    await flush();
+    h.bridge.onLinkChange(false);
+    h.bridge.onLinkChange(true);
+    await flush();
+    assert.deepEqual(h.joins, [SITE, SITE]);
+    const events = h.frame.posted.filter((p) => p.m.type === 'live').map((p) => [p.m.event, p.m.data.connected ?? p.m.data.siteTopic]);
+    assert.deepEqual(events, [['link', false], ['link', true], ['snapshot', SITE]]);
+    h.bridge.dispose();
+    assert.equal(h.left(), 1);
+  });
+
+  test('the wrapper page owns the socket, forwards the four ground events and never hands the iframe a token', () => {
+    const page = src('../src/app/scada/ground-monitoring/page.tsx');
+    assert.match(page, /createAuthenticatedSocket\(\)/);
+    for (const ev of ['groundTelemetry', 'groundStatus', 'groundAck', 'groundBroker']) assert.match(page, new RegExp(`socket\\.on\\('${ev}'`));
+    assert.match(page, /socket\.emit\('joinGroundSite', t, ack\)/);
+    assert.match(page, /status: API_ENDPOINTS\.GROUND_STATUS/);
+    assert.match(page, /command: API_ENDPOINTS\.GROUND_COMMAND/);
+    const code = page.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    assert.doesNotMatch(code, /getAccessToken|localStorage|Bearer|Authorization|GROUND_MQTT/);
+  });
+});
+
+describe('docs', () => {
+  test('the migration plan describes the backend bridge and the private broker', () => {
     const doc = readFileSync(new URL('../../docs/ground-monitoring-broker-migration.md', import.meta.url), 'utf8');
-    assert.match(doc, /broker\.emqx\.io/);
-    assert.match(doc, /SpaceIoT broker/);
+    assert.match(doc, /HiveMQ/);
+    assert.match(doc, /GROUND_MQTT_URL/);
+    assert.match(doc, /connect-src 'none'/);
   });
 });

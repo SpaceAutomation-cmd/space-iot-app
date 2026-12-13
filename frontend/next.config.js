@@ -71,8 +71,9 @@ function buildContentSecurityPolicy({ apiUrl, dev = false } = {}) {
 
 /**
  * public/ground-monitoring/ (audit GM-02). Served sandboxed WITHOUT allow-same-origin even when
- * opened in its own tab, so it never shares this origin's localStorage tokens; may only talk to the
- * groundwater broker, Google Apps Script and Open-Meteo; only this origin may frame it.
+ * opened in its own tab, so it never shares this origin's localStorage tokens. It has no network access
+ * at all (connect-src 'none'): live data and commands reach it from the SCADA wrapper over postMessage
+ * (lib/groundCalibrationBridge.ts). Only this origin may frame it.
  * Keep in sync with vercel.json and the iframe sandbox in app/scada/ground-monitoring/page.tsx.
  */
 const GROUND_MONITORING_CSP = [
@@ -82,7 +83,7 @@ const GROUND_MONITORING_CSP = [
   "style-src 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  'connect-src wss://broker.emqx.io:8084 https://script.google.com https://script.googleusercontent.com https://api.open-meteo.com https://geocoding-api.open-meteo.com',
+  "connect-src 'none'",
   "frame-ancestors 'self'",
   "base-uri 'none'",
   "form-action 'none'",

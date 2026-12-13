@@ -1,67 +1,82 @@
-# Ground Monitoring: moving off the public broker
+# Ground Monitoring: private HiveMQ Cloud broker through the SpaceIoT backend
 
-Audit finding GM-01 (CRITICAL). This plan describes how the groundwater controllers and the Ground Monitoring dashboard move from `broker.emqx.io` onto the authenticated SpaceIoT broker.
+Audit finding GM-01 (CRITICAL) was that the Groundwater Monitor dashboard and its controllers used `broker.emqx.io`, a public, unauthenticated broker. The browser connected straight to it, anyone could read the readings or publish calibration, `REBOOT` and OTA commands, and nothing was audited.
 
-## Where things stand
+That path is gone. The GLT500T controllers (firmware v2.0.1) publish to a **private HiveMQ Cloud** broker. Only the SpaceIoT backend talks to it. The dashboard has no MQTT client and no network access at all.
 
-The Groundwater Monitor V2 dashboard (`frontend/public/ground-monitoring/index.html`) and its field controllers use `wss://broker.emqx.io:8084` (WebSocket) on the topic root `<root>/…` (for example `spaceauto/gw/bw3`). That broker is public and unauthenticated:
+## How it works
 
-- anyone who knows or guesses a topic root can read the readings;
-- anyone can publish to `<root>/calibration/cmd`: calibration, configuration, `REBOOT`, OTA;
-- nothing is audited, and nothing is tied to a SpaceIoT user.
+```
+GLT500T controller ──TLS 8883──► HiveMQ Cloud (private) ◄──TLS── SpaceIoT backend
+                                                                  │  services/groundMonitoringMqttService.ts
+                                                                  │  REST: /api/ground-monitoring/status|command|calibration
+                                                                  ▼  Socket.IO rooms ground:{siteTopic}
+                                           app/scada/ground-monitoring/page.tsx (signed in: apiFetch + socket)
+                                                                  │  postMessage, schema-checked (lib/groundCalibrationBridge.ts)
+                                                                  ▼
+                                public/ground-monitoring/index.html (sandboxed, no token, connect-src 'none')
+```
 
-Batch B put these stopgaps in place. None of them is a fix.
+### Topics (prefix `GROUND_MQTT_TOPIC_PREFIX`, default `capuf/glt500t`)
 
-| Stopgap | Where |
+| Topic | Direction | Payload |
+|---|---|---|
+| `{prefix}/{siteId}` | controller → backend | telemetry JSON: `water_level_bgl_m`, `temperature_c`, `level_voltage_v`, `temperature_voltage_v`, `depth_m`, `wire_length_m`, `correction_m`, `uptime_s`, `level_status`, `temperature_status`, `cal_count`, `seq`, `signal_csq`, `fw` |
+| `{prefix}/{siteId}/status` | controller (LWT) → backend | `online` / `offline` |
+| `{prefix}/{siteId}/calibration/ack` | controller → backend | `{ key, value, result, reason?, cal_count? }` |
+| `{prefix}/{siteId}/calibration/cmd` | backend → controller | `WIRE=<m>` or `CORRECTION=<m>`, QoS 1, never retained |
+
+The backend subscribes to `{prefix}/+`, `{prefix}/+/status` and `{prefix}/+/calibration/ack` at QoS 1. It keeps only whitelisted fields: numbers must be finite, texts are short printable ASCII, and payloads are at most 4 KB. It caches the latest state per site (up to 500 sites).
+
+### Backend configuration (`backend/.env`, never in a frontend env file)
+
+| Key | |
 |---|---|
-| A warning banner on the dashboard whenever it uses the public broker | `index.html`, `#brokerWarning` |
-| Calibration, configuration, `REBOOT`, `ATM_PA` and OTA commands refused by default; only `READ_NOW` is sent | `index.html`, `send()` / `commandAllowed()` |
-| These commands can be turned on for dev/demo only: a `localhost` dev server, or `NEXT_PUBLIC_GROUND_MONITORING_CONTROLS=true`, which adds `?controls=demo` to the dashboard URL | `app/scada/ground-monitoring/page.tsx` |
-| The dashboard is sandboxed, without `allow-same-origin`, in the iframe and in a new tab, so it cannot read app tokens (GM-02) | `page.tsx`, `next.config.js`, `vercel.json` |
+| `GROUND_MQTT_URL` | `mqtts://<cluster>.hivemq.cloud:8883` (or `wss://…`). Plain `mqtt://` is refused. |
+| `GROUND_MQTT_USERNAME`, `GROUND_MQTT_PASSWORD` | Backend's own HiveMQ credentials. |
+| `GROUND_MQTT_TOPIC_PREFIX` | Default `capuf/glt500t`. Wildcards are not accepted. |
+| `GROUND_MQTT_CLIENT_ID` | Optional. The default is `spaceiot-backend-ground-<random>`. |
 
-The lock is in the dashboard only. Anyone with an MQTT client can still publish to the public broker. Only the migration below removes that risk.
+The service stays off until the URL, username and password are all set. The dashboard then shows the broker lamp as *Not configured*. Credentials are never logged and never sent to a client.
 
-## Target
+### API and sockets
 
-- **Devices:** each groundwater controller connects to the SpaceIoT broker over TLS. It uses its own credentials, like the 4G controllers do. Its ACL allows publishing only its own telemetry and status topics and subscribing only to its own command topic. The model is `backend/src/services/mqttAcl.ts` and `docs/controllers-4g.md`.
-- **Browser:** the browser never talks MQTT. The backend subscribes, stores readings and forwards them over Socket.IO to the authenticated room of the site's owner. This is the same path used by `deviceTelemetry`.
-- **Commands:** calibration, configuration, `REBOOT` and OTA go through authenticated API routes.
-  - Each route uses `auth` and `requirePage`/`requireModule('scada.ground_monitoring')` and checks a control role.
-  - Each command is recorded in `ActivityLog`.
-  - The backend publishes the command and waits for the device's acknowledgement, as for valve commands.
-- **Last will:** a broker-side last will on `<root>/status` = `offline` keeps working. The dashboard's liveness logic already understands it.
+- `GET /api/ground-monitoring/status[?topic={prefix}/{siteId}]` returns the broker state, the sites heard from since the backend started, and the cached telemetry, status and last ACK of one site.
+- `POST /api/ground-monitoring/command` takes `{ topic, command: 'WIRE' | 'CORRECTION', value }`:
+  - **Who:** `engineer`, `admin` or `super_admin` only.
+  - **Limits:** `WIRE` 0.1–1000 m, `CORRECTION` 0–60 m. The value must be a JSON number, is rounded to the millimetre, and is published as `WIRE=52.000`.
+  - **Rate limit:** 20 commands per 10 minutes per user.
+  - **Audit:** each command is recorded in `ActivityLog`: `GROUND_COMMAND_SENT`, `_FAILED`, `_DENIED` or `_RATE_LIMITED`. The controller's reply to a command (matched for 5 minutes) is logged as `GROUND_COMMAND_ACKED` or `_REJECTED`.
+  - **Broker down:** the request fails with 503 `BROKER_UNAVAILABLE`.
+- Every route checks `auth`, then the SCADA page, then the `scada.ground_monitoring` module, then the role.
+- Socket.IO:
+  - `joinGroundSite(topic, ack)` checks the same page and module.
+  - Events go to `ground:{siteTopic}`: `groundTelemetry`, `groundStatus` and `groundAck`.
+  - `groundBroker` goes to every viewer.
+- Any user with the Ground Monitoring module may watch any site on this broker. Sites are not owned per user.
 
-## Steps
+### Dashboard
 
-1. **Register devices.**
-   - Add a groundwater device type, either a `NetworkDevice` protocol or a controller profile.
-   - Generate per-device credentials (stored hashed) and a topic namespace such as `groundwater/{deviceId}/…`.
-   - Extend the MQTT ACL for that namespace.
-   - Tests: add an ACL case that refuses publishing to another device's topics.
-2. **Backend ingest.**
-   - Subscribe to `groundwater/+/telemetry|status|ack`.
-   - Validate the payloads (the dashboard's telemetry fields).
-   - Store the readings. They can replace the Google Sheets history, or be mirrored to it during the transition.
-   - Emit to the owner's room.
-3. **Command API.**
-   - Add `POST /api/groundwater/:id/command` with a whitelist: `READ_NOW`, `AIR_CAL`, `WIRE`, `CORR`, `INTERVAL`, `ATM_PA`, `REBOOT`, `OTA_*`.
-   - Rate-limit it and audit it.
-   - OTA images are uploaded to the backend. The backend checks the size and SHA-256 and streams the image over the device's own topic.
-4. **Firmware.**
-   - Switch from `broker.emqx.io` to the SpaceIoT broker host over TLS, with the CA pinned (`setCACert`, as in `esp32/scada_device.ino`).
-   - Add the per-device username and password.
-   - Set the MQTT last will on the device's status topic.
-   - Make the topic root configurable so the field units can be moved one by one.
-5. **Dashboard.**
-   - Replace the Paho connection with the app's authenticated Socket.IO client and the command API.
-   - Move it into the React app as a page under `RoleGuard`, and retire `public/ground-monitoring/`. That also fixes the second half of GM-01: the static page is reachable without login.
-6. **Cut-over, site by site.** Flash the firmware and confirm telemetry arrives through the backend. Then remove the site's profile from the old dashboard.
-7. **Decommission.** When no site is left on `broker.emqx.io`:
-   - delete the public-broker code path and `connect-src wss://broker.emqx.io:8084` from the dashboard CSP (`next.config.js`, `vercel.json`);
-   - delete the `controls=demo` switch.
+- **Live Data:**
+  - broker, controller and data lamps, and an active-alarms banner (offline, stale data, sensor status, negative BGL, GLT500T fault, broker or app link down);
+  - BGL, temperature, ADS1115 level voltage and GPIO25 temperature voltage;
+  - a well schematic and a 15-minute trend;
+  - the GLT500T sensor status card.
+- **Calibration:**
+  - `WIRE` and `CORRECTION` controls. Sending takes two clicks. Progress shows as Sent → ACK → Telemetry verified: the new value must appear in a reading received after the ACK.
+  - The GLT500T two-point calibration (see [glt500t-calibration.md](glt500t-calibration.md)) is a separate sub-tab.
+- **Event Log:** this session's events, with CSV export.
 
-## Until then
+The dashboard is sandboxed: no `allow-same-origin`, CSP `connect-src 'none'`, and only its own `glt500t-calibration.js` is loaded. It accepts messages only from its parent window, with the origin pinned. The wrapper accepts messages only from the iframe's window with origin `null`. The wrapper never forwards tokens, headers or broker credentials to the dashboard.
 
-- Keep `NEXT_PUBLIC_GROUND_MONITORING_CONTROLS` unset in Vercel Production.
-- Treat every topic root as public, and never reuse one for a production site after it has appeared in a demo.
-- Field changes (calibration, OTA) are done on site or from a dev build pointed at test devices.
+## Removed
+
+- The `broker.emqx.io` connection, Paho and Chart.js (`public/ground-monitoring/vendor/`), the public-broker warning banner, the `NEXT_PUBLIC_GROUND_MONITORING_CONTROLS` / `?controls=demo` switch, and the broker, Apps Script and Open-Meteo entries in the dashboard CSP.
+- Features of the old dashboard that firmware v2.0.1 does not support: the Google Sheets history and reports, the schedule and interval settings, air calibration, `ATM_PA`, `REBOOT`, OTA, and the "Send calibration to device" command (`GLT500T_CAL=`).
+
+## Still open
+
+1. **Per-device broker credentials and ACLs on HiveMQ.** Each controller should be allowed to publish only its own `{prefix}/{siteId}/…` topics and to subscribe only to its own `calibration/cmd`. Configure this in the HiveMQ Cloud console.
+2. **Stored history.** Readings are cached in memory only. Persisting them (a model plus reports) would replace the Google Sheets history.
+3. **Single backend instance.** The cache and pending-command matching live in memory, as for the 4G controllers.
+4. **Per-site access.** Assigning sites to users or teams would need a site registry.

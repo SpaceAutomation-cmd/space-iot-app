@@ -37,6 +37,8 @@ export const API_PAGE_ACCESS = {
   networkDevices: ['devices', 'console'],
   tickets:        ['tickets'],
   console:        ['console'],
+  /** Ground Monitoring sensor calibration (SCADA › Ground Monitoring). */
+  groundMonitoring: ['scada'],
 } as const satisfies Record<string, readonly string[]>;
 
 /** True if `user` may open any of `pages` (handlers and sockets that are not routes). */

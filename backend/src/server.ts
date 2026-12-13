@@ -49,6 +49,11 @@ import { forceHttps, secureCookieFlags, securityHeaders } from './middleware/sec
 import { socketAuth } from './middleware/socketAuth';
 import crypto from 'crypto';
 import controllerRoutes from './routes/controllerRoutes';
+import groundCalibrationRoutes from './routes/groundCalibrationRoutes';
+import groundMonitoringRoutes from './routes/groundMonitoringRoutes';
+import { groundMonitoringService } from './services/groundMonitoringMqttService';
+import { registerGroundMonitoringSocketHandlers } from './sockets/groundMonitoringSocket';
+import { logActivity } from './utils/logActivity';
 import hierarchyRoutes from './routes/hierarchyRoutes';
 import reportRoutes from './routes/reportRoutes';
 import bootstrapRoutes from './routes/bootstrapRoutes';
@@ -694,6 +699,8 @@ io.on('connection', (socket) => {
   // Device / network-device / manifold / TTN rooms and manifold status — ownership-checked
   // (sockets/resourceSocket.ts). Room names and payloads are unchanged.
   registerResourceSocketHandlers(socket);
+  // Ground Monitoring site rooms (private HiveMQ broker) — page + module checked joins.
+  registerGroundMonitoringSocketHandlers(socket);
 
   // requestDeviceStatus is handled (ownership-checked) in sockets/resourceSocket.ts.
 
@@ -771,6 +778,8 @@ app.use('/api/teams', teamRoutes);
 app.use('/api/activity-logs', activityLogRoutes);
 app.use('/api/console/dashboards', consoleDashboardRoutes);
 app.use('/api/controllers', controllerRoutes);
+app.use('/api/ground-monitoring/calibration', groundCalibrationRoutes);
+app.use('/api/ground-monitoring', groundMonitoringRoutes);   // /status, /command
 app.use('/api/hierarchy', hierarchyRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/board-profiles', boardProfileRoutes);
@@ -887,6 +896,12 @@ connectGsmMqtt();
 
 console.log('[GSM] Separate MQTT service initialized');
 
+  // Ground Monitoring (GLT500T controllers) on the private HiveMQ Cloud broker: GROUND_MQTT_* env.
+  groundMonitoringService.start({
+    emit: (room, event, data) => { io.to(room).emit(event, data); },
+    audit: logActivity,
+  });
+
   // Initialize TTN MQTT connections for all active apps with stored API keys
   ttnMqttService.setSocketIO(io);
 
@@ -974,6 +989,7 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
   controllerService.stop();
   ttnMqttService.disconnect();
   disconnectGsmMqtt();
+  groundMonitoringService.stop();
 
   // io.close() disconnects every socket and then closes the HTTP server (waits for in-flight requests).
   await withTimeout('HTTP / Socket.IO', new Promise<void>((resolve) => {

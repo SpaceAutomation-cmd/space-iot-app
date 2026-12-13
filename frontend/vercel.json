@@ -20,7 +20,7 @@
       "source": "/ground-monitoring/(.*)",
       "headers": [
         { "key": "X-Frame-Options", "value": "SAMEORIGIN" },
-        { "key": "Content-Security-Policy", "value": "sandbox allow-scripts allow-forms allow-modals allow-downloads; default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src wss://broker.emqx.io:8084 https://script.google.com https://script.googleusercontent.com https://api.open-meteo.com https://geocoding-api.open-meteo.com; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; object-src 'none'" }
+        { "key": "Content-Security-Policy", "value": "sandbox allow-scripts allow-forms allow-modals allow-downloads; default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; object-src 'none'" }
       ]
     }
   ],

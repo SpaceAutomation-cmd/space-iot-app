@@ -1,0 +1,471 @@
+/**
+ * Ground Monitoring on the private HiveMQ Cloud broker (services/groundMonitoringMqttService.ts):
+ *  - protocol: topic prefix and topic parsing, telemetry / LWT / ACK payload checks, WIRE / CORRECTION
+ *    validation;
+ *  - service: TLS-only connection from env, subscriptions, cache + Socket.IO events per site room,
+ *    QoS 1 non-retained command publish, ACK forwarding matched to the command and audited;
+ *  - API: GET /status and POST /command through the real router (auth → page → module → role →
+ *    limiter), audit log entries;
+ *  - sockets: joinGroundSite checks user, page and module and keeps one site room per socket;
+ *  - config: credentials only from env (documented empty in .env.example), routes mounted.
+ * In-memory models and a fake MQTT client; no database, broker or network.
+ */
+import { test, describe, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'crypto';
+import http from 'http';
+import path from 'path';
+import { EventEmitter } from 'events';
+import { readFileSync } from 'fs';
+import express from 'express';
+
+process.env.JWT_SECRET = crypto.randomBytes(64).toString('hex');
+
+import groundMonitoringRoutes from '../routes/groundMonitoringRoutes';
+import { setGroundMonitoringService } from '../controllers/groundMonitoringController';
+import { joinGroundSite } from '../sockets/groundMonitoringSocket';
+import {
+  DEFAULT_GROUND_TOPIC_PREFIX, GROUND_BROKER_ROOM, GroundMonitoringService, groundSiteRoom, groundTopicPrefix,
+  normalizeSiteTopic, parseAck, parseGroundTopic, parseStatus, parseTelemetry, validateGroundCommand,
+} from '../services/groundMonitoringMqttService';
+import { User } from '../models/User';
+import { ActivityLog } from '../models/ActivityLog';
+import { SystemConfig } from '../models/SystemConfig';
+import { signAccessToken } from '../utils/tokens';
+import { memoryCollection, installStubs, seed } from './helpers/memoryModel';
+
+const ROOT = path.resolve(__dirname, '../../..');
+const P = DEFAULT_GROUND_TOPIC_PREFIX;
+const SITE = `${P}/bw3`;
+
+// ─── Fake MQTT client ────────────────────────────────────────────────────────
+
+class FakeMqttClient extends EventEmitter {
+  connected = false;
+  subscribed: Array<{ topics: string[]; opts: unknown }> = [];
+  published: Array<{ topic: string; payload: string; opts: any }> = [];
+  failPublish: Error | null = null;
+  ended = false;
+  constructor(public url: string, public options: any) { super(); }
+  subscribe(topics: string[], opts: unknown, cb: (err?: Error | null) => void) { this.subscribed.push({ topics, opts }); cb(null); return this; }
+  publish(topic: string, payload: string, opts: any, cb: (err?: Error) => void) {
+    this.published.push({ topic, payload, opts });
+    cb(this.failPublish ?? undefined);
+    return this;
+  }
+  end() { this.ended = true; this.connected = false; return this; }
+  brokerConnects() { this.connected = true; this.emit('connect'); }
+  deliver(topic: string, payload: unknown, retain = false) {
+    this.emit('message', topic, Buffer.from(typeof payload === 'string' ? payload : JSON.stringify(payload)), { retain });
+  }
+}
+
+const ENV = { GROUND_MQTT_URL: 'mqtts://cluster.example.hivemq.cloud:8883', GROUND_MQTT_USERNAME: 'svc', GROUND_MQTT_PASSWORD: 'not-a-real-secret' };
+
+function makeService(env: Record<string, string> = ENV) {
+  const clients: FakeMqttClient[] = [];
+  const emits: Array<[string, string, any]> = [];
+  const audits: Array<[any, string, string, string | undefined, Record<string, unknown> | undefined]> = [];
+  let now = Date.UTC(2026, 11, 13, 6, 0, 0);
+  const svc = new GroundMonitoringService(env as NodeJS.ProcessEnv, ((url: string, opts: any) => {
+    const c = new FakeMqttClient(url, opts);
+    clients.push(c);
+    return c as any;
+  }) as any);
+  svc.start({
+    emit: (room, event, data) => { emits.push([room, event, data]); },
+    audit: (actor, action, module, target, _id, details) => { audits.push([actor, action, module, target, details]); },
+    now: () => now,
+  });
+  return { svc, clients, emits, audits, tick: (ms: number) => { now += ms; } };
+}
+
+const TELEMETRY = {
+  water_level_bgl_m: 18.42, temperature_c: 27.1, level_voltage_v: 1.234, temperature_voltage_v: 0.745, depth_m: 50,
+  wire_length_m: 52, correction_m: 0.15, uptime_s: 3600, level_status: 'OK', temperature_status: 'OK',
+  cal_count: 3, seq: 120, signal_csq: 21, fw: '2.0.1',
+};
+
+// ─── Protocol ────────────────────────────────────────────────────────────────
+
+describe('Ground Monitoring protocol', () => {
+  test('topic prefix: default capuf/glt500t; env override; wildcards and traversal refused', () => {
+    assert.equal(groundTopicPrefix({}), 'capuf/glt500t');
+    assert.equal(groundTopicPrefix({ GROUND_MQTT_TOPIC_PREFIX: 'acme/glt500t/' }), 'acme/glt500t');
+    for (const bad of ['a/+', '#', 'a/#/b', '../x', 'a//b', 'a b']) assert.equal(groundTopicPrefix({ GROUND_MQTT_TOPIC_PREFIX: bad }), 'capuf/glt500t', bad);
+  });
+
+  test('topic parsing: telemetry, LWT status and calibration ack; everything else ignored', () => {
+    assert.deepEqual(parseGroundTopic(`${P}/bw3`, P), { kind: 'telemetry', siteId: 'bw3', siteTopic: SITE });
+    assert.deepEqual(parseGroundTopic(`${P}/bw3/status`, P), { kind: 'status', siteId: 'bw3', siteTopic: SITE });
+    assert.deepEqual(parseGroundTopic(`${P}/bw3/calibration/ack`, P), { kind: 'ack', siteId: 'bw3', siteTopic: SITE });
+    for (const t of [`${P}/bw3/calibration/cmd`, `${P}/bw3/other`, `${P}`, `${P}/`, `${P}/../x`, `${P}/..`, 'other/glt500t/bw3', `${P}x/bw3`, `${P}/${'a'.repeat(65)}`, 5]) {
+      assert.equal(parseGroundTopic(t, P), null, String(t));
+    }
+    assert.deepEqual(normalizeSiteTopic(` ${SITE} `, P), { siteTopic: SITE, siteId: 'bw3' });
+    assert.equal(normalizeSiteTopic(`${SITE}/status`, P), null, 'a status topic is not a site');
+    assert.equal(normalizeSiteTopic(`${P}/+`, P), null);
+  });
+
+  test('telemetry: known fields only, numbers finite (numeric strings accepted), short texts', () => {
+    const t = parseTelemetry(JSON.stringify({ ...TELEMETRY, extra: 'x', seq: '121', depth_m: 'abc', fw: '<script>'.repeat(10) }))!;
+    assert.equal(t.water_level_bgl_m, 18.42);
+    assert.equal(t.seq, 121);
+    assert.equal('depth_m' in t, false);
+    assert.equal('fw' in t, false, 'over-long text dropped');
+    assert.equal('extra' in t, false);
+    assert.equal(parseTelemetry('not json'), null);
+    assert.equal(parseTelemetry('[1,2]'), null);
+    assert.equal(parseTelemetry('{"unknown":1}'), null);
+    assert.equal(parseTelemetry(JSON.stringify({ water_level_bgl_m: 1, pad: 'x'.repeat(5000) })), null, 'oversized payload');
+  });
+
+  test('LWT status: online / offline in plain text, JSON string or { status }', () => {
+    assert.equal(parseStatus('online'), 'online');
+    assert.equal(parseStatus(' OFFLINE\n'), 'offline');
+    assert.equal(parseStatus('"online"'), 'online');
+    assert.equal(parseStatus('{"status":"offline"}'), 'offline');
+    assert.equal(parseStatus('maybe'), null);
+    assert.equal(parseStatus('{bad'), null);
+  });
+
+  test('calibration ACK: key / value / result / reason / cal_count', () => {
+    assert.deepEqual(parseAck('{"key":"WIRE","value":52,"result":"ok","cal_count":4}'), { key: 'WIRE', value: 52, result: 'ok', accepted: true, cal_count: 4 });
+    const rej = parseAck('{"key":"correction","value":"99","result":"rejected","reason":"out of range\\u0007"}')!;
+    assert.deepEqual(rej, { key: 'CORRECTION', value: 99, result: 'rejected', accepted: false, reason: 'out of range' });
+    assert.equal(parseAck('{"value":1,"result":"ok"}'), null);
+    assert.equal(parseAck('{"key":"WIRE","value":1}'), null);
+    assert.equal(parseAck('{"key":"WIRE;DROP","result":"ok"}'), null);
+  });
+
+  test('WIRE 0.1..1000 and CORRECTION 0..60, JSON numbers only, rounded to the millimetre', () => {
+    assert.deepEqual(validateGroundCommand('WIRE', 52), { ok: true, key: 'WIRE', value: 52, payload: 'WIRE=52.000' });
+    assert.deepEqual(validateGroundCommand('wire', 0.1), { ok: true, key: 'WIRE', value: 0.1, payload: 'WIRE=0.100' });
+    assert.equal((validateGroundCommand('WIRE', 1000) as any).payload, 'WIRE=1000.000');
+    assert.equal((validateGroundCommand('CORRECTION', 0) as any).payload, 'CORRECTION=0.000');
+    assert.equal((validateGroundCommand('CORRECTION', 60) as any).payload, 'CORRECTION=60.000');
+    assert.equal((validateGroundCommand('CORRECTION', 1.23456) as any).payload, 'CORRECTION=1.235');
+    const code = (c: unknown, v: unknown) => (validateGroundCommand(c, v) as any).code;
+    assert.equal(code('WIRE', 0.09), 'VALUE_OUT_OF_RANGE');
+    assert.equal(code('WIRE', 1000.01), 'VALUE_OUT_OF_RANGE');
+    assert.equal(code('CORRECTION', -0.001), 'VALUE_OUT_OF_RANGE');
+    assert.equal(code('CORRECTION', 60.001), 'VALUE_OUT_OF_RANGE');
+    assert.equal(code('WIRE', '52'), 'VALUE_INVALID');
+    assert.equal(code('WIRE', NaN), 'VALUE_INVALID');
+    assert.equal(code('WIRE', Infinity), 'VALUE_INVALID');
+    for (const c of ['REBOOT', 'OTA_BEGIN', 'READ_NOW', 'WIRE=5', '', null]) assert.equal(code(c, 1), 'COMMAND_INVALID', String(c));
+  });
+});
+
+// ─── Service ─────────────────────────────────────────────────────────────────
+
+describe('GroundMonitoringService', () => {
+  test('not configured without URL / USERNAME / PASSWORD; plain mqtt:// is refused (TLS only)', () => {
+    const none = makeService({});
+    assert.equal(none.clients.length, 0);
+    assert.deepEqual(none.svc.brokerInfo(), { configured: false, connected: false, state: 'not_configured', prefix: P });
+    const plain = makeService({ ...ENV, GROUND_MQTT_URL: 'mqtt://cluster.example.hivemq.cloud:1883' });
+    assert.equal(plain.clients.length, 0);
+    assert.equal(plain.svc.brokerInfo().state, 'error');
+  });
+
+  test('connects over TLS with env credentials and subscribes to the three topic filters at QoS 1', () => {
+    const { svc, clients, emits } = makeService();
+    const c = clients[0];
+    assert.equal(c.url, ENV.GROUND_MQTT_URL);
+    assert.equal(c.options.username, 'svc');
+    assert.equal(c.options.password, ENV.GROUND_MQTT_PASSWORD);
+    assert.equal(c.options.rejectUnauthorized, true);
+    assert.match(c.options.clientId, /^spaceiot-backend-ground-[0-9a-f]{8}$/);
+    c.brokerConnects();
+    assert.deepEqual(c.subscribed, [{ topics: [`${P}/+`, `${P}/+/status`, `${P}/+/calibration/ack`], opts: { qos: 1 } }]);
+    assert.equal(svc.brokerInfo().connected, true);
+    assert.deepEqual(emits.at(-1)!.slice(0, 2), [GROUND_BROKER_ROOM, 'groundBroker']);
+    assert.equal(emits.at(-1)![2].connected, true);
+  });
+
+  test('telemetry and LWT status are cached and emitted to the site room only', () => {
+    const { svc, clients, emits } = makeService();
+    const c = clients[0];
+    c.brokerConnects();
+    emits.length = 0;
+    c.deliver(SITE, TELEMETRY);
+    c.deliver(`${SITE}/status`, 'online', true);
+    c.deliver(`${P}/other/status`, 'offline');
+    c.deliver(`${SITE}/calibration/cmd`, 'WIRE=1');      // not subscribed; ignored even if delivered
+    c.deliver(SITE, 'garbage');
+    assert.deepEqual(emits.map(([room, ev]) => [room, ev]), [
+      [groundSiteRoom(SITE), 'groundTelemetry'], [groundSiteRoom(SITE), 'groundStatus'], [groundSiteRoom(`${P}/other`), 'groundStatus'],
+    ]);
+    assert.deepEqual(emits[0][2].telemetry, TELEMETRY);
+    assert.equal(emits[0][2].retained, false);
+    assert.equal(emits[1][2].retained, true);
+    const snap = svc.snapshot(SITE);
+    assert.equal(snap.siteId, 'bw3');
+    assert.equal(snap.status, 'online');
+    assert.equal(snap.telemetry!.water_level_bgl_m, 18.42);
+    assert.deepEqual(svc.knownSites().map((s) => s.siteId).sort(), ['bw3', 'other']);
+    assert.equal(svc.snapshot(`${P}/never`).telemetry, null);
+  });
+
+  test('commands: QoS 1, not retained, to {site}/calibration/cmd; refused while disconnected', async () => {
+    const { svc, clients } = makeService();
+    const actor = { _id: 'u1', name: 'Eng', role: 'engineer' };
+    await assert.rejects(svc.sendCommand(SITE, { key: 'WIRE', value: 52, payload: 'WIRE=52.000' }, actor), (e: any) => e.code === 'BROKER_UNAVAILABLE');
+    clients[0].brokerConnects();
+    const sent = await svc.sendCommand(SITE, { key: 'WIRE', value: 52, payload: 'WIRE=52.000' }, actor);
+    assert.deepEqual(clients[0].published, [{ topic: `${SITE}/calibration/cmd`, payload: 'WIRE=52.000', opts: { qos: 1, retain: false } }]);
+    assert.match(sent.commandId, /^[0-9a-f-]{36}$/);
+    clients[0].failPublish = new Error('not authorized');
+    await assert.rejects(svc.sendCommand(SITE, { key: 'CORRECTION', value: 1, payload: 'CORRECTION=1.000' }, actor), (e: any) => e.code === 'PUBLISH_FAILED');
+  });
+
+  test('ACK forwarding: emitted to the site room, matched to the pending command and audited', async () => {
+    const { svc, clients, emits, audits, tick } = makeService();
+    const c = clients[0];
+    c.brokerConnects();
+    const actor = { _id: 'u1', name: 'Eng', role: 'engineer' };
+    const sent = await svc.sendCommand(SITE, { key: 'WIRE', value: 52, payload: 'WIRE=52.000' }, actor);
+    tick(1500);
+    emits.length = 0;
+    c.deliver(`${SITE}/calibration/ack`, { key: 'WIRE', value: 52, result: 'ok', cal_count: 4 });
+    assert.equal(emits.length, 1);
+    const [room, ev, data] = emits[0];
+    assert.equal(room, groundSiteRoom(SITE));
+    assert.equal(ev, 'groundAck');
+    assert.equal(data.commandId, sent.commandId);
+    assert.deepEqual(data.ack, { key: 'WIRE', value: 52, result: 'ok', accepted: true, cal_count: 4 });
+    assert.equal(audits.length, 1);
+    assert.equal(audits[0][1], 'GROUND_COMMAND_ACKED');
+    assert.equal(audits[0][0], actor);
+    assert.equal(audits[0][3], SITE);
+    assert.equal(audits[0][4]!.latencyMs, 1500);
+    assert.equal(svc.snapshot(SITE).lastAck!.commandId, sent.commandId);
+
+    // A second ack for the same key no longer matches a command; a rejection is audited as such.
+    c.deliver(`${SITE}/calibration/ack`, { key: 'WIRE', value: 52, result: 'ok' });
+    assert.equal(emits.at(-1)![2].commandId, null);
+    await svc.sendCommand(SITE, { key: 'CORRECTION', value: 70, payload: 'CORRECTION=70.000' }, actor);
+    c.deliver(`${SITE}/calibration/ack`, { key: 'CORRECTION', value: 70, result: 'rejected', reason: 'out of range' });
+    assert.equal(audits.at(-1)![1], 'GROUND_COMMAND_REJECTED');
+    assert.equal(audits.at(-1)![4]!.reason, 'out of range');
+
+    // Retained acks are history: never matched to a command sent now.
+    await svc.sendCommand(SITE, { key: 'WIRE', value: 53, payload: 'WIRE=53.000' }, actor);
+    c.deliver(`${SITE}/calibration/ack`, { key: 'WIRE', value: 52, result: 'ok' }, true);
+    assert.equal(emits.at(-1)![2].commandId, null);
+  });
+
+  test('a pending command expires after 5 minutes', async () => {
+    const { clients, emits, svc, tick } = makeService();
+    clients[0].brokerConnects();
+    await svc.sendCommand(SITE, { key: 'WIRE', value: 52, payload: 'WIRE=52.000' }, { _id: 'u1' });
+    tick(5 * 60_000 + 1);
+    clients[0].deliver(`${SITE}/calibration/ack`, { key: 'WIRE', value: 52, result: 'ok' });
+    assert.equal(emits.at(-1)![2].commandId, null);
+  });
+});
+
+// ─── API + sockets ───────────────────────────────────────────────────────────
+
+const users = memoryCollection();
+const logs = memoryCollection();
+const sysConfigs = memoryCollection();
+const restores: Array<() => void> = [];
+const savedConsole = { log: console.log, warn: console.warn, error: console.error };
+let server: http.Server;
+let base = '';
+let engineer: any, admin: any, operator: any, noScada: any, inactive: any;
+let ctx: ReturnType<typeof makeService>;
+
+const mkUser = (role: string, permissions: string[], extra: Record<string, unknown> = {}) =>
+  seed(users, { name: `${role} ${crypto.randomBytes(2).toString('hex')}`, email: `${role}-${crypto.randomBytes(3).toString('hex')}@example.com`, role, isActive: true, authProvider: 'google', permissions, subpagePermissions: [], ...extra });
+
+async function call(method: string, pathAndQuery: string, user?: any, body?: unknown) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (user) headers.Authorization = `Bearer ${signAccessToken(String(user._id))}`;
+  const res = await fetch(`${base}/api/ground-monitoring${pathAndQuery}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await res.text();
+  return { status: res.status, json: text ? JSON.parse(text) : undefined };
+}
+const actions = () => logs.docs.map((l) => l.action);
+
+before(async () => {
+  for (const k of ['log', 'warn', 'error'] as const) console[k] = () => {};
+  restores.push(installStubs(User, users), installStubs(ActivityLog, logs), installStubs(SystemConfig, sysConfigs));
+  engineer = await mkUser('engineer', ['dashboard', 'scada']);
+  admin = await mkUser('admin', ['dashboard', 'scada']);
+  operator = await mkUser('operator', ['dashboard', 'scada']);
+  noScada = await mkUser('operator', ['dashboard', 'reports']);
+  inactive = await mkUser('engineer', ['dashboard', 'scada'], { isActive: false });
+  const app = express();
+  app.use(express.json());
+  app.use('/api/ground-monitoring', groundMonitoringRoutes);
+  server = http.createServer(app);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  base = `http://127.0.0.1:${(server.address() as any).port}`;
+});
+
+after(async () => {
+  await new Promise<void>((r) => server.close(() => r()));
+  restores.forEach((r) => r());
+  Object.assign(console, savedConsole);
+});
+
+describe('/api/ground-monitoring', () => {
+  beforeEach(() => {
+    ctx = makeService();
+    setGroundMonitoringService(ctx.svc);
+    logs.docs.length = 0;
+  });
+
+  test('auth, page and module are required for status and command', async () => {
+    assert.equal((await call('GET', '/status')).status, 401);
+    assert.equal((await call('POST', '/command', undefined, { topic: SITE, command: 'WIRE', value: 5 })).status, 401);
+    const r = await call('GET', '/status', noScada);
+    assert.equal(r.status, 403);
+    assert.equal(r.json.code, 'PAGE_FORBIDDEN');
+    assert.equal((await call('POST', '/command', noScada, { topic: SITE, command: 'WIRE', value: 5 })).status, 403);
+    assert.equal(ctx.clients[0].published.length, 0);
+  });
+
+  test('GET /status: broker state and known sites; with ?topic the cached telemetry, status and ack', async () => {
+    let r = await call('GET', '/status', operator);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json, { broker: { configured: true, connected: false, state: 'connecting', prefix: P }, sites: [] });
+    ctx.clients[0].brokerConnects();
+    ctx.clients[0].deliver(SITE, TELEMETRY);
+    ctx.clients[0].deliver(`${SITE}/status`, 'online');
+    r = await call('GET', `/status?topic=${encodeURIComponent(SITE)}`, operator);
+    assert.equal(r.status, 200);
+    assert.equal(r.json.broker.connected, true);
+    assert.equal(r.json.topic, SITE);
+    assert.equal(r.json.siteId, 'bw3');
+    assert.equal(r.json.status, 'online');
+    assert.deepEqual(r.json.telemetry, TELEMETRY);
+    assert.equal(r.json.sites[0].siteTopic, SITE);
+    assert.equal((await call('GET', `/status?topic=${encodeURIComponent('capuf/#')}`, operator)).json.code, 'TOPIC_INVALID');
+    assert.equal((await call('GET', `/status?topic=${encodeURIComponent('elsewhere/bw3')}`, operator)).status, 400);
+  });
+
+  test('POST /command: operators are refused (403) and the refusal is audited; nothing is published', async () => {
+    ctx.clients[0].brokerConnects();
+    const r = await call('POST', '/command', operator, { topic: SITE, command: 'WIRE', value: 52 });
+    assert.equal(r.status, 403);
+    assert.equal(r.json.code, 'FORBIDDEN');
+    assert.deepEqual(actions(), ['GROUND_COMMAND_DENIED']);
+    assert.equal(logs.docs[0].target, SITE);
+    assert.equal(ctx.clients[0].published.length, 0);
+    assert.equal((await call('POST', '/command', inactive, { topic: SITE, command: 'WIRE', value: 52 })).status, 403, 'inactive accounts are refused by auth');
+    assert.equal(ctx.clients[0].published.length, 0);
+  });
+
+  test('POST /command: strict validation (topic, command whitelist, numeric range, no extra fields)', async () => {
+    ctx.clients[0].brokerConnects();
+    const bad = [
+      [{ topic: 'elsewhere/bw3', command: 'WIRE', value: 5 }, 'TOPIC_INVALID'],
+      [{ topic: `${SITE}/status`, command: 'WIRE', value: 5 }, 'TOPIC_INVALID'],
+      [{ topic: SITE, command: 'REBOOT', value: 1 }, 'COMMAND_INVALID'],
+      [{ topic: SITE, command: 'WIRE', value: '52' }, 'VALUE_INVALID'],
+      [{ topic: SITE, command: 'WIRE', value: 0.05 }, 'VALUE_OUT_OF_RANGE'],
+      [{ topic: SITE, command: 'WIRE', value: 1001 }, 'VALUE_OUT_OF_RANGE'],
+      [{ topic: SITE, command: 'CORRECTION', value: -1 }, 'VALUE_OUT_OF_RANGE'],
+      [{ topic: SITE, command: 'CORRECTION', value: 61 }, 'VALUE_OUT_OF_RANGE'],
+      [{ topic: SITE, command: 'WIRE', value: 5, retain: true }, 'COMMAND_INVALID'],
+    ] as const;
+    for (const [body, code] of bad) {
+      const r = await call('POST', '/command', engineer, body);
+      assert.equal(r.status, 400, JSON.stringify(body));
+      assert.equal(r.json.code, code, JSON.stringify(body));
+    }
+    assert.equal(ctx.clients[0].published.length, 0);
+  });
+
+  test('POST /command: engineer publishes WIRE, admin publishes CORRECTION; both audited; ACK is forwarded and audited', async () => {
+    const c = ctx.clients[0];
+    c.brokerConnects();
+    const r = await call('POST', '/command', engineer, { topic: SITE, command: 'WIRE', value: 52.25 });
+    assert.equal(r.status, 202);
+    assert.equal(r.json.payload, 'WIRE=52.250');
+    assert.equal(r.json.topic, `${SITE}/calibration/cmd`);
+    assert.deepEqual(c.published.at(-1), { topic: `${SITE}/calibration/cmd`, payload: 'WIRE=52.250', opts: { qos: 1, retain: false } });
+    const r2 = await call('POST', '/command', admin, { topic: SITE, command: 'CORRECTION', value: 0.15 });
+    assert.equal(r2.status, 202);
+    assert.equal(c.published.at(-1)!.payload, 'CORRECTION=0.150');
+    await new Promise((res) => setImmediate(res));
+    assert.deepEqual(actions(), ['GROUND_COMMAND_SENT', 'GROUND_COMMAND_SENT']);
+    const sentLog = logs.docs[0];
+    assert.equal(sentLog.module, 'ground_monitoring');
+    assert.equal(sentLog.target, SITE);
+    assert.equal(sentLog.details.payload, 'WIRE=52.250');
+    assert.equal(sentLog.details.commandId, r.json.commandId);
+    assert.equal(String(sentLog.user), String(engineer._id));
+
+    ctx.emits.length = 0;
+    c.deliver(`${SITE}/calibration/ack`, { key: 'WIRE', value: 52.25, result: 'ok', cal_count: 5 });
+    assert.deepEqual(ctx.emits.map(([room, ev, d]) => [room, ev, d.commandId]), [[groundSiteRoom(SITE), 'groundAck', r.json.commandId]]);
+    assert.equal(ctx.audits.at(-1)![1], 'GROUND_COMMAND_ACKED');
+    assert.equal(String(ctx.audits.at(-1)![0]._id), String(engineer._id));
+  });
+
+  test('POST /command while the broker is down: 503 BROKER_UNAVAILABLE, audited as failed', async () => {
+    const r = await call('POST', '/command', engineer, { topic: SITE, command: 'WIRE', value: 52 });
+    assert.equal(r.status, 503);
+    assert.equal(r.json.code, 'BROKER_UNAVAILABLE');
+    await new Promise((res) => setImmediate(res));
+    assert.deepEqual(actions(), ['GROUND_COMMAND_FAILED']);
+  });
+});
+
+describe('joinGroundSite (Socket.IO)', () => {
+  const fakeSocket = (userId?: string) => {
+    const rooms = new Set<string>();
+    return { data: { userId } as { userId?: string; groundSite?: string }, rooms, join: (r: string) => { rooms.add(r); }, leave: (r: string) => { rooms.delete(r); }, on: () => undefined };
+  };
+
+  test('checks the topic, the user, the SCADA page and the Ground Monitoring module', async () => {
+    const svc = makeService().svc;
+    assert.deepEqual(await joinGroundSite(fakeSocket(String(engineer._id)), 'capuf/#', svc), { ok: false, error: 'invalid_topic' });
+    assert.deepEqual(await joinGroundSite(fakeSocket(undefined), SITE, svc), { ok: false, error: 'unauthorized' });
+    assert.deepEqual(await joinGroundSite(fakeSocket(String(inactive._id)), SITE, svc), { ok: false, error: 'unauthorized' });
+    const denied = fakeSocket(String(noScada._id));
+    assert.deepEqual(await joinGroundSite(denied, SITE, svc), { ok: false, error: 'forbidden' });
+    assert.equal(denied.rooms.size, 0);
+  });
+
+  test('an allowed viewer joins the site room and the broker room, gets the snapshot, and switches sites cleanly', async () => {
+    const { svc, clients } = makeService();
+    clients[0].brokerConnects();
+    clients[0].deliver(SITE, TELEMETRY);
+    const s = fakeSocket(String(operator._id));
+    const r: any = await joinGroundSite(s, SITE, svc);
+    assert.equal(r.ok, true);
+    assert.equal(r.snapshot.telemetry.water_level_bgl_m, 18.42);
+    assert.equal(r.broker.connected, true);
+    assert.deepEqual([...s.rooms].sort(), [GROUND_BROKER_ROOM, groundSiteRoom(SITE)].sort());
+    await joinGroundSite(s, `${P}/bw4`, svc);
+    assert.deepEqual([...s.rooms].sort(), [GROUND_BROKER_ROOM, groundSiteRoom(`${P}/bw4`)].sort());
+  });
+});
+
+describe('configuration', () => {
+  test('credentials come only from env: .env.example documents the keys empty; no broker secrets in source', () => {
+    const example = readFileSync(path.join(ROOT, 'backend/.env.example'), 'utf8');
+    for (const k of ['GROUND_MQTT_URL', 'GROUND_MQTT_USERNAME', 'GROUND_MQTT_PASSWORD']) assert.match(example, new RegExp(`^${k}=$`, 'm'), k);
+    assert.match(example, /^GROUND_MQTT_TOPIC_PREFIX=capuf\/glt500t$/m);
+    const src = readFileSync(path.join(ROOT, 'backend/src/services/groundMonitoringMqttService.ts'), 'utf8');
+    assert.doesNotMatch(src, /hivemq\.cloud/i, 'no broker host hard-coded');
+    assert.doesNotMatch(src, /password:\s*['"]/, 'no literal password');
+    assert.doesNotMatch(src, /console\.\w+\([^)]*\b(password|username|url)\b/, 'credential values never logged');
+  });
+
+  test('server.ts mounts the routes after the calibration API, registers the socket handlers and starts/stops the service', () => {
+    const server = readFileSync(path.join(ROOT, 'backend/src/server.ts'), 'utf8');
+    const cal = server.indexOf("app.use('/api/ground-monitoring/calibration', groundCalibrationRoutes)");
+    const gm = server.indexOf("app.use('/api/ground-monitoring', groundMonitoringRoutes)");
+    assert.ok(cal > 0 && gm > cal);
+    assert.match(server, /registerGroundMonitoringSocketHandlers\(socket\)/);
+    assert.match(server, /groundMonitoringService\.start\(/);
+    assert.match(server, /groundMonitoringService\.stop\(\)/);
+  });
+});

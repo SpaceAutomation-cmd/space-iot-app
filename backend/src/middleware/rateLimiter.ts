@@ -53,6 +53,32 @@ export const hierarchyWriteLimiter = rateLimit({
   },
 });
 
+/** Ground Monitoring sensor calibration writes (save / restore factory): 60 per hour per user. */
+export const groundCalibrationWriteLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 60,
+  keyGenerator: perUserKey,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    if (req.user) void logActivity(req.user, 'GROUND_CALIBRATION_RATE_LIMITED', 'ground_monitoring', req.params?.siteKey, undefined, { method: req.method });
+    res.status(429).json({ error: 'Too many requests', message: 'Too many calibration changes. Try again later.', code: 'RATE_LIMITED' });
+  },
+});
+
+/** Ground Monitoring WIRE / CORRECTION commands to field controllers: 20 per 10 minutes per user. */
+export const groundCommandLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 20,
+  keyGenerator: perUserKey,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    if (req.user) void logActivity(req.user, 'GROUND_COMMAND_RATE_LIMITED', 'ground_monitoring', typeof req.body?.topic === 'string' ? req.body.topic.slice(0, 128) : undefined);
+    res.status(429).json({ error: 'Too many requests', message: 'Too many calibration commands. Try again in a few minutes.', code: 'RATE_LIMITED' });
+  },
+});
+
 /** Report exports and previews (Phase 2C): 120 per hour per user (each export queries history). */
 export const reportLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
