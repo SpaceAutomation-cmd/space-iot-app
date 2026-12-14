@@ -165,7 +165,7 @@ describe('report filters and export helpers', () => {
     assert.ok(!/SAMPLE|mock/i.test(panel), 'no mock data');
     // The module catalogue lives in the shared permission files (User.ts / useRole.ts re-export it).
     for (const f of ['../../backend/src/models/modulePermissions.ts', '../src/lib/modulePermissions.ts']) {
-      assert.match(src(f), /reports: \['reports\.controllers', 'reports\.pump', 'reports\.electrical', 'reports\.oms', 'reports\.rssi'\]/, f);
+      assert.match(src(f), /reports: \['reports\.controllers', 'reports\.ground_monitoring', 'reports\.pump', 'reports\.electrical', 'reports\.oms', 'reports\.rssi'\]/, f);
     }
   });
 });

@@ -38,7 +38,7 @@ export const ROLE_DEFAULT_PAGES: Readonly<Record<string, readonly string[]>> = {
 export const SUBPAGE_DEFINITIONS: Readonly<Record<string, readonly string[]>> = {
   admin:   ['admin.users', 'admin.roles', 'admin.teams', 'admin.system', 'admin.infrastructure', 'admin.activity'],
   scada:   ['scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring'],
-  reports: ['reports.controllers', 'reports.pump', 'reports.electrical', 'reports.oms', 'reports.rssi'],
+  reports: ['reports.controllers', 'reports.ground_monitoring', 'reports.pump', 'reports.electrical', 'reports.oms', 'reports.rssi'],
   devices: ['devices.lorawan', 'devices.wifi', 'devices.gsm', 'devices.bluetooth', 'devices.esp32'],
 };
 
@@ -56,6 +56,7 @@ export const SUBPAGE_LABELS: Readonly<Record<string, string>> = {
   'scada.provisioning':      'Fleet Provisioning',
   'scada.ground_monitoring': 'Ground Monitoring',
   'reports.controllers':     '4G Controller Reports',
+  'reports.ground_monitoring': 'Groundwater Monitoring Reports',
   'reports.pump':            'Pump Reports',
   'reports.electrical':      'Electrical',
   'reports.oms':             'OMS Maintenance',
@@ -80,13 +81,23 @@ export const ROLE_DEFAULT_SCADA_MODULES: Readonly<Record<string, readonly string
 };
 
 /**
+ * Modules outside SCADA that a NEW user gets only with one of ENGINEERING_DEFAULT_ROLES (an admin
+ * can grant them to anyone). Legacy users keep the per-page rule of effectiveSubpages.
+ */
+export const ENGINEERING_DEFAULT_MODULES: readonly string[] = ['reports.ground_monitoring'];
+export const ENGINEERING_DEFAULT_ROLES: readonly string[] = ['super_admin', 'admin', 'engineer'];
+
+/**
  * Module keys a NEW user of `role` gets: every report tab, device protocol and admin section (all of
- * them were open to new users before modules existed, so this is unchanged) plus the role's SCADA
- * modules.
+ * them were open to new users before modules existed, so this is unchanged) except the
+ * engineering-only ones for other roles, plus the role's SCADA modules.
  */
 export function defaultSubpagesForRole(role: string | null | undefined): string[] {
   const scada = ROLE_DEFAULT_SCADA_MODULES[role ?? ''] ?? VIEW_SCADA_MODULES;
-  return ALL_SUBPAGES.filter((k) => !k.startsWith('scada.') || scada.includes(k));
+  const engineering = ENGINEERING_DEFAULT_ROLES.includes(role ?? '');
+  return ALL_SUBPAGES.filter((k) => (k.startsWith('scada.')
+    ? scada.includes(k)
+    : engineering || !ENGINEERING_DEFAULT_MODULES.includes(k)));
 }
 
 export interface PermissionSubject {
@@ -179,6 +190,7 @@ export const ROLE_ROW_PAGES: Readonly<Record<string, string | null>> = {
 /** Module rows of the role matrix. Each sits under its parent row (its page key: scada, reports). */
 export const ROLE_MATRIX_SUBPAGES: readonly string[] = [
   'scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring', 'reports.controllers',
+  'reports.ground_monitoring',
 ];
 
 /** Every row of the role matrix: page rows, then module rows. */
@@ -283,6 +295,7 @@ export const MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   'scada.provisioning':      'Board pinout library, batch tokens, Pending devices inbox and bulk CSV import (engineering roles).',
   'scada.ground_monitoring': 'Groundwater Monitor dashboard under SCADA.',
   'reports.controllers':     'Telemetry, alarm and health exports for 4G controllers.',
+  'reports.ground_monitoring': 'Groundwater (GLT500T) history: water level, temperature and sensor status exports (CSV, Excel, PDF).',
   'reports.pump':            'Pump reports tab.',
   'reports.electrical':      'Electrical reports tab.',
   'reports.oms':             'OMS maintenance reports tab.',
@@ -312,7 +325,7 @@ export interface PermissionCategory {
 export const PERMISSION_CATEGORIES: readonly PermissionCategory[] = [
   { id: 'core',       label: 'Core',          description: 'Everyday screens.',                                         pages: ['dashboard', 'devices', 'console', 'oms', 'tickets', 'documents', 'billing_view'] },
   { id: 'scada',      label: 'SCADA Modules', description: 'Switch each SCADA screen on or off for this user.',        pages: ['scada'] },
-  { id: 'reports',    label: 'Reports',       description: 'Report tabs, including 4G Controller Reports.',            pages: ['reports'] },
+  { id: 'reports',    label: 'Reports',       description: 'Report tabs, including 4G Controller and Groundwater Monitoring Reports.',            pages: ['reports'] },
   { id: 'management', label: 'Management',    description: 'Restricted administration.',                                pages: ['admin', 'super_admin'] },
 ];
 

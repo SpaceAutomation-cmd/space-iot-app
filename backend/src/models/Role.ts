@@ -12,6 +12,7 @@ export const ALL_MODULES = [
   'dashboard', 'tickets', 'projects', 'documents',
   'billing', 'reports', 'devices', 'scada', 'oms', 'users', 'admin',
   'scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring', 'reports.controllers',
+  'reports.ground_monitoring',
 ] as const;
 
 export type PermissionModule = typeof ALL_MODULES[number];

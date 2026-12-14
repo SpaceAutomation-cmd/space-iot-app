@@ -206,9 +206,11 @@ describe('resolver (models/modulePermissions.ts)', () => {
     for (const role of ['ews', 'ows', 'supervisor', 'operator', 'wua', 'quality_assurance', 'unknown-role']) {
       assert.deepEqual(scadaOf(role), ['scada.controllers', 'scada.ground_monitoring'], role);
     }
-    // non-SCADA modules stay all-on for new users (as when the list was empty)
+    // non-SCADA modules stay all-on for new users (as when the list was empty), except the
+    // engineering-only Groundwater Monitoring Reports, which only super_admin / admin / engineer get.
     const nonScada = ALL_SUBPAGES.filter((k) => !k.startsWith('scada.'));
-    assert.deepEqual(defaultSubpagesForRole('operator').filter((k) => !k.startsWith('scada.')), nonScada);
+    assert.deepEqual(defaultSubpagesForRole('operator').filter((k) => !k.startsWith('scada.')), nonScada.filter((k) => k !== 'reports.ground_monitoring'));
+    assert.deepEqual(defaultSubpagesForRole('engineer').filter((k) => !k.startsWith('scada.')), nonScada);
     assert.ok(defaultSubpagesForRole('engineer').includes('reports.controllers'));
   });
 

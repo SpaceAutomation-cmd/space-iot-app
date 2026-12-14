@@ -140,6 +140,7 @@ export function memoryCollection(uniqueKeys: string[][] = []): MemoryCollection 
       hit.forEach((d) => applyUpdate(d, update));
       return { matchedCount: hit.length };
     },
+    aggregate: async (pipeline: any[]) => aggregate(col.docs, pipeline),
     deleteOne: async (filter: any) => {
       const i = col.docs.findIndex((d) => matches(d, filter));
       if (i >= 0) col.docs.splice(i, 1);
@@ -147,6 +148,59 @@ export function memoryCollection(uniqueKeys: string[][] = []): MemoryCollection 
     },
   };
   return col;
+}
+
+/**
+ * Small aggregation subset: $match, $sort (several keys), $limit and $group with an `_id` of '$field'
+ * (or null) and $first / $last / $min / $max / $sum / $avg accumulators over '$field' (or a number for $sum).
+ */
+function aggregate(docs: any[], pipeline: any[]): any[] {
+  let rows = [...docs];
+  const val = (doc: any, expr: any) => (typeof expr === 'string' && expr.startsWith('$') ? get(doc, expr.slice(1)) : expr);
+  for (const stage of pipeline) {
+    const [op, arg] = Object.entries(stage)[0] as [string, any];
+    if (op === '$match') rows = rows.filter((d) => matches(d, arg));
+    else if (op === '$limit') rows = rows.slice(0, arg);
+    else if (op === '$sort') {
+      const keys = Object.entries(arg) as Array<[string, 1 | -1]>;
+      rows.sort((a, b) => {
+        for (const [k, dir] of keys) {
+          const x = norm(get(a, k)); const y = norm(get(b, k));
+          if (x < y) return -dir;
+          if (x > y) return dir;
+        }
+        return 0;
+      });
+    } else if (op === '$group') {
+      const groups = new Map<string, any[]>();
+      for (const d of rows) {
+        const key = JSON.stringify(norm(val(d, arg._id)) ?? null);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key)!.push(d);
+      }
+      rows = [...groups.values()].map((members) => {
+        const out: any = { _id: val(members[0], arg._id) ?? null };
+        for (const [field, acc] of Object.entries(arg).filter(([f]) => f !== '_id') as Array<[string, any]>) {
+          const [accOp, expr] = Object.entries(acc)[0] as [string, any];
+          const vals = members.map((m) => val(m, expr));
+          const nums = vals.filter((v) => typeof v === 'number' || v instanceof Date);
+          switch (accOp) {
+            case '$first': out[field] = vals[0]; break;
+            case '$last': out[field] = vals[vals.length - 1]; break;
+            case '$min': out[field] = nums.reduce<any>((m, v) => (m === undefined || norm(v) < norm(m) ? v : m), undefined); break;
+            case '$max': out[field] = nums.reduce<any>((m, v) => (m === undefined || norm(v) > norm(m) ? v : m), undefined); break;
+            case '$sum': out[field] = typeof expr === 'number' ? expr * members.length : nums.reduce((s: number, v) => s + Number(v), 0); break;
+            case '$avg': out[field] = nums.length ? nums.reduce((s: number, v) => s + Number(v), 0) / nums.length : null; break;
+            default: throw new Error(`memoryModel: unsupported accumulator ${accOp}`);
+          }
+        }
+        return out;
+      });
+    } else {
+      throw new Error(`memoryModel: unsupported aggregation stage ${op}`);
+    }
+  }
+  return rows;
 }
 
 /** Keep Dates and ObjectIds (JSON round-trip would stringify them). */

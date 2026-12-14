@@ -106,6 +106,10 @@ export const API_ENDPOINTS = {
   CONTROLLER_INTERLOCKS: (id: string) => `${API_BASE_URL}/api/controllers/${encodeURIComponent(id)}/interlocks`,
   // Phase 2C report exports: GET ?format=csv|xlsx|pdf|json&projectId&plantId&siteId&controllerId&from&to&utcOffset
   REPORT_CONTROLLERS: (type: 'telemetry' | 'alarms' | 'health') => `${API_BASE_URL}/api/reports/controllers/${type}`,
+  // Reports › Groundwater Monitoring (module reports.ground_monitoring): GET sites (historian + live),
+  // GET telemetry ?topic&from&to&format=json|csv|xlsx|pdf&tz (at most 31 days; JSON = summary + 100 rows).
+  REPORT_GROUND_SITES: `${API_BASE_URL}/api/reports/ground-monitoring/sites`,
+  REPORT_GROUND_TELEMETRY: `${API_BASE_URL}/api/reports/ground-monitoring/telemetry`,
   // Fleet commissioning: board profiles (read: all; write: engineer/admin), provisioning batch
   // tokens (engineer/admin; shown once), arming / reset / revoke and bulk CSV import.
   BOARD_PROFILES: `${API_BASE_URL}/api/board-profiles`,

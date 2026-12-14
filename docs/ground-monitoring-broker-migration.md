@@ -36,6 +36,7 @@ The backend subscribes to `{prefix}/+`, `{prefix}/+/status` and `{prefix}/+/cali
 | `GROUND_MQTT_USERNAME`, `GROUND_MQTT_PASSWORD` | Backend's own HiveMQ credentials. |
 | `GROUND_MQTT_TOPIC_PREFIX` | Default `capuf/glt500t`. Wildcards are not accepted. |
 | `GROUND_MQTT_CLIENT_ID` | Optional. The default is `spaceiot-backend-ground-<random>`. |
+| `GROUND_HISTORY_SAVE_INTERVAL_SEC` | Historian interval per site, 1 to 86400 seconds. Default `60`. |
 
 The service stays off until the URL, username and password are all set. The dashboard then shows the broker lamp as *Not configured*. Credentials are never logged and never sent to a client.
 
@@ -69,6 +70,28 @@ The service stays off until the URL, username and password are all set. The dash
 
 The dashboard is sandboxed: no `allow-same-origin`, CSP `connect-src 'none'`, and only its own `glt500t-calibration.js` is loaded. It accepts messages only from its parent window, with the origin pinned. The wrapper accepts messages only from the iframe's window with origin `null`. The wrapper never forwards tokens, headers or broker credentials to the dashboard.
 
+## Historian and reports
+
+Every valid telemetry reading that is not retained is also written to MongoDB (`models/GroundTelemetry.ts`). The collection has **no TTL index**, so history is kept permanently.
+
+- **When a reading is stored, per site:** the first reading after start-up, then once per `GROUND_HISTORY_SAVE_INTERVAL_SEC`. A reading is stored at once when `level_status`, `temperature_status` or `cal_count` changes, or when `water_level_bgl_m` moves 0.05 m or more from the last stored point. That is about 1,440 documents per site per day.
+- **Retained messages are not stored.** A retained message replays an old reading after a reconnect.
+- **Writes are fire-and-forget.** A database error is logged at most once a minute and never delays or stops the live Socket.IO stream.
+- **Timestamps** are when the backend received the reading. The firmware sends no clock.
+
+**Reports › Groundwater Monitoring** is available to users with the `reports.ground_monitoring` module (*Groundwater Monitoring Reports*):
+- **Who has it:** new super_admin, admin and engineer users get it by default. Legacy users who have the Reports page and no stored report modules keep it. Anyone else needs it granted in Admin Panel › Users or through a role matrix.
+- **`GET /api/reports/ground-monitoring/sites`:** sites with stored history, merged with the live sites. Each entry has `siteTopic`, `siteId`, `lastSeenAt`, `live`, `status` and `hasHistory`.
+- **`GET /api/reports/ground-monitoring/telemetry`:** takes `topic` (or `siteTopic`), `from`, `to`, `format` and `tz`.
+  - `format` is `json`, `csv`, `xlsx` or `pdf`.
+  - `tz` is an IANA zone. The default is `Asia/Kolkata`.
+  - The period is at most 31 days. The default is the last 24 hours.
+  - JSON returns the summary for the whole period plus the first 100 rows.
+  - Files are capped at 20,000 rows (CSV and Excel) or 2,000 rows (PDF). A period with more readings is downsampled evenly, and the summary still uses every reading.
+  - A period with more than 250,000 readings is refused.
+- **Exports** reuse the 4G controller report writers: CSV with formula neutralisation, ExcelJS, and the built-in PDF writer. The Excel data sheet and the PDF header show the site, the period and the summary.
+- **Controls:** the route is rate limited by `reportLimiter`. File exports are audited as `REPORT_EXPORTED`, with `report: 'ground_monitoring'`.
+
 ## Removed
 
 - The `broker.emqx.io` connection, Paho and Chart.js (`public/ground-monitoring/vendor/`), the public-broker warning banner, the `NEXT_PUBLIC_GROUND_MONITORING_CONTROLS` / `?controls=demo` switch, and the broker, Apps Script and Open-Meteo entries in the dashboard CSP.
@@ -77,6 +100,6 @@ The dashboard is sandboxed: no `allow-same-origin`, CSP `connect-src 'none'`, an
 ## Still open
 
 1. **Per-device broker credentials and ACLs on HiveMQ.** Each controller should be allowed to publish only its own `{prefix}/{siteId}/…` topics and to subscribe only to its own `calibration/cmd`. Configure this in the HiveMQ Cloud console.
-2. **Stored history.** Readings are cached in memory only. Persisting them (a model plus reports) would replace the Google Sheets history.
-3. **Single backend instance.** The cache and pending-command matching live in memory, as for the 4G controllers.
-4. **Per-site access.** Assigning sites to users or teams would need a site registry.
+2. **Single backend instance.** The cache and pending-command matching live in memory, as for the 4G controllers.
+3. **Per-site access.** Assigning sites to users or teams would need a site registry. Live data and reports are both gated per module, not per site.
+4. **Historian growth.** About 0.5 M documents per site per year at the default interval, with nothing deleted. Watch the collection size; archive it or raise the interval if needed.

@@ -7,6 +7,8 @@ import { API_ENDPOINTS } from '@/lib/config';
 import { apiFetch } from '@/lib/apiFetch';
 import { describeApiError } from '@/lib/controllerStatus';
 import { FORMAT_LABELS, ReportRequest, filenameFromDisposition, reportQuery } from '@/lib/reportExport';
+import { groundReportQuery, parseGroundPreview, parseGroundSites } from '@/lib/groundReports';
+import type { GroundPreview, GroundReportRequest, GroundSite } from '@/lib/groundReports';
 
 export interface ReportPreview {
   title: string;
@@ -30,14 +32,15 @@ export function reportRowCount(header: string | null): number | null {
   return Number.isSafeInteger(n) ? n : null;
 }
 
-async function get(r: ReportRequest): Promise<Response | { error: string }> {
+async function getUrl(url: string): Promise<Response | { error: string }> {
   try {
     // GET without a body: no Content-Type. apiFetch adds the Authorization header.
-    return await apiFetch(`${API_ENDPOINTS.REPORT_CONTROLLERS(r.type)}?${reportQuery(r)}`, { cache: 'no-store' });
+    return await apiFetch(url, { cache: 'no-store' });
   } catch {
     return { error: describeApiError(null) };
   }
 }
+const get = (r: ReportRequest) => getUrl(`${API_ENDPOINTS.REPORT_CONTROLLERS(r.type)}?${reportQuery(r)}`);
 
 async function failure(res: Response): Promise<string> {
   try {
@@ -62,11 +65,14 @@ export async function previewReport(r: Omit<ReportRequest, 'format'>): Promise<R
 }
 
 export async function downloadReport(r: ReportRequest): Promise<Result<{ filename: string; rows: number | null }>> {
-  const res = await get(r);
+  return saveDownload(await get(r), `controller-${r.type}.${r.format}`);
+}
+
+/** Save a file response through a temporary object URL (name from Content-Disposition, made safe). */
+async function saveDownload(res: Response | { error: string }, fallback: string): Promise<Result<{ filename: string; rows: number | null }>> {
   if ('error' in res) return { ok: false, message: res.error };
   if (!res.ok) return { ok: false, message: await failure(res) };
   const blob = await res.blob();
-  const fallback = `controller-${r.type}.${r.format}`;
   const filename = filenameFromDisposition(res.headers.get('Content-Disposition'), fallback);
   const url = URL.createObjectURL(blob);
   try {
@@ -84,3 +90,33 @@ export async function downloadReport(r: ReportRequest): Promise<Result<{ filenam
 }
 
 export const formatLabel = (f: keyof typeof FORMAT_LABELS) => FORMAT_LABELS[f];
+
+// ─── Reports › Groundwater Monitoring ─────────────────────────────────────────
+
+export async function fetchGroundSites(): Promise<Result<GroundSite[]>> {
+  const res = await getUrl(API_ENDPOINTS.REPORT_GROUND_SITES);
+  if ('error' in res) return { ok: false, message: res.error };
+  if (!res.ok) return { ok: false, message: await failure(res) };
+  try {
+    return { ok: true, data: parseGroundSites(await res.json()) };
+  } catch {
+    return { ok: false, message: 'The server returned an unexpected response.' };
+  }
+}
+
+export async function previewGroundReport(r: Omit<GroundReportRequest, 'format'>): Promise<Result<GroundPreview>> {
+  const res = await getUrl(`${API_ENDPOINTS.REPORT_GROUND_TELEMETRY}?${groundReportQuery({ ...r, format: 'json' })}`);
+  if ('error' in res) return { ok: false, message: res.error };
+  if (!res.ok) return { ok: false, message: await failure(res) };
+  try {
+    const data = parseGroundPreview(await res.json());
+    return data ? { ok: true, data } : { ok: false, message: 'The server returned an unexpected response.' };
+  } catch {
+    return { ok: false, message: 'The server returned an unexpected response.' };
+  }
+}
+
+export async function downloadGroundReport(r: GroundReportRequest): Promise<Result<{ filename: string; rows: number | null }>> {
+  const res = await getUrl(`${API_ENDPOINTS.REPORT_GROUND_TELEMETRY}?${groundReportQuery(r)}`);
+  return saveDownload(res, `groundwater-report.${r.format}`);
+}

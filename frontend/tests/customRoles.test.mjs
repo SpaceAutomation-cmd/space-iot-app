@@ -9,7 +9,7 @@ import * as fe from '../src/lib/modulePermissions.ts';
 import * as be from '../../backend/src/models/modulePermissions.ts';
 
 const src = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-const NEW_MODULES = ['scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring', 'reports.controllers'];
+const NEW_MODULES = ['scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring', 'reports.controllers', 'reports.ground_monitoring'];
 const TEAM = { adminAccessMode: 'super', systemMode: 'team' };
 
 /** What useRole sees for a user the server applied a role to. */
@@ -19,11 +19,11 @@ const applied = (user, matrix, mode = 'off') => {
 };
 
 describe('role matrix catalogue', () => {
-  test('the five module rows, each with its Admin Panel label, under the SCADA / Reports rows', () => {
+  test('the six module rows, each with its Admin Panel label, under the SCADA / Reports rows', () => {
     assert.deepEqual([...fe.ROLE_MATRIX_SUBPAGES], NEW_MODULES);
-    assert.deepEqual(NEW_MODULES.map((k) => fe.SUBPAGE_LABELS[k]), ['4G Controllers', 'Projects & Sites', 'Fleet Provisioning', 'Ground Monitoring', '4G Controller Reports']);
+    assert.deepEqual(NEW_MODULES.map((k) => fe.SUBPAGE_LABELS[k]), ['4G Controllers', 'Projects & Sites', 'Fleet Provisioning', 'Ground Monitoring', '4G Controller Reports', 'Groundwater Monitoring Reports']);
     assert.deepEqual(fe.roleMatrixChildren('scada'), NEW_MODULES.slice(0, 4));
-    assert.deepEqual(fe.roleMatrixChildren('reports'), ['reports.controllers']);
+    assert.deepEqual(fe.roleMatrixChildren('reports'), ['reports.controllers', 'reports.ground_monitoring']);
     assert.deepEqual(fe.roleMatrixChildren('oms'), []);
     assert.deepEqual([...fe.ROLE_MATRIX_KEYS], [...Object.keys(fe.ROLE_ROW_PAGES), ...NEW_MODULES]);
     assert.deepEqual([...fe.ROLE_ACTIONS], ['view', 'create', 'edit', 'delete', 'approve']);

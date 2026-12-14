@@ -81,14 +81,34 @@ async function toBuffer(wb: ExcelJS.Workbook): Promise<Buffer> {
   return Buffer.from(out as ArrayBuffer);
 }
 
-export async function toXlsx(t: ReportTable): Promise<Buffer> {
+export interface XlsxOptions {
+  /**
+   * Also print the title and the metadata (site, period, summary) above the table on the data sheet,
+   * freezing the column header row. The Info sheet is written either way. Default false (the
+   * 4G controller exports keep a plain table starting at row 1).
+   */
+  headerBlock?: boolean;
+}
+
+export async function toXlsx(t: ReportTable, opts: XlsxOptions = {}): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   wb.title = t.title;
   wb.creator = 'SpaceIoT';
   wb.created = new Date();
 
   const ws = wb.addWorksheet(sheetSafe(t.title));
-  ws.addRow(t.columns.map((c) => c.label));
+  let headerRow = 1;
+  if (opts.headerBlock) {
+    ws.addRow([t.title]).font = { bold: true, size: 13 };
+    for (const [k, v] of t.meta) ws.addRow([k, v]).getCell(1).font = { bold: true };
+    ws.addRow([]);
+    headerRow = t.meta.length + 3;
+  }
+  const labels = ws.addRow(t.columns.map((c) => c.label));
+  if (opts.headerBlock) {
+    labels.font = { bold: true };
+    ws.views = [{ state: 'frozen', ySplit: headerRow }];
+  }
   for (const r of t.rows) ws.addRow(r.map(xlsxValue));
   ws.columns.forEach((col, i) => {
     const c = t.columns[i];
@@ -96,7 +116,7 @@ export async function toXlsx(t: ReportTable): Promise<Buffer> {
     const longest = Math.max(c.label.length, ...t.rows.slice(0, 500).map((r) => String(r[i] ?? '').length));
     col.width = Math.min(48, Math.max(8, longest + 2));
   });
-  if (t.rows.length) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: t.rows.length + 1, column: Math.max(1, t.columns.length) } };
+  if (t.rows.length) ws.autoFilter = { from: { row: headerRow, column: 1 }, to: { row: headerRow + t.rows.length, column: Math.max(1, t.columns.length) } };
 
   const info = wb.addWorksheet('Info');
   info.addRow(['Report', t.title]);

@@ -33,13 +33,24 @@ import {
   Filter,
   Shield,
   Cpu,
+  Waves,
+  Eye,
+  Loader2,
+  Table2,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { useRole } from '@/hooks/useRole';
 import { ControllerReportsPanel } from '@/components/reports/ControllerReportsPanel';
+import {
+  GROUND_FORMATS, GROUND_FORMAT_LABELS, GROUND_PERIODS, GROUND_REPORT_MAX_DAYS, GroundFormat, GroundPeriod, GroundPreview, GroundSite,
+  browserTimeZone, groundKpis, groundPeriodRange, groundSiteLabel, validateGroundRange,
+} from '@/lib/groundReports';
+import { fromLocalInput, toLocalInput } from '@/lib/reportExport';
+import { downloadGroundReport, fetchGroundSites, previewGroundReport } from '@/lib/reportDownload';
 
 // ─── Types ───────────────────────────────────────────────────────────────
 
-type ReportTab = 'controllers' | 'pump' | 'electrical' | 'oms' | 'rssi';
+type ReportTab = 'controllers' | 'ground_monitoring' | 'pump' | 'electrical' | 'oms' | 'rssi';
 type DateRange = '7d' | '30d' | '90d' | 'all';
 
 // ─── Tab config ──────────────────────────────────────────────────────────
@@ -51,6 +62,7 @@ const REPORT_TABS: {
   activeColor: string;
 }[] = [
   { id: 'controllers', label: '4G Controllers',    icon: Cpu,      activeColor: 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border-cyan-500/30' },
+  { id: 'ground_monitoring', label: 'Groundwater Monitoring', icon: Waves, activeColor: 'bg-sky-500/20 text-sky-700 dark:text-sky-300 border-sky-500/30' },
   { id: 'pump',       label: 'Pump Reports',      icon: Droplets, activeColor: 'bg-blue-500/20 text-blue-400 border-blue-500/30' },
   { id: 'electrical', label: 'Electrical Reports', icon: Zap,      activeColor: 'bg-amber-500/20 text-amber-400 border-amber-500/30' },
   { id: 'oms',        label: 'OMS Reports',        icon: BarChart3,activeColor: 'bg-purple-500/20 text-purple-400 border-purple-500/30' },
@@ -131,6 +143,169 @@ function StatChip({ label, value, cls }: { label: string; value: React.ReactNode
     <div className={`px-4 py-2.5 rounded-xl border text-xs ${cls}`}>
       <span className="text-muted-foreground">{label} </span>
       <span className="font-bold">{value}</span>
+    </div>
+  );
+}
+
+// ─── Groundwater Monitoring reports (module reports.ground_monitoring) ────────
+// Real stored history only: GET /api/reports/ground-monitoring/sites and /telemetry (permanent
+// GroundTelemetry historian; module-gated, rate limited and audited by the backend).
+
+const gwControl = 'h-9 px-2.5 text-sm rounded-lg border border-border/60 bg-background text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:[color-scheme:dark]';
+const GW_FORMAT_ICON = { csv: Table2, xlsx: FileSpreadsheet, pdf: FileText } as const;
+
+function GroundwaterReportsPanel() {
+  const tz = useMemo(() => browserTimeZone(), []);
+  const [sites, setSites] = useState<GroundSite[] | null>(null);
+  const [topic, setTopic] = useState('');
+  const [period, setPeriod] = useState<GroundPeriod>('today');
+  const [customFrom, setCustomFrom] = useState(() => toLocalInput(new Date(Date.now() - 86_400_000)));
+  const [customTo, setCustomTo] = useState(() => toLocalInput(new Date()));
+  const [busy, setBusy] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+  const [preview, setPreview] = useState<GroundPreview | null>(null);
+
+  const loadSites = useCallback(async () => {
+    setBusy('sites');
+    const res = await fetchGroundSites();
+    setBusy(null);
+    if (!res.ok) { setSites([]); setMessage({ tone: 'error', text: res.message }); return; }
+    setSites(res.data);
+    setTopic((t) => (t && res.data.some((s) => s.siteTopic === t) ? t : res.data[0]?.siteTopic ?? ''));
+  }, []);
+  useEffect(() => { void loadSites(); }, [loadSites]);
+  useEffect(() => { setPreview(null); }, [topic, period, customFrom, customTo]);
+
+  const request = () => {
+    if (!topic) { setMessage({ tone: 'error', text: 'Choose a site.' }); return null; }
+    const { from, to } = period === 'custom'
+      ? { from: fromLocalInput(customFrom), to: fromLocalInput(customTo) }
+      : groundPeriodRange(period);
+    const err = validateGroundRange(from, to);
+    if (err || !from || !to) { setMessage({ tone: 'error', text: err ?? 'Choose a period.' }); return null; }
+    return { topic, from, to, tz };
+  };
+  const runPreview = async () => {
+    const r = request();
+    if (!r) return;
+    setBusy('preview'); setMessage(null);
+    const res = await previewGroundReport(r);
+    setBusy(null);
+    if (!res.ok) { setMessage({ tone: 'error', text: res.message }); return; }
+    setPreview(res.data);
+  };
+  const runDownload = async (format: GroundFormat) => {
+    const r = request();
+    if (!r) return;
+    setBusy(format); setMessage(null);
+    const res = await downloadGroundReport({ ...r, format });
+    setBusy(null);
+    setMessage(res.ok
+      ? { tone: 'ok', text: `Downloaded ${res.data.filename}${res.data.rows !== null ? ` (${res.data.rows.toLocaleString()} rows)` : ''}.` }
+      : { tone: 'error', text: res.message });
+  };
+
+  return (
+    <div className="space-y-5">
+      <section className="rounded-xl border border-border/50 bg-card/60 p-4 space-y-4" aria-label="Groundwater report options">
+        <div>
+          <h2 className="text-sm font-semibold">Groundwater Monitoring history</h2>
+          <p className="text-xs text-muted-foreground mt-0.5">GLT500T water level (m below ground), temperature, sensor voltages, signal and sensor status, from the permanent historian.</p>
+        </div>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="flex flex-col gap-1 min-w-0">
+            <span className="text-xs text-muted-foreground">Site</span>
+            <select value={topic} onChange={(e) => setTopic(e.target.value)} disabled={sites === null || sites.length === 0} className={`${gwControl} max-w-[20rem]`}>
+              {sites === null && <option value="">Loading sites…</option>}
+              {sites !== null && sites.length === 0 && <option value="">No sites with data yet</option>}
+              {(sites ?? []).map((s) => <option key={s.siteTopic} value={s.siteTopic}>{groundSiteLabel(s)}</option>)}
+            </select>
+          </label>
+          <button type="button" onClick={() => void loadSites()} disabled={!!busy} aria-label="Reload sites" className="h-9 px-2.5 rounded-lg border border-border/60 hover:bg-muted/40 disabled:opacity-50">
+            <RefreshCw className={`w-4 h-4 ${busy === 'sites' ? 'animate-spin' : ''}`} aria-hidden="true" />
+          </button>
+          <label className="flex flex-col gap-1">
+            <span className="text-xs text-muted-foreground">Period</span>
+            <select value={period} onChange={(e) => setPeriod(e.target.value as GroundPeriod)} className={gwControl}>
+              {GROUND_PERIODS.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
+            </select>
+          </label>
+          {period === 'custom' && (
+            <>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs text-muted-foreground">From</span>
+                <input type="datetime-local" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className={gwControl} />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs text-muted-foreground">To</span>
+                <input type="datetime-local" value={customTo} onChange={(e) => setCustomTo(e.target.value)} className={gwControl} />
+              </label>
+            </>
+          )}
+          <p className="text-[11px] text-muted-foreground pb-2">Up to {GROUND_REPORT_MAX_DAYS} days. Times in {tz}.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={runPreview} disabled={!!busy || !topic} className="inline-flex items-center gap-1.5 px-3 py-2 text-sm rounded-xl border border-border/60 hover:bg-muted/40 disabled:opacity-50">
+            {busy === 'preview' ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />} Preview
+          </button>
+          {GROUND_FORMATS.map((f) => {
+            const Icon = GW_FORMAT_ICON[f];
+            return (
+              <button key={f} type="button" onClick={() => runDownload(f)} disabled={!!busy || !topic}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium rounded-xl bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/30 hover:bg-sky-500/20 disabled:opacity-50">
+                {busy === f ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Icon className="w-4 h-4" aria-hidden="true" />}
+                <Download className="w-3.5 h-3.5" aria-hidden="true" /> {GROUND_FORMAT_LABELS[f]}
+              </button>
+            );
+          })}
+        </div>
+        {message && (
+          <p role={message.tone === 'error' ? 'alert' : 'status'} className={`text-sm ${message.tone === 'error' ? 'text-red-700 dark:text-red-400' : 'text-emerald-700 dark:text-emerald-400'}`}>{message.text}</p>
+        )}
+      </section>
+
+      {preview && (
+        <section className="space-y-4" aria-label="Groundwater report preview">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            {groundKpis(preview.summary).map((k) => (
+              <div key={k.key} className={`rounded-xl border p-4 ${k.tone === 'warn' ? 'border-red-500/20 bg-red-500/5' : 'border-border/50 bg-card/60'}`}>
+                <p className={`text-xs mb-1 ${k.tone === 'warn' ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground'}`}>{k.label}</p>
+                <p className={`text-xl font-bold font-mono tabular-nums ${k.tone === 'warn' ? 'text-red-600 dark:text-red-400' : ''}`}>{k.value}</p>
+              </div>
+            ))}
+          </div>
+          <div className="rounded-xl border border-border/50 bg-card/60 p-4 space-y-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-sm font-semibold">{preview.title}</h3>
+              <p className="text-xs text-muted-foreground">
+                {preview.rows.length === 0 ? 'No readings' : `Showing ${preview.rows.length} of ${preview.summary.count.toLocaleString()} reading${preview.summary.count === 1 ? '' : 's'}${preview.summary.count > preview.rows.length ? ' (preview; the download contains the full period)' : ''}`}
+              </p>
+            </div>
+            <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+              {preview.meta.map(([k, v]) => <div key={k}><dt className="inline text-muted-foreground">{k}: </dt><dd className="inline">{v}</dd></div>)}
+            </dl>
+            {preview.rows.length > 0 && (
+              <div className="overflow-x-auto max-h-[420px] rounded-lg border border-border/40">
+                <table className="min-w-full text-xs">
+                  <thead className="sticky top-0 bg-muted/80 backdrop-blur">
+                    <tr>{preview.columns.map((c) => <th key={c.label} scope="col" className="px-2 py-1.5 text-left font-semibold whitespace-nowrap">{c.label}</th>)}</tr>
+                  </thead>
+                  <tbody>
+                    {preview.rows.map((r, i) => (
+                      <tr key={i} className="odd:bg-muted/20">
+                        {r.map((v, j) => <td key={j} className={`px-2 py-1 whitespace-nowrap ${preview.columns[j]?.kind === 'number' ? 'text-right tabular-nums' : ''}`}>{v === null ? '' : String(v)}</td>)}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {preview.notes.length > 0 && (
+              <ul className="text-[11px] text-muted-foreground list-disc pl-4 space-y-0.5">{preview.notes.map((n, i) => <li key={i} className="break-words">{n}</li>)}</ul>
+            )}
+          </div>
+        </section>
+      )}
     </div>
   );
 }
@@ -333,7 +508,7 @@ export default function ReportsPage() {
                   Reports
                 </h1>
                 <p className="text-muted-foreground text-sm ml-0.5">
-                  4G controller exports (CSV, Excel, PDF), Pump, Electrical, OMS & RSSI reports — real device data
+                  4G controller & groundwater exports (CSV, Excel, PDF), Pump, Electrical, OMS & RSSI reports — real device data
                 </p>
               </div>
             </div>
@@ -382,6 +557,13 @@ export default function ReportsPage() {
           {activeTab === 'controllers' && (
             <motion.div key="controllers" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }}>
               <ControllerReportsPanel />
+            </motion.div>
+          )}
+
+          {/* ─── Groundwater Monitoring reports ───────────────────────── */}
+          {activeTab === 'ground_monitoring' && (
+            <motion.div key="ground_monitoring" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }}>
+              <GroundwaterReportsPanel />
             </motion.div>
           )}
 

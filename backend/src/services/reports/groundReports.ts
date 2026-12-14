@@ -1,0 +1,276 @@
+/**
+ * Groundwater Monitoring reports (Reports › Groundwater Monitoring): GLT500T history from the
+ * permanent historian (models/GroundTelemetry.ts), one site per report.
+ *
+ * - Period: at most GROUND_REPORT_MAX_DAYS (31) days; default the last 24 hours.
+ * - Times are shown in an IANA time zone (default Asia/Kolkata).
+ * - Summary statistics always cover EVERY stored reading in the period. Rows are capped like the
+ *   4G controller exports (CSV / Excel 20,000, PDF 2,000, JSON preview 100). A period with more
+ *   readings than an export's cap is DOWNSAMPLED evenly (every k-th reading, the last one always
+ *   kept), and the report says so in its notes; the JSON preview shows the first 100 rows.
+ * - A period holding more than GROUND_MAX_SCAN readings is refused (choose a shorter period), so a
+ *   report never loads an unbounded amount of data.
+ */
+import { GroundTelemetry, IGroundTelemetry } from '../../models/GroundTelemetry';
+import { MAX_PDF_ROWS, MAX_ROWS } from './controllerReports';
+import { Cell, ReportColumn, ReportTable, utcOffsetLabel } from './reportTable';
+
+export const GROUND_REPORT_MAX_DAYS = 31;
+export const GROUND_REPORT_DEFAULT_MS = 24 * 3_600_000;
+export const GROUND_MAX_SCAN = 250_000;
+export const GROUND_PREVIEW_ROWS = 100;
+export const DEFAULT_REPORT_TZ = 'Asia/Kolkata';
+export const GROUND_ROW_LIMITS = { csv: MAX_ROWS, xlsx: MAX_ROWS, pdf: MAX_PDF_ROWS, json: GROUND_PREVIEW_ROWS } as const;
+export type GroundReportFormat = keyof typeof GROUND_ROW_LIMITS;
+export const GROUND_REPORT_FORMATS = Object.keys(GROUND_ROW_LIMITS) as GroundReportFormat[];
+
+export const GROUND_COLUMNS: ReportColumn[] = [
+  { label: 'Timestamp' },
+  { label: 'Site ID' },
+  { label: 'Water Level (m BGL)', kind: 'number' },
+  { label: 'Water Column Depth (m)', kind: 'number' },
+  { label: 'Temperature (°C)', kind: 'number' },
+  { label: 'Level Voltage (V)', kind: 'number' },
+  { label: 'Temp Voltage (V)', kind: 'number' },
+  { label: 'Wire Length (m)', kind: 'number' },
+  { label: 'Correction (m)', kind: 'number' },
+  { label: 'Signal (CSQ)', kind: 'number' },
+  { label: 'Level Status' },
+  { label: 'Temp Status' },
+  { label: 'Firmware' },
+];
+
+// ─── Site topics ──────────────────────────────────────────────────────────────
+
+/** A stored site topic: 2–6 segments of letters, digits, '.', '_', '-' (no '.' / '..' segments, no wildcards). */
+const SITE_TOPIC_REGEX = /^(?!(?:.*\/)?\.{1,2}(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+){1,5}$/;
+export function parseReportTopic(raw: unknown): { siteTopic: string; siteId: string } | null {
+  if (typeof raw !== 'string') return null;
+  const siteTopic = raw.trim();
+  if (siteTopic.length > 200 || !SITE_TOPIC_REGEX.test(siteTopic)) return null;
+  const siteId = siteTopic.slice(siteTopic.lastIndexOf('/') + 1);
+  return siteId.length <= 64 ? { siteTopic, siteId } : null;
+}
+
+// ─── Time zone ────────────────────────────────────────────────────────────────
+
+const formatters = new Map<string, Intl.DateTimeFormat>();
+function formatter(tz: string): Intl.DateTimeFormat {
+  let f = formatters.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    });
+    if (formatters.size >= 64) formatters.clear();
+    formatters.set(tz, f);
+  }
+  return f;
+}
+
+/**
+ * The zone as given when it is a known IANA zone, else null. Not canonicalised: ICU would turn
+ * Asia/Kolkata into the legacy Asia/Calcutta.
+ */
+export function validTimeZone(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 64 || !/^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+){0,2}$/.test(raw)) return null;
+  try {
+    formatter(raw);
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+function zonedParts(d: Date, tz: string) {
+  const p: Record<string, string> = {};
+  for (const part of formatter(tz).formatToParts(d)) p[part.type] = part.value;
+  return p;
+}
+
+/** "2026-12-05 13:30:00" in the zone; '' for a missing / invalid date. */
+export function zonedTime(value: unknown, tz: string): string {
+  if (value === null || value === undefined || value === '') return '';
+  const d = new Date(value as string);
+  if (!Number.isFinite(d.getTime())) return '';
+  const p = zonedParts(d, tz);
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+}
+
+/** "UTC+05:30": the zone's offset at that instant. */
+export function zoneOffsetLabel(d: Date, tz: string): string {
+  const p = zonedParts(d, tz);
+  const asUtc = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));
+  return utcOffsetLabel(Math.round((asUtc - Math.floor(d.getTime() / 1000) * 1000) / 60_000));
+}
+
+// ─── Summary ──────────────────────────────────────────────────────────────────
+
+/** Same rule as the live dashboard: a reported status other than ok / valid / normal / good is a fault. */
+export const isFaultStatus = (s: unknown): boolean => typeof s === 'string' && s.trim() !== '' && !/^(ok|valid|normal|good)$/i.test(s.trim());
+
+export interface GroundSummary {
+  count: number;
+  minBglM: number | null;
+  maxBglM: number | null;
+  avgBglM: number | null;
+  minTempC: number | null;
+  maxTempC: number | null;
+  avgTempC: number | null;
+  avgCsq: number | null;
+  /** Readings whose level or temperature status was a fault. */
+  faultCount: number;
+  firstTimestamp: string | null;
+  lastTimestamp: string | null;
+}
+
+const round = (v: number, d: number) => Math.round(v * 10 ** d) / 10 ** d;
+const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+export function summarizeGround(docs: readonly IGroundTelemetry[]): GroundSummary {
+  const stat = (key: keyof IGroundTelemetry, digits: number) => {
+    let n = 0; let sum = 0; let min = Infinity; let max = -Infinity;
+    for (const d of docs) {
+      const v = d[key];
+      if (!num(v)) continue;
+      n++; sum += v;
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    return n ? { min: round(min, digits), max: round(max, digits), avg: round(sum / n, digits) } : { min: null, max: null, avg: null };
+  };
+  const bgl = stat('waterLevelBglM', 3);
+  const temp = stat('temperatureC', 2);
+  const csq = stat('signalCsq', 1);
+  let first: number | null = null;
+  let last: number | null = null;
+  for (const d of docs) {
+    const t = new Date(d.timestamp).getTime();
+    if (!Number.isFinite(t)) continue;
+    if (first === null || t < first) first = t;
+    if (last === null || t > last) last = t;
+  }
+  return {
+    count: docs.length,
+    minBglM: bgl.min, maxBglM: bgl.max, avgBglM: bgl.avg,
+    minTempC: temp.min, maxTempC: temp.max, avgTempC: temp.avg,
+    avgCsq: csq.avg,
+    faultCount: docs.filter((d) => isFaultStatus(d.levelStatus) || isFaultStatus(d.temperatureStatus)).length,
+    firstTimestamp: first === null ? null : new Date(first).toISOString(),
+    lastTimestamp: last === null ? null : new Date(last).toISOString(),
+  };
+}
+
+/** Evenly spaced subset of at most `limit` items (every k-th, the last item always kept). */
+export function downsample<T>(items: readonly T[], limit: number): { items: T[]; stride: number } {
+  if (items.length <= limit) return { items: [...items], stride: 1 };
+  const stride = Math.ceil(items.length / limit);
+  const out: T[] = [];
+  for (let i = 0; i < items.length; i += stride) out.push(items[i]);
+  if (out[out.length - 1] !== items[items.length - 1]) {
+    if (out.length >= limit) out[out.length - 1] = items[items.length - 1];
+    else out.push(items[items.length - 1]);
+  }
+  return { items: out, stride };
+}
+
+// ─── Report ───────────────────────────────────────────────────────────────────
+
+export class GroundReportError extends Error {
+  constructor(public code: 'TOO_MANY_READINGS', message: string) { super(message); }
+}
+
+export interface GroundReportRequest {
+  siteTopic: string;
+  siteId: string;
+  from: Date;
+  to: Date;
+  tz: string;
+  format: GroundReportFormat;
+  now?: Date;
+}
+
+export interface GroundReport {
+  table: ReportTable;
+  summary: GroundSummary;
+  /** Readings in the period. */
+  total: number;
+  /** Every k-th reading is listed (1 = all, up to the row limit). */
+  stride: number;
+}
+
+const fixed = (v: number | null, digits: number, unit = '') => (v === null ? '—' : `${v.toFixed(digits)}${unit}`);
+
+function row(d: IGroundTelemetry, tz: string): Cell[] {
+  const n = (v: unknown): number | null => (num(v) ? v : null);
+  const s = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+  return [
+    zonedTime(d.timestamp, tz), d.siteId, n(d.waterLevelBglM), n(d.depthM), n(d.temperatureC), n(d.levelVoltageV), n(d.temperatureVoltageV),
+    n(d.wireLengthM), n(d.correctionM), n(d.signalCsq), s(d.levelStatus), s(d.temperatureStatus), s(d.fw),
+  ];
+}
+
+export async function buildGroundReport(r: GroundReportRequest): Promise<GroundReport> {
+  const filter = { siteTopic: r.siteTopic, timestamp: { $gte: r.from, $lte: r.to } };
+  const total = await GroundTelemetry.countDocuments(filter);
+  if (total > GROUND_MAX_SCAN) {
+    throw new GroundReportError('TOO_MANY_READINGS',
+      `This period holds ${total.toLocaleString('en-US')} readings (more than ${GROUND_MAX_SCAN.toLocaleString('en-US')}). Choose a shorter period.`);
+  }
+  const docs = await GroundTelemetry.find(filter).sort({ timestamp: 1 }).limit(GROUND_MAX_SCAN).lean() as unknown as IGroundTelemetry[];
+  const summary = summarizeGround(docs);
+  const limit = GROUND_ROW_LIMITS[r.format];
+  // The JSON preview lists the first rows; files are downsampled across the whole period.
+  const listed = r.format === 'json' ? { items: docs.slice(0, limit), stride: 1 } : downsample(docs, limit);
+
+  const now = r.now ?? new Date();
+  const zone = `${r.tz} (${zoneOffsetLabel(r.to, r.tz)})`;
+  const meta: Array<[string, string]> = [
+    ['Site', r.siteId],
+    ['Site topic', r.siteTopic],
+    ['Period', `${zonedTime(r.from, r.tz)} to ${zonedTime(r.to, r.tz)}`],
+    ['Time zone', zone],
+    ['Generated', zonedTime(now, r.tz)],
+    ['Readings', summary.count.toLocaleString('en-US')],
+    ['Water level min / max / avg', summary.minBglM !== null
+      ? `${fixed(summary.minBglM, 3)} / ${fixed(summary.maxBglM, 3)} / ${fixed(summary.avgBglM, 3)} m BGL` : '—'],
+    ['Temperature min / max / avg', summary.minTempC !== null
+      ? `${fixed(summary.minTempC, 2)} / ${fixed(summary.maxTempC, 2)} / ${fixed(summary.avgTempC, 2)} °C` : '—'],
+    ['Average signal (CSQ)', fixed(summary.avgCsq, 1)],
+    ['Fault readings', String(summary.faultCount)],
+    ['First / last reading', summary.firstTimestamp ? `${zonedTime(summary.firstTimestamp, r.tz)} / ${zonedTime(summary.lastTimestamp, r.tz)}` : '—'],
+  ];
+  const notes: string[] = [];
+  if (!docs.length) notes.push('No readings were stored for this site in the selected period.');
+  if (listed.stride > 1) {
+    notes.push(`Downsampled: 1 of every ${listed.stride} readings is listed `
+      + `(${listed.items.length.toLocaleString('en-US')} of ${docs.length.toLocaleString('en-US')}; limit ${limit.toLocaleString('en-US')} rows). `
+      + 'The summary uses every reading. Choose a shorter period to list them all.');
+  }
+  notes.push('History is stored about once per minute per site, and at once on a sensor status change, a calibration change (cal_count) or a water-level move of 0.05 m or more.');
+  notes.push('A fault reading has a level or temperature status other than OK / VALID / NORMAL / GOOD. Times are when the server received the reading.');
+
+  const stamp = zonedTime(now, r.tz).replace(/[-:]/g, '').replace(' ', '_').slice(0, 13);
+  return {
+    table: {
+      title: 'Groundwater Monitoring Report',
+      filename: `groundwater-${r.siteId}_${stamp}`,
+      meta,
+      columns: GROUND_COLUMNS,
+      rows: listed.items.map((d) => row(d, r.tz)),
+      notes,
+    },
+    summary,
+    total: docs.length,
+    stride: listed.stride,
+  };
+}
+
+/** Sites with stored history: newest reading per site (index-backed $sort + $group/$first). */
+export async function historianSites(): Promise<Array<{ siteTopic: string; siteId: string; lastSeenAt: Date }>> {
+  const rows = await GroundTelemetry.aggregate([
+    { $sort: { siteTopic: 1, timestamp: -1 } },
+    { $group: { _id: '$siteTopic', siteId: { $first: '$siteId' }, lastSeenAt: { $first: '$timestamp' } } },
+    { $limit: 2000 },
+  ]);
+  return rows.map((x: any) => ({ siteTopic: String(x._id), siteId: String(x.siteId), lastSeenAt: new Date(x.lastSeenAt) }));
+}

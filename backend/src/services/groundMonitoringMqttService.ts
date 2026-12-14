@@ -1,5 +1,6 @@
 import mqtt, { IClientOptions, MqttClient } from 'mqtt';
 import crypto from 'crypto';
+import { GroundTelemetry as GroundTelemetryModel, IGroundTelemetry } from '../models/GroundTelemetry';
 
 /**
  * Ground Monitoring (GLT500T groundwater controllers, firmware v2.0.1) on the private HiveMQ Cloud
@@ -18,6 +19,11 @@ import crypto from 'crypto';
  *   groundStatus     ground:{siteTopic}   { siteTopic, siteId, receivedAt, retained, status }
  *   groundAck        ground:{siteTopic}   { siteTopic, siteId, receivedAt, ack, commandId }
  *   groundBroker     ground-monitoring    { configured, connected, state, prefix, at }
+ *
+ * Historian: valid, non-retained telemetry is also stored permanently in MongoDB (models/
+ * GroundTelemetry.ts, no TTL) for Reports › Groundwater Monitoring, throttled per site (see
+ * historySaveReason). Writes are fire-and-forget: a database error is logged and never delays or
+ * stops the live MQTT → Socket.IO stream.
  *
  * Credentials come only from the environment and are never logged or sent to a client.
  * Single backend instance (like the 4G controllers): the cache and pending commands live in memory.
@@ -186,6 +192,62 @@ export function validateGroundCommand(command: unknown, value: unknown): Command
   return { ok: true, key: key as GroundCommandKey, value: rounded, payload: `${key}=${rounded.toFixed(3)}` };
 }
 
+// ─── Historian throttling (pure, exported for tests) ─────────────────────────
+
+export const DEFAULT_HISTORY_INTERVAL_SEC = 60;
+/** A water-level move of at least this much (metres) since the last stored point is stored at once. */
+export const HISTORY_BGL_DELTA_M = 0.05;
+
+/** GROUND_HISTORY_SAVE_INTERVAL_SEC (whole seconds, 1..86400) in ms; default 60 s when unset or invalid. */
+export function historySaveIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = String(env.GROUND_HISTORY_SAVE_INTERVAL_SEC ?? '').trim();
+  const n = /^\d{1,5}$/.test(raw) ? Number(raw) : NaN;
+  return (n >= 1 && n <= 86_400 ? n : DEFAULT_HISTORY_INTERVAL_SEC) * 1000;
+}
+
+/** What was stored last for a site (the throttle's memory). */
+export interface HistoryMark {
+  at: number;
+  bgl?: number;
+  levelStatus?: string;
+  temperatureStatus?: string;
+  calCount?: number;
+}
+
+export type HistorySaveReason = 'first' | 'interval' | 'status' | 'calibration' | 'level';
+
+/**
+ * Should this reading be stored? 'first' for a site with nothing stored since start-up; then a
+ * status change (level_status / temperature_status), a cal_count change, a water-level move of
+ * >= 0.05 m from the last STORED point, or the save interval elapsed. null = skip.
+ */
+export function historySaveReason(last: HistoryMark | undefined, t: GroundTelemetry, now: number, intervalMs: number): HistorySaveReason | null {
+  if (!last) return 'first';
+  if ((t.level_status !== undefined && t.level_status !== last.levelStatus)
+    || (t.temperature_status !== undefined && t.temperature_status !== last.temperatureStatus)) return 'status';
+  if (t.cal_count !== undefined && t.cal_count !== last.calCount) return 'calibration';
+  const bgl = t.water_level_bgl_m;
+  if (bgl !== undefined && (last.bgl === undefined || Math.abs(bgl - last.bgl) >= HISTORY_BGL_DELTA_M - 1e-9)) return 'level';
+  if (now - last.at >= intervalMs) return 'interval';
+  return null;
+}
+
+/** Parsed telemetry → a GroundTelemetry document (only the fields the reading carried). */
+export function toHistoryDoc(siteTopic: string, siteId: string, timestamp: Date, t: GroundTelemetry): IGroundTelemetry {
+  const doc: IGroundTelemetry = { siteTopic, siteId, timestamp };
+  const map: Array<[keyof GroundTelemetry, keyof IGroundTelemetry]> = [
+    ['water_level_bgl_m', 'waterLevelBglM'], ['temperature_c', 'temperatureC'], ['level_voltage_v', 'levelVoltageV'],
+    ['temperature_voltage_v', 'temperatureVoltageV'], ['depth_m', 'depthM'], ['wire_length_m', 'wireLengthM'],
+    ['correction_m', 'correctionM'], ['level_status', 'levelStatus'], ['temperature_status', 'temperatureStatus'],
+    ['signal_csq', 'signalCsq'], ['uptime_s', 'uptimeS'], ['cal_count', 'calCount'], ['seq', 'seq'], ['fw', 'fw'],
+  ];
+  for (const [from, to] of map) if (t[from] !== undefined) (doc as unknown as Record<string, unknown>)[to] = t[from];
+  return doc;
+}
+
+/** The production writer (server.ts passes it as `persist`). */
+export const persistGroundTelemetry = (doc: IGroundTelemetry): Promise<unknown> => GroundTelemetryModel.create(doc);
+
 // ─── Service ─────────────────────────────────────────────────────────────────
 
 export type BrokerState = 'not_configured' | 'connecting' | 'connected' | 'reconnecting' | 'offline' | 'error';
@@ -209,6 +271,8 @@ export interface GroundServiceDeps {
   emit: (room: string, event: string, data: unknown) => void;
   /** ActivityLog writer for ACK outcomes (utils/logActivity signature). */
   audit?: (actor: CommandActor, action: string, module: string, target?: string, targetId?: string, details?: Record<string, unknown>) => unknown;
+  /** Historian writer (persistGroundTelemetry in production). Absent = no history is stored. */
+  persist?: (doc: IGroundTelemetry) => Promise<unknown> | unknown;
   now?: () => number;
 }
 
@@ -228,10 +292,15 @@ export class GroundMonitoringService {
   private configured = false;
   private readonly sites = new Map<string, SiteSnapshot & { seenAt: number }>();
   private readonly pending = new Map<string, PendingCommand>();
+  private readonly history = new Map<string, HistoryMark>();
+  private historyErrorLoggedAt = 0;
   private deps: GroundServiceDeps = { emit: () => undefined };
+  /** Historian save interval (GROUND_HISTORY_SAVE_INTERVAL_SEC). */
+  readonly historyIntervalMs: number;
 
   constructor(private readonly env: NodeJS.ProcessEnv = process.env, private readonly factory: ClientFactory = mqtt.connect) {
     this.prefix = groundTopicPrefix(env);
+    this.historyIntervalMs = historySaveIntervalMs(env);
   }
 
   private now(): number { return this.deps.now ? this.deps.now() : Date.now(); }
@@ -311,7 +380,7 @@ export class GroundMonitoringService {
         let oldest: string | null = null;
         let at = Infinity;
         for (const [k, v] of this.sites) if (v.seenAt < at) { at = v.seenAt; oldest = k; }
-        if (oldest) this.sites.delete(oldest);
+        if (oldest) { this.sites.delete(oldest); this.history.delete(oldest); }
       }
       s = { siteTopic, siteId, telemetry: null, telemetryAt: null, status: null, statusAt: null, lastAck: null, seenAt: 0 };
       this.sites.set(siteTopic, s);
@@ -335,6 +404,8 @@ export class GroundMonitoringService {
       s.telemetry = telemetry;
       s.telemetryAt = receivedAt;
       this.deps.emit(room, 'groundTelemetry', { siteTopic, siteId, receivedAt, retained, telemetry });
+      // A retained message replays an old reading (e.g. after a reconnect): live only, not history.
+      if (!retained) this.recordHistory(siteTopic, siteId, telemetry);
       return 'telemetry';
     }
     if (parsed.kind === 'status') {
@@ -362,6 +433,33 @@ export class GroundMonitoringService {
       });
     }
     return 'ack';
+  }
+
+  /** Throttled, non-blocking historian write. Never throws. */
+  private recordHistory(siteTopic: string, siteId: string, t: GroundTelemetry): void {
+    const persist = this.deps.persist;
+    if (!persist) return;
+    const now = this.now();
+    const last = this.history.get(siteTopic);
+    if (!historySaveReason(last, t, now, this.historyIntervalMs)) return;
+    this.history.set(siteTopic, {
+      at: now,
+      bgl: t.water_level_bgl_m ?? last?.bgl,
+      levelStatus: t.level_status ?? last?.levelStatus,
+      temperatureStatus: t.temperature_status ?? last?.temperatureStatus,
+      calCount: t.cal_count ?? last?.calCount,
+    });
+    const fail = (err: unknown) => {
+      // At most one log line a minute while the database is unavailable.
+      if (now - this.historyErrorLoggedAt < 60_000) return;
+      this.historyErrorLoggedAt = now;
+      console.error('[Ground MQTT] History write failed:', (err as Error)?.message ?? err);
+    };
+    try {
+      Promise.resolve(persist(toHistoryDoc(siteTopic, siteId, new Date(now), t))).catch(fail);
+    } catch (err) {
+      fail(err);
+    }
   }
 
   private takePending(siteTopic: string, key: string): PendingCommand | undefined {

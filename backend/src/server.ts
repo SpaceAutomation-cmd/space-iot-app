@@ -51,7 +51,7 @@ import crypto from 'crypto';
 import controllerRoutes from './routes/controllerRoutes';
 import groundCalibrationRoutes from './routes/groundCalibrationRoutes';
 import groundMonitoringRoutes from './routes/groundMonitoringRoutes';
-import { groundMonitoringService } from './services/groundMonitoringMqttService';
+import { groundMonitoringService, persistGroundTelemetry } from './services/groundMonitoringMqttService';
 import { registerGroundMonitoringSocketHandlers } from './sockets/groundMonitoringSocket';
 import { logActivity } from './utils/logActivity';
 import hierarchyRoutes from './routes/hierarchyRoutes';
@@ -900,6 +900,8 @@ console.log('[GSM] Separate MQTT service initialized');
   groundMonitoringService.start({
     emit: (room, event, data) => { io.to(room).emit(event, data); },
     audit: logActivity,
+    // Permanent historian for Reports › Groundwater Monitoring (throttled; never blocks live data).
+    persist: persistGroundTelemetry,
   });
 
   // Initialize TTN MQTT connections for all active apps with stored API keys

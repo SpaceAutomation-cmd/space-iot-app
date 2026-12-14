@@ -16,6 +16,8 @@ import { logActivity } from '../utils/logActivity';
 let service: GroundMonitoringService = groundMonitoringService;
 /** Test hook: route handlers use this instance. */
 export function setGroundMonitoringService(s: GroundMonitoringService): void { service = s; }
+/** The live instance in use (Reports › Groundwater Monitoring merges its known sites). */
+export function getGroundMonitoringService(): GroundMonitoringService { return service; }
 
 export function getGroundStatus(req: Request, res: Response) {
   const broker = service.brokerInfo();
