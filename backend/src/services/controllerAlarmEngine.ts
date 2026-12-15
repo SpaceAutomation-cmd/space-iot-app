@@ -276,7 +276,7 @@ export class ControllerAlarmEngine {
         if (ruleRemoved) $set.resolutionNote = 'Alarm rule removed or disabled in the channel configuration';
         saved = await Alarm.findOneAndUpdate(
           { _id: doc._id, open: true, active: doc.active, acknowledged: doc.acknowledged },
-          { $set }, { new: true },
+          { $set }, { returnDocument: 'after' },
         );
         if (!saved) continue;                  // changed underneath (e.g. acknowledged): retry
       }
@@ -334,7 +334,7 @@ export class ControllerAlarmEngine {
         }
         const saved: any = await Alarm.findOneAndUpdate(
           { _id: doc._id, open: true, active: doc.active, acknowledged: doc.acknowledged },
-          { $set }, { new: true },
+          { $set }, { returnDocument: 'after' },
         );
         if (!saved) continue;
         const conds = this.conditions.get(deviceId);

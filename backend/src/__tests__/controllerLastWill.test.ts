@@ -139,8 +139,17 @@ describe('FW-03 — fail-safe default', () => {
     assert.match(ino, /FAILSAFE_AFTER_S > 0 && !failsafeApplied/, 'the loop still honours the value');
   });
 
-  test('config.example.h is untouched by this batch (still defines its own value)', () => {
-    assert.match(readRepo('firmware/spaceiot_4g_io_controller/config.example.h'), /#define FAILSAFE_AFTER_S\s+0/);
+  test('config.example.h: placeholders only (no token, password or broker host) and a non-zero fail-safe', () => {
+    const cfg = readRepo('firmware/spaceiot_4g_io_controller/config.example.h');
+    const failsafe = Number(/#define FAILSAFE_AFTER_S\s+(\d+)/.exec(cfg)?.[1]);
+    assert.ok(failsafe > 0, 'FAILSAFE_AFTER_S must not default to 0 (hold outputs)');
+    assert.match(cfg, /#define PROVISIONING_TOKEN\s+"REPLACE_WITH_[A-Z_]+"/);
+    assert.match(cfg, /#define CTRL_MQTT_PASSWORD\s+"REPLACE_WITH_[A-Z_]+"/);
+    assert.match(cfg, /#define MQTT_HOST\s+"REPLACE_WITH_[A-Z_]+"/);
+    assert.doesNotMatch(cfg, /spt_[A-Za-z0-9_-]{20,}/, 'no provisioning token');
+    const withoutPinoutHash = cfg.split(/\r?\n/).filter((l) => !l.includes('BOARD_PINOUT_HASH')).join('\n');
+    assert.doesNotMatch(withoutPinoutHash, /"[A-Za-z0-9_-]{40,}"/, 'no long secret-looking string');
+    assert.doesNotMatch(cfg, /[0-9a-f]{32}\.s\d\.[a-z]{2}\.hivemq\.cloud/i, 'no real HiveMQ cluster host');
   });
 });
 

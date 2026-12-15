@@ -72,7 +72,8 @@ async function call(method: string, path: string, user?: any, body?: unknown, he
   const text = await res.text();
   let json: any;
   try { json = text ? JSON.parse(text) : undefined; } catch { json = undefined; }
-  return { status: res.status, json, text };
+  const cookie = res.headers.getSetCookie().find((c) => c.startsWith('spaceiot_rt='));
+  return { status: res.status, json, text, refreshCookie: cookie ? decodeURIComponent(cookie.split(';')[0].slice('spaceiot_rt='.length)) : '' };
 }
 const logsFor = (action: string) => logs.docs.filter((l) => l.action === action);
 const noSecret = (entry: unknown, ...secrets: string[]) => {
@@ -179,7 +180,8 @@ describe('H2 — authentication audit', () => {
     const ok = logsFor('LOGIN_SUCCESS').find((l) => String(l.user) === String(local._id));
     assert.ok(ok);
     assert.equal(ok.details.method, 'password');
-    noSecret([...failed, ok], 'Wrong-Pass-1', 'Correct-Horse-9', r3.json.token, r3.json.refreshToken);
+    noSecret([...failed, ok], 'Wrong-Pass-1', 'Correct-Horse-9', r3.json.token, r3.refreshCookie);
+    assert.ok(r3.refreshCookie, 'refresh token issued in the httpOnly cookie');
   });
 
   test('logout is audited', async () => {

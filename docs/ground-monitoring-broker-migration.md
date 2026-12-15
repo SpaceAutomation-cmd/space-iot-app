@@ -37,6 +37,7 @@ The backend subscribes to `{prefix}/+`, `{prefix}/+/status` and `{prefix}/+/cali
 | `GROUND_MQTT_TOPIC_PREFIX` | Default `capuf/glt500t`. Wildcards are not accepted. |
 | `GROUND_MQTT_CLIENT_ID` | Optional. The default is `spaceiot-backend-ground-<random>`. |
 | `GROUND_HISTORY_SAVE_INTERVAL_SEC` | Historian interval per site, 1 to 86400 seconds. Default `60`. |
+| `GROUND_STATUS_SAVE_DEBOUNCE_MS` | Least time between two status-triggered writes per site. Default `30000`; `0` disables. |
 
 The service stays off until the URL, username and password are all set. The dashboard then shows the broker lamp as *Not configured*. Credentials are never logged and never sent to a client.
 
@@ -54,7 +55,26 @@ The service stays off until the URL, username and password are all set. The dash
   - `joinGroundSite(topic, ack)` checks the same page and module.
   - Events go to `ground:{siteTopic}`: `groundTelemetry`, `groundStatus` and `groundAck`.
   - `groundBroker` goes to every viewer.
-- Any user with the Ground Monitoring module may watch any site on this broker. Sites are not owned per user.
+- **Per-customer isolation (site registry).** Every site has one owner in `GroundSite` (`backend/src/models/GroundSite.ts`):
+  - `admin` / `super_admin` see every site;
+  - every other user sees, joins, commands and reports on only the sites they own;
+  - a site outside the caller's scope answers like an unknown one: 404 `SITE_NOT_FOUND` over HTTP, `not_found` from `joinGroundSite`.
+  This applies to `/status`, `/command`, `joinGroundSite` (telemetry, status and ACK rooms) and Reports › Groundwater Monitoring (`/sites`, `/telemetry` in every format).
+
+### Site registry (`/api/ground-monitoring/sites`)
+
+| Method | Path | Who | Notes |
+|---|---|---|---|
+| GET | `/sites` | anyone with the module | the caller's sites (admins: all; `?owner=<userId>` filters) |
+| POST | `/sites` | engineer / admin / super_admin | `{ siteTopic, displayName?, enabled?, owner?, projectId?, plantId?, hierarchySiteId? }`; only admins may set another `owner` |
+| PATCH | `/sites/:id` | engineer (own sites) / admin | `displayName`, `enabled`, `owner` (admins), hierarchy link; `siteTopic` is immutable |
+| DELETE | `/sites/:id` | engineer (own sites) / admin | |
+
+Every write is audited (`GROUND_SITE_CREATED`, `_UPDATED`, `_DELETED`, `_DENIED`) and refreshes the live allowlist at once; the backend also reloads it every minute.
+
+**Allowlist.** `GROUND_REQUIRE_REGISTERED_SITES` (default `true` when `NODE_ENV=production`, `false` otherwise): when true, messages from a site topic that is not registered, or is `enabled: false`, are dropped before they reach the cache, Socket.IO or the historian (logged at most once an hour per topic). Register every production site before turning it on, or its data stops.
+
+**Cache bound.** Registered sites are never evicted from the in-memory cache, so their live state and historian throttle cannot be reset by other traffic; at most 500 unregistered sites are cached (oldest evicted first).
 
 ### Dashboard
 
@@ -74,7 +94,7 @@ The dashboard is sandboxed: no `allow-same-origin`, CSP `connect-src 'none'`, an
 
 Every valid telemetry reading that is not retained is also written to MongoDB (`models/GroundTelemetry.ts`). The collection has **no TTL index**, so history is kept permanently.
 
-- **When a reading is stored, per site:** the first reading after start-up, then once per `GROUND_HISTORY_SAVE_INTERVAL_SEC`. A reading is stored at once when `level_status`, `temperature_status` or `cal_count` changes, or when `water_level_bgl_m` moves 0.05 m or more from the last stored point. That is about 1,440 documents per site per day.
+- **When a reading is stored, per site:** the first reading after start-up, then once per `GROUND_HISTORY_SAVE_INTERVAL_SEC`. A reading is stored at once when `cal_count` changes, when `level_status` or `temperature_status` changes (at most once per `GROUND_STATUS_SAVE_DEBOUNCE_MS`, default 30 s, so a floating input cannot flood the historian), or when `water_level_bgl_m` moves 0.05 m or more from the last stored point. That is about 1,440 documents per site per day.
 - **Retained messages are not stored.** A retained message replays an old reading after a reconnect.
 - **Writes are fire-and-forget.** A database error is logged at most once a minute and never delays or stops the live Socket.IO stream.
 - **Timestamps** are when the backend received the reading. The firmware sends no clock.
@@ -99,7 +119,27 @@ Every valid telemetry reading that is not retained is also written to MongoDB (`
 
 ## Still open
 
-1. **Per-device broker credentials and ACLs on HiveMQ.** Each controller should be allowed to publish only its own `{prefix}/{siteId}/…` topics and to subscribe only to its own `calibration/cmd`. Configure this in the HiveMQ Cloud console.
-2. **Single backend instance.** The cache and pending-command matching live in memory, as for the 4G controllers.
-3. **Per-site access.** Assigning sites to users or teams would need a site registry. Live data and reports are both gated per module, not per site.
-4. **Historian growth.** About 0.5 M documents per site per year at the default interval, with nothing deleted. Watch the collection size; archive it or raise the interval if needed.
+1. **Single backend instance for the broker link.** The site cache and pending-command matching live in memory, as for the 4G controllers. With `REDIS_URL` set, Socket.IO rooms span instances, but only one instance should hold the HiveMQ subscription.
+2. **Historian growth.** About 0.5 M documents per site per year at the default interval. It is kept permanently by default; `GROUND_TELEMETRY_RETENTION_DAYS` adds a TTL (see `docs/device-data-retention.md`).
+
+## Per-device HiveMQ credentials and ACLs
+
+The backend never shares its own broker user with devices. Give **each GLT500T its own credential** on HiveMQ Cloud and restrict it to its own site topic, so a leaked device password cannot read or spoof any other site.
+
+1. HiveMQ Cloud console → *Access Management* → *Credentials*: create one credential per device, e.g. username `glt500t-bw3`, with a long random password. Flash it into that device only.
+2. *Roles / Permissions*: create a role for that device that allows only:
+
+   | Topic | Permission |
+   |---|---|
+   | `{prefix}/{siteId}` | publish (telemetry) |
+   | `{prefix}/{siteId}/status` | publish (birth / LWT, retained) |
+   | `{prefix}/{siteId}/calibration/ack` | publish |
+   | `{prefix}/{siteId}/calibration/cmd` | subscribe |
+
+   No wildcards, no other site, nothing else. Assign the role to the device's credential only.
+3. The backend credential (`GROUND_MQTT_USERNAME`) needs subscribe on `{prefix}/+`, `{prefix}/+/status` and `{prefix}/+/calibration/ack`, and publish on `{prefix}/+/calibration/cmd`. It must not be flashed into any device.
+4. Register the site in `/api/ground-monitoring/sites` and assign its owner **before** the device goes live (the production allowlist drops unregistered sites).
+5. Retiring a device: delete its HiveMQ credential first, then disable or delete its `GroundSite`.
+6. Rotation: create the new credential, flash the device, then delete the old credential. HiveMQ keeps an existing session connected until it reconnects, so disconnect the old client from the console if needed.
+
+For a self-hosted EMQX or Mosquitto broker, the same ACL applies; see the provisioning section in `docs/controllers-4g.md`.

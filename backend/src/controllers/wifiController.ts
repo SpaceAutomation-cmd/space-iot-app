@@ -246,7 +246,7 @@ export const rotateWiFiApiKey = async (req: Request, res: Response) => {
     const config = await WiFiConfig.findOneAndUpdate(
       { deviceId, owner: req.user._id },
       { $set: { apiKey: generated.stored, apiKeyPrefix: generated.prefix } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!config) {
       return res.status(404).json({ error: 'Configuration not found', message: 'No WiFi configuration found for this device.' });

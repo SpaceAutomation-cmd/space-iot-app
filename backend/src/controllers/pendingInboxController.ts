@@ -48,7 +48,8 @@ const idOf = (v: unknown) => (v ? String(v) : null);
 export interface PendingReport {
   token: any;
   imei: string;
-  mac: string;
+  /** null: MCU without a Wi-Fi MAC (identified by IMEI + ICCID). */
+  mac: string | null;
   iccid: string | null;
   boardProfileCode: string;
   hardwareRevision: string;
@@ -110,7 +111,7 @@ export async function recordPendingDevice(res: Response, r: PendingReport) {
     tokenScope: { projectId: token.projectId ?? null, plantId: token.plantId ?? null, siteId: token.siteId ?? null },
     lastSeenAt: now, lastIp: r.ip,
   };
-  const reopen = { status: 'PENDING', firstSeenAt: now, attemptCount: 1, decidedBy: null, decidedAt: null, rejectReason: null, approvedDeviceId: null };
+  const reopen = { status: 'PENDING' as const, firstSeenAt: now, attemptCount: 1, decidedBy: null, decidedAt: null, rejectReason: null, approvedDeviceId: null };
   if (!existing) {
     try {
       await PendingController.create({ imei, ...reported, ...reopen });
@@ -317,7 +318,7 @@ export async function approvePendingController(req: Request, res: Response) {
     // Claim the entry atomically.
     const now = new Date();
     const claimed: any = await PendingController.findOneAndUpdate(
-      { _id: p._id, status: 'PENDING' }, { $set: { status: 'APPROVED', decidedBy: req.user._id, decidedAt: now } }, { new: true },
+      { _id: p._id, status: 'PENDING' }, { $set: { status: 'APPROVED', decidedBy: req.user._id, decidedAt: now } }, { returnDocument: 'after' },
     );
     if (!claimed) return refuse(res, 409, 'PENDING_ALREADY_DECIDED', 'This device was approved or rejected by someone else.');
 
@@ -382,7 +383,7 @@ export async function rejectPendingController(req: Request, res: Response) {
     // lastSeenAt restarts the TTL: the rejection is remembered for PENDING_TTL_DAYS.
     const updated: any = await PendingController.findOneAndUpdate(
       { _id: p._id, status: 'PENDING' },
-      { $set: { status: 'REJECTED', decidedBy: req.user._id, decidedAt: now, rejectReason: reason, lastSeenAt: now } }, { new: true },
+      { $set: { status: 'REJECTED', decidedBy: req.user._id, decidedAt: now, rejectReason: reason, lastSeenAt: now } }, { returnDocument: 'after' },
     );
     if (!updated) return refuse(res, 409, 'PENDING_ALREADY_DECIDED', `This device was already ${String(p.status).toLowerCase()}.`);
     void logActivity(req.user, 'CONTROLLER_PENDING_REJECTED', 'provisioning', p.imei, String(p._id), {

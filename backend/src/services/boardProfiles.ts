@@ -1,13 +1,14 @@
 /**
- * ESP32 board profiles / pinout library (Fleet commissioning) — PURE: no database or network.
+ * Board profiles / pinout library (Fleet commissioning) — PURE: no database or network.
  *
  * A profile is one immutable hardware revision of a PCB (code + hardwareRevision). Its pin map is
- * validated against ESP32 rules and fingerprinted with `pinoutHash` = SHA-256 of a canonical JSON
+ * validated against its MCU's rules (hardwareCatalog.ts) and fingerprinted with `pinoutHash` = SHA-256 of a canonical JSON
  * of the pins, so a v1 firmware/config can never be paired with a v2 board unnoticed: the hash is
  * compiled into config.h, reported by the firmware at bootstrap and compared with the controller's
  * expected hash. The same canonical form is implemented in frontend lib/boardProfiles.ts.
  */
 import crypto from 'crypto';
+import { CHANNEL_COUNTS, DEFAULT_MCU, validatePinMap } from './hardwareCatalog';
 
 export interface DigitalInPin { channel: string; gpio: number; activeLow?: boolean; pullup?: boolean; pulldown?: boolean }
 export interface DigitalOutPin { channel: string; gpio: number; activeLow?: boolean }
@@ -31,64 +32,21 @@ export const STRAPPING_GPIOS = [0, 2, 5, 12, 15];
 
 export interface PinIssue { path: string; code: string; message: string }
 export interface PinValidation { errors: PinIssue[]; warnings: PinIssue[] }
-
 /**
  * Channel counts are fixed by the telemetry protocol of the only controller model
  * (io-4di4do-2ai2ao: 4 DI, 4 DO, 2 AI, 2 AO) — a profile describes WHERE they are wired.
  */
-export const CHANNEL_COUNTS = { di: 4, do: 4, ai: 2, ao: 2 } as const;
+export { CHANNEL_COUNTS };
 
 /**
- * Hardware rules. Errors block saving: flash pins 6–11, non-existent GPIOs, a GPIO used twice,
- * input-only pins (34–39) on DO / AO / modem TX / PWRKEY, AO without a DAC, AI without an ADC,
- * pull-up/down on 34–39, bad channel names or counts. Warnings (strapping pins) are shown but allowed.
+ * Hardware rules for the profile's MCU (services/hardwareCatalog.ts; ESP32 when omitted). Errors
+ * block saving: reserved pins (ESP32 flash 6–11, AVR D0/D1 serial, STM32 USB/SWD …), non-existent
+ * pins, a pin used twice, input-only pins on DO / AO / modem TX / PWRKEY, AO without a DAC/PWM pin,
+ * AI without an ADC, unsupported internal pulls, a modem UART the MCU cannot use, bad channel names
+ * or counts. Warnings (strapping pins …) are shown but allowed.
  */
-export function validatePins(pins: BoardPins): PinValidation {
-  const errors: PinIssue[] = [];
-  const warnings: PinIssue[] = [];
-  const used = new Map<number, string>();
-  const use = (path: string, gpio: unknown, opts: { output?: boolean; dac?: boolean; adc?: boolean } = {}) => {
-    if (typeof gpio !== 'number' || !Number.isInteger(gpio) || !ESP32_GPIOS.includes(gpio)) {
-      errors.push({ path, code: 'GPIO_INVALID', message: `GPIO ${String(gpio)} does not exist on the ESP32` });
-      return;
-    }
-    if (FLASH_GPIOS.includes(gpio)) errors.push({ path, code: 'GPIO_FLASH_RESERVED', message: `GPIO ${gpio} is wired to the SPI flash (GPIO 6–11 are reserved)` });
-    if (opts.output && INPUT_ONLY_GPIOS.includes(gpio)) errors.push({ path, code: 'GPIO_INPUT_ONLY', message: `GPIO ${gpio} is input-only (GPIO 34–39) and cannot drive an output` });
-    if (opts.dac && !DAC_GPIOS.includes(gpio)) errors.push({ path, code: 'AO_REQUIRES_DAC', message: `Analog outputs need a DAC pin (GPIO 25 or 26), not GPIO ${gpio}` });
-    if (opts.adc && !ADC_GPIOS.includes(gpio)) errors.push({ path, code: 'AI_REQUIRES_ADC', message: `GPIO ${gpio} has no ADC` });
-    if (STRAPPING_GPIOS.includes(gpio)) warnings.push({ path, code: 'GPIO_STRAPPING', message: `GPIO ${gpio} is a boot strapping pin; check the external circuit does not change the boot mode` });
-    const prev = used.get(gpio);
-    if (prev) errors.push({ path, code: 'GPIO_DUPLICATE', message: `GPIO ${gpio} is already used by ${prev}` });
-    else used.set(gpio, path);
-  };
-  const channels = (kind: 'di' | 'do' | 'ai' | 'ao', list: Array<{ channel: string }>) => {
-    const prefix = kind.toUpperCase();
-    if (!Array.isArray(list)) { errors.push({ path: kind, code: 'CHANNELS_INVALID', message: `${prefix} list is missing` }); return false; }
-    if (list.length !== CHANNEL_COUNTS[kind]) errors.push({ path: kind, code: 'CHANNEL_COUNT', message: `Exactly ${CHANNEL_COUNTS[kind]} ${prefix} channels (controller model io-4di4do-2ai2ao)` });
-    list.forEach((p, i) => {
-      if (p?.channel !== `${prefix}${i + 1}`) errors.push({ path: `${kind}.${i}.channel`, code: 'CHANNEL_ORDER', message: `Channel ${i + 1} must be named ${prefix}${i + 1}` });
-    });
-    return true;
-  };
-
-  if (channels('di', pins?.di)) pins.di.forEach((p, i) => {
-    use(`di.${i}.gpio`, p?.gpio);
-    if (p?.pullup && p?.pulldown) errors.push({ path: `di.${i}`, code: 'PULL_CONFLICT', message: `${p.channel}: choose pull-up or pull-down, not both` });
-    if ((p?.pullup || p?.pulldown) && INPUT_ONLY_GPIOS.includes(p?.gpio)) {
-      errors.push({ path: `di.${i}`, code: 'NO_INTERNAL_PULL', message: `GPIO ${p.gpio} has no internal pull-up/down; use an external resistor` });
-    }
-  });
-  if (channels('do', pins?.do)) pins.do.forEach((p, i) => use(`do.${i}.gpio`, p?.gpio, { output: true }));
-  if (channels('ai', pins?.ai)) pins.ai.forEach((p, i) => use(`ai.${i}.gpio`, p?.gpio, { adc: true }));
-  if (channels('ao', pins?.ao)) pins.ao.forEach((p, i) => use(`ao.${i}.gpio`, p?.gpio, { output: true, dac: true }));
-  if (!pins?.modem) errors.push({ path: 'modem', code: 'MODEM_REQUIRED', message: 'Modem UART pins are required' });
-  else {
-    use('modem.rxGpio', pins.modem.rxGpio);
-    use('modem.txGpio', pins.modem.txGpio, { output: true });
-    if (pins.modem.pwrKeyGpio !== undefined && pins.modem.pwrKeyGpio !== null) use('modem.pwrKeyGpio', pins.modem.pwrKeyGpio, { output: true });
-    if (pins.modem.statusGpio !== undefined && pins.modem.statusGpio !== null) use('modem.statusGpio', pins.modem.statusGpio);
-  }
-  return { errors, warnings };
+export function validatePins(pins: BoardPins, mcu: unknown = DEFAULT_MCU): PinValidation {
+  return validatePinMap(pins, mcu);
 }
 
 const bool = (v: unknown) => v === true;
@@ -118,8 +76,8 @@ export const DEFAULT_PROFILE = {
   code: 'SPACEIOT_4G_IO',
   hardwareRevision: 'v1.0',
   name: 'SpaceIoT 4G I/O controller (ESP32 DevKit + EC200U-CN prototype)',
-  mcu: 'ESP32',
-  modem: 'EC200U-CN',
+  mcu: 'ESP32' as const,
+  modem: 'EC200U-CN' as const,
   description: 'Matches firmware/spaceiot_4g_io_controller: DI 32/33 (internal pull-down), 36/39 (external pull-down), DO 18/19/21/22, AI 34/35, AO 25/26 (DAC), modem UART2 RX 16 / TX 17.',
   pins: {
     di: [
@@ -132,6 +90,32 @@ export const DEFAULT_PROFILE = {
     modem: { rxGpio: 16, txGpio: 17 },
   } as BoardPins,
 };
+
+/**
+ * Reference profile for the SpaceIoT library example firmware/libraries/SpaceIoT/examples/
+ * ATmega328P_4G_SCADA (Arduino Uno / Nano + EC200U-CN). The ATmega328P has no Wi-Fi MAC, so its
+ * controllers bootstrap with IMEI + ICCID. D0/D1 stay free for USB Serial; the modem is on
+ * SoftwareSerial D7 (RX) / D8 (TX); AO are PWM pins D9/D10 (Timer1).
+ */
+export const AVR_REFERENCE_PROFILE = {
+  code: 'SPACEIOT_4G_IO_AVR',
+  hardwareRevision: 'v1.0',
+  name: 'SpaceIoT 4G I/O reference (ATmega328P + EC200U-CN)',
+  mcu: 'ATmega328P' as const,
+  modem: 'EC200U-CN' as const,
+  description: 'Matches the SpaceIoT library example ATmega328P_4G_SCADA: DI D2–D5 (internal pull-up, active LOW), DO D6/D11/D12/D13, AI A0/A1, AO D9/D10 (PWM), modem SoftwareSerial RX D7 / TX D8, PWRKEY A2, STATUS A3.',
+  pins: {
+    di: [
+      { channel: 'DI1', gpio: 2, pullup: true, activeLow: true }, { channel: 'DI2', gpio: 3, pullup: true, activeLow: true },
+      { channel: 'DI3', gpio: 4, pullup: true, activeLow: true }, { channel: 'DI4', gpio: 5, pullup: true, activeLow: true },
+    ],
+    do: [{ channel: 'DO1', gpio: 6 }, { channel: 'DO2', gpio: 11 }, { channel: 'DO3', gpio: 12 }, { channel: 'DO4', gpio: 13 }],
+    ai: [{ channel: 'AI1', gpio: 14 }, { channel: 'AI2', gpio: 15 }],
+    ao: [{ channel: 'AO1', gpio: 9 }, { channel: 'AO2', gpio: 10 }],
+    modem: { rxGpio: 7, txGpio: 8, pwrKeyGpio: 16, statusGpio: 17 },
+  } as BoardPins,
+};
+
 
 // ─── Hardware identifiers ─────────────────────────────────────────────────────
 

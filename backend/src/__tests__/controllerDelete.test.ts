@@ -9,7 +9,7 @@ import crypto from 'crypto';
 import http from 'http';
 import * as net from 'net';
 import express from 'express';
-import Aedes from 'aedes';
+import { Aedes } from 'aedes';
 import mqtt from 'mqtt';
 
 process.env.JWT_SECRET = crypto.randomBytes(64).toString('hex');
@@ -103,7 +103,7 @@ before(async () => {
   controllerService.init({ isBrokerConnected: () => true, emit: () => undefined, publish: async () => undefined });
   controllerService.setPresenceSupported(true);
 
-  aedes = new (Aedes as any)();
+  aedes = await Aedes.createBroker();
   const acl = createControllerAcl({
     ...INTERNAL,
     verifyController: verifyControllerLogin,

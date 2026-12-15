@@ -43,3 +43,27 @@ ESP32 devices and previously grew forever. A MongoDB **TTL index** now deletes s
    the value manually.
 5. TTL deletion is approximate (minutes), and only documents with a real `Date` in `timestamp`
    expire; every DeviceData write sets it.
+
+## Other collections (audit M9)
+
+The same mechanism (`backend/src/utils/retention.ts`) bounds the other high-volume collections.
+Integer days 0–3650; `0` = keep forever (no TTL index is declared); anything else falls back to the
+default with a warning. At start-up the backend logs each collection's retention and applies a
+changed value to an existing index with `collMod` (no rebuild).
+
+| Collection | Variable | Default | TTL index | Expires |
+|---|---|---|---|---|
+| `activitylogs` | `ACTIVITY_LOG_RETENTION_DAYS` | 365 | `activityLog_timestamp_ttl` | `timestamp` + N days |
+| `controllercommands` | `CONTROLLER_COMMAND_RETENTION_DAYS` | 180 | `controllerCommand_createdAt_ttl` | `createdAt` + N days |
+| `alarms` | `ALARM_RETENTION_DAYS` | 365 | `alarm_closedAt_ttl` | `closedAt` + N days; **open alarms never expire** (`closedAt` is null) |
+| `groundtelemetries` | `GROUND_TELEMETRY_RETENTION_DAYS` | **0 (permanent)** | `groundTelemetry_timestamp_ttl` | `timestamp` + N days |
+
+Rollout notes (as above):
+
+- The first deploy with a non-zero value deletes everything older than the retention. Export audit
+  logs you must keep for compliance first, or start with a long value (e.g. `3650`) and lower it later.
+- `groundtelemetries` already has a plain `timestamp_1` index. To turn its retention on, drop that
+  index once (`db.groundtelemetries.dropIndex("timestamp_1")`), set the variable, and restart: the
+  TTL index replaces it. Until then the backend logs a `conflict` warning and keeps everything.
+- Turning a retention off (`0`) does not drop an existing TTL index; the backend logs the
+  `dropIndex` command to run.

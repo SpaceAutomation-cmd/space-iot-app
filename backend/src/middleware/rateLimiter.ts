@@ -1,6 +1,18 @@
-import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import baseRateLimit, { ipKeyGenerator, type Options as RateLimitOptions } from 'express-rate-limit';
 import type { Request } from 'express';
 import { logActivity } from '../utils/logActivity';
+import { verifyAccessToken } from '../utils/tokens';
+import { RateLimitStore } from '../services/redis';
+
+/**
+ * Every limiter below counts in Redis when REDIS_URL is set (shared by all backend instances) and
+ * in process memory otherwise (services/redis.ts RateLimitStore). Each limiter gets its own store
+ * and key prefix (rl:<n>:); limiters are created in the same order on every instance.
+ */
+let limiterSeq = 0;
+function rateLimit(options: Partial<RateLimitOptions>) {
+  return baseRateLimit({ ...options, store: options.store ?? new RateLimitStore(`rl:${++limiterSeq}:`) });
+}
 
 /** Per-user key (falls back to IP if, unexpectedly, no user is attached). Run after `auth`. */
 const perUserKey = (req: Request): string =>
@@ -205,7 +217,7 @@ export const logoutLimiter = rateLimit({
 
 /**
  * Stricter rate limiter for password-related endpoints
- * Prevents password reset abuse
+ * Prevents password reset abuse (per IP; forgot / reset password are public)
  */
 export const strictAuthLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, // 1 hour
@@ -218,20 +230,80 @@ export const strictAuthLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+const positiveInt = (raw: string | undefined, fallback: number): number => {
+  const n = raw !== undefined && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+};
+
 /**
- * General API rate limiter
- * Protects against general API abuse
+ * Signed-in account changes (audit M3): PUT /api/auth/password, POST /api/auth/verify-2fa and
+ * /disable-2fa. Per user (IP fallback); run after `auth`. Only FAILED attempts count
+ * (skipSuccessfulRequests), so a stolen 15-minute access token cannot be used to guess the current
+ * password or a TOTP code, while a user changing their own settings is never locked out.
+ * STRICT_USER_AUTH_RATE_LIMIT_MAX failures per hour (default 10).
  */
-export const apiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // Limit each IP to 100 requests per windowMs
-  message: {
-    error: 'Too many requests',
-    message: 'Too many requests from this IP. Please try again later.',
-  },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
+export function createStrictUserAuthLimiter(opts: { windowMs?: number; max?: number } = {}) {
+  return rateLimit({
+    windowMs: opts.windowMs ?? 60 * 60 * 1000,
+    max: opts.max ?? positiveInt(process.env.STRICT_USER_AUTH_RATE_LIMIT_MAX, 10),
+    keyGenerator: perUserKey,
+    skipSuccessfulRequests: true,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (req, res) => {
+      if (req.user) void logActivity(req.user, 'AUTH_RATE_LIMITED', 'auth', undefined, undefined, { path: req.path });
+      res.status(429).json({
+        error: 'Too many attempts',
+        message: 'Too many failed attempts. Please try again after 1 hour.',
+        code: 'RATE_LIMITED',
+      });
+    },
+  });
+}
+export const strictUserAuthLimiter = createStrictUserAuthLimiter();
+
+/**
+ * Who a request is, for the global API budget: the user id from a VALID access token (verified
+ * signature, so a forged token cannot spend someone else's budget), otherwise the client IP. Runs
+ * before the per-router `auth`, which still authenticates every request.
+ */
+export function apiClientKey(req: Request): string {
+  const header = req.headers.authorization;
+  if (typeof header === 'string' && header.startsWith('Bearer ')) {
+    try {
+      return `user:${verifyAccessToken(header.slice(7)).userId}`;
+    } catch {
+      /* invalid / expired: counted per IP */
+    }
+  }
+  return `ip:${ipKeyGenerator(req.ip ?? '')}`;
+}
+
+/**
+ * Global API budget (audit M4), mounted once in server.ts on /api after the device-facing routes
+ * (register, TTN webhooks, bootstrap, health), which keep their own limiters. Per user with an IP
+ * fallback; /api/auth/* is skipped (login, refresh and logout have their own limiters).
+ * API_RATE_LIMIT_MAX requests per minute (default 600: a SCADA screen with several live panels and
+ * a few open tabs stays well below it). API_RATE_LIMIT_DISABLED=true turns it off (load tests only).
+ */
+export function createApiLimiter(opts: { windowMs?: number; max?: number } = {}) {
+  return rateLimit({
+    windowMs: opts.windowMs ?? 60 * 1000,
+    max: opts.max ?? positiveInt(process.env.API_RATE_LIMIT_MAX, 600),
+    keyGenerator: apiClientKey,
+    skip: (req) => req.method === 'OPTIONS'
+      || /^\/(api\/)?auth(\/|$)/.test(req.path)
+      || (opts.max === undefined && process.env.API_RATE_LIMIT_DISABLED === 'true'),
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      error: 'Too many requests',
+      message: 'Too many requests. Please slow down and try again in a minute.',
+      code: 'RATE_LIMITED',
+    },
+  });
+}
+export const apiLimiter = createApiLimiter();
 
 /**
  * Device registration rate limiter

@@ -67,11 +67,10 @@ wifiConfigSchema.methods.decryptPassword = function(encryptedPassword: string): 
 
 // Safety net: a config saved without a key gets an unusable random hashed key (nobody knows the
 // plaintext) until the owner regenerates one. Plaintext keys are never stored (M4).
-wifiConfigSchema.pre('save', function(next) {
+wifiConfigSchema.pre('save', function() {
   if (!this.apiKey) {
     this.apiKey = hashApiKey(crypto.randomBytes(32).toString('hex'));
   }
-  next();
 });
 
 // Index for faster queries

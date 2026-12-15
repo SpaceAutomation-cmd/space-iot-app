@@ -261,7 +261,7 @@ export const updateDashboard = async (req: Request, res: Response) => {
     const dashboard = await ConsoleDashboard.findOneAndUpdate(
       { _id: req.params.id, owner: (req as any).user._id },
       { $set: updates },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!dashboard) return res.status(404).json({ error: 'Dashboard not found' });
     res.json({ dashboard });
@@ -277,7 +277,7 @@ export const saveDashboardLayout = async (req: Request, res: Response) => {
     const dashboard = await ConsoleDashboard.findOneAndUpdate(
       { _id: req.params.id, owner: (req as any).user._id },
       { $set: { widgets } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!dashboard) return res.status(404).json({ error: 'Dashboard not found' });
     res.json({ dashboard });
@@ -336,7 +336,7 @@ export const deleteWidget = async (req: Request, res: Response) => {
     const dashboard = await ConsoleDashboard.findOneAndUpdate(
       { _id: req.params.id, owner: (req as any).user._id },
       { $pull: { widgets: { widgetId: req.params.widgetId } as any } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!dashboard) return res.status(404).json({ error: 'Dashboard not found' });
     res.json({ dashboard });

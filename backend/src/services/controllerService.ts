@@ -478,7 +478,7 @@ export class ControllerService implements PresenceSink {
       ? { $set: { status: 'ACKNOWLEDGED', ackedAt: new Date(now) } }
       : { $set: { status: 'REJECTED', ackedAt: new Date(now), resolvedAt: new Date(now), ...(code ? { rejectCode: code } : {}) } };
     const updated = await ControllerCommand.findOneAndUpdate(
-      { _id: cmd._id, status: { $in: ['PENDING', 'SENT'] } }, update, { new: true },
+      { _id: cmd._id, status: { $in: ['PENDING', 'SENT'] } }, update, { returnDocument: 'after' },
     );
     if (updated) this.emitTo(entry.deviceId, 'controllerCommandUpdate', { deviceId: entry.deviceId, command: publicCommand(updated) });
   }
@@ -510,7 +510,7 @@ export class ControllerService implements PresenceSink {
       const updated = await ControllerCommand.findOneAndUpdate(
         { _id: cmd._id, status: { $in: OPEN_COMMAND_STATUSES } },
         { $set: { status: 'CONFIRMED', resolvedAt: new Date(now), observedValue: observedValue(cmd.channel, state) } },
-        { new: true }
+        { returnDocument: 'after' }
       );
       if (updated) this.emitTo(entry.deviceId, 'controllerCommandUpdate', { deviceId: entry.deviceId, command: publicCommand(updated) });
     }
@@ -527,7 +527,7 @@ export class ControllerService implements PresenceSink {
       const updated = await ControllerCommand.findOneAndUpdate(
         { _id: cmd._id, status: { $in: OPEN_COMMAND_STATUSES } },
         { $set: { status, resolvedAt: new Date(this.now()), ...(reason ? { failureReason: reason } : {}) } },
-        { new: true }
+        { returnDocument: 'after' }
       );
       if (updated) this.emitTo(deviceId, 'controllerCommandUpdate', { deviceId, command: publicCommand(updated) });
     }
@@ -611,7 +611,7 @@ export class ControllerService implements PresenceSink {
       const updated = await ControllerCommand.findOneAndUpdate(
         { _id: cmd._id, status: { $in: OPEN_COMMAND_STATUSES } },
         { $set: { status: 'TIMEOUT', resolvedAt: new Date(now) } },
-        { new: true }
+        { returnDocument: 'after' }
       );
       if (updated) {
         const deviceId = String((updated as any).device);
@@ -959,13 +959,13 @@ export class ControllerService implements PresenceSink {
         result = (await ControllerCommand.findOneAndUpdate(
           { _id: created._id, status: 'PENDING' },
           { $set: { status: 'SENT', sentAt: new Date(this.now()) } },
-          { new: true }
+          { returnDocument: 'after' }
         )) ?? (await ControllerCommand.findOne({ _id: created._id })) ?? created;
       } catch {
         result = (await ControllerCommand.findOneAndUpdate(
           { _id: created._id, status: 'PENDING' },
           { $set: { status: 'FAILED', failureReason: 'publish_failed', resolvedAt: new Date(this.now()) } },
-          { new: true }
+          { returnDocument: 'after' }
         )) ?? created;
       }
       this.emitTo(deviceId, 'controllerCommandUpdate', { deviceId, command: publicCommand(result) });

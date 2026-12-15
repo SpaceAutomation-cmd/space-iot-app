@@ -1,3 +1,4 @@
+import { declareTtlIndex, RETENTION } from '../utils/retention';
 import mongoose from 'mongoose';
 
 export interface IActivityLog extends mongoose.Document {
@@ -35,6 +36,8 @@ const activityLogSchema = new mongoose.Schema<IActivityLog>({
 });
 
 activityLogSchema.index({ timestamp: -1 });
+// Retention (audit M9): ACTIVITY_LOG_RETENTION_DAYS, default 365 days, 0 = keep forever (utils/retention.ts).
+declareTtlIndex(activityLogSchema, RETENTION.activityLog);
 activityLogSchema.index({ user: 1 });
 activityLogSchema.index({ module: 1 });
 

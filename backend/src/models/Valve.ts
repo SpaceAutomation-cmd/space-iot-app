@@ -354,17 +354,12 @@ valveSchema.index({ 'operationalData.currentStatus': 1 });
  * Pre-save middleware
  * Increment manifold's total cycle count when valve cycles
  */
-valveSchema.pre('save', async function(next) {
-  try {
-    if (this.isModified('operationalData.cycleCount')) {
-      await mongoose.model('Manifold').findByIdAndUpdate(
-        this.manifoldId,
-        { $inc: { 'metadata.totalCycles': 1 } }
-      );
-    }
-    next();
-  } catch (error) {
-    next(error as Error);
+valveSchema.pre('save', async function() {
+  if (this.isModified('operationalData.cycleCount')) {
+    await mongoose.model('Manifold').findByIdAndUpdate(
+      this.manifoldId,
+      { $inc: { 'metadata.totalCycles': 1 } }
+    );
   }
 });
 

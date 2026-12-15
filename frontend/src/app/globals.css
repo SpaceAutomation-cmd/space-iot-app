@@ -2669,3 +2669,36 @@ select {
   outline: none;
   box-shadow: 0 0 0 2px hsl(var(--ring) / 0.42), 0 0 0 4px hsl(var(--background));
 }
+
+/* ─── GIS Command Area Map markers / popups (components/gis/AssetMap.tsx) ─── */
+.spaceiot-marker-wrap { background: transparent; border: 0; }
+.spaceiot-marker {
+  width: 28px; height: 28px; display: flex; align-items: center; justify-content: center;
+  color: #fff; font: 700 10px/1 system-ui, sans-serif; border: 2px solid #fff;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, .45);
+}
+.spaceiot-marker-site { border-radius: 7px; }
+.spaceiot-marker-well { border-radius: 9999px; }
+.spaceiot-popup { font: 12px/1.4 system-ui, sans-serif; color: #0f172a; }
+.spaceiot-popup-kind { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: #64748b; }
+.spaceiot-popup-title { font-size: 14px; font-weight: 700; margin-top: 2px; word-break: break-word; }
+.spaceiot-popup-path { color: #475569; margin-bottom: 6px; word-break: break-word; }
+.spaceiot-popup-status { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.spaceiot-popup-fresh { color: #64748b; font-size: 11px; }
+.spaceiot-badge { color: #fff; font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 9999px; }
+.spaceiot-badge-online { background: #10b981; }
+.spaceiot-badge-alarm { background: #ef4444; }
+.spaceiot-badge-stale { background: #f59e0b; }
+.spaceiot-badge-offline { background: #64748b; }
+.spaceiot-badge-nodata { background: #94a3b8; }
+.spaceiot-popup-stats { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 0 0 8px; }
+.spaceiot-popup-stats dt { color: #64748b; }
+.spaceiot-popup-stats dd { margin: 0; font-weight: 600; text-align: right; }
+.spaceiot-popup-links { display: flex; flex-direction: column; gap: 4px; }
+.spaceiot-popup-link { font-weight: 600; color: #0369a1; text-decoration: underline; }
+
+/* ─── Live SLD bus flow (components/sld/SldCanvas.tsx) ─── */
+.sld-flow { stroke-dasharray: 14 8; animation: sld-flow 1.6s linear infinite; }
+@keyframes sld-flow { to { stroke-dashoffset: -22; } }
+@media (prefers-reduced-motion: reduce) { .sld-flow { animation: none; } }
+.sld-card:focus-visible > rect:first-child { stroke-width: 4; }

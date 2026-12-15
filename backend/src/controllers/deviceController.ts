@@ -1,16 +1,72 @@
 import { Request, Response } from 'express';
 import crypto from 'crypto';
-import mongoose from 'mongoose';
+import mongoose, { Types } from 'mongoose';
 import { Device } from '../models/Device';
 import { DeviceData } from '../models/DeviceData';
 import { logActivity } from '../utils/logActivity';
 import { generateApiKey, hashApiKey, verifyApiKey } from '../utils/apiKeys';
 import { controlAckEvent } from '../utils/realtimeEvents';
+import { getRedis } from '../services/redis';
 
 // ─── Pair Code Store ──────────────────────────────────────────────────────────
-// In-memory map; single-use, 10-minute expiry. Survives restarts poorly —
-// acceptable for onboarding UX (user would just generate a new code).
+// Single-use, 10-minute expiry. With REDIS_URL the codes live in Redis (key spaceiot:pair:<code>,
+// SET NX PX), so any backend instance can redeem a code another instance issued; without Redis
+// they live in this in-memory map (single instance; a restart forgets them, and the user simply
+// generates a new code).
 export const pairCodes = new Map<string, { userId: string; expiresAt: number }>();
+export const PAIR_CODE_TTL_MS = 10 * 60 * 1000;
+const pairKey = (code: string) => `spaceiot:pair:${code}`;
+type PairEntry = { userId: string; expiresAt: number };
+
+/** Issue a fresh, unused code for the user. */
+export async function issuePairCode(userId: string, now = Date.now()): Promise<string> {
+  const entry: PairEntry = { userId, expiresAt: now + PAIR_CODE_TTL_MS };
+  const redis = getRedis();
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const code = newPairCode();
+    if (redis) {
+      try {
+        if ((await redis.set(pairKey(code), JSON.stringify(entry), { NX: true, PX: PAIR_CODE_TTL_MS } as any)) === 'OK') return code;
+        continue;
+      } catch (err) {
+        console.error('[Devices] Pair code store (Redis) failed; using memory:', (err as Error).message);
+      }
+    }
+    for (const [c, e] of pairCodes) if (e.expiresAt <= now) pairCodes.delete(c);
+    if (!pairCodes.has(code)) { pairCodes.set(code, entry); return code; }
+  }
+  throw new Error('Could not allocate a pair code');
+}
+
+/** The unexpired entry for a code (not consumed), or null. */
+export async function lookupPairCode(raw: unknown): Promise<PairEntry | null> {
+  if (typeof raw !== 'string' || !raw) return null;
+  const code = raw.toUpperCase();
+  const redis = getRedis();
+  if (redis) {
+    try {
+      const stored = await redis.get(pairKey(code));
+      if (stored) {
+        const e = JSON.parse(String(stored)) as PairEntry;
+        if (e && typeof e.userId === 'string' && e.expiresAt > Date.now()) return e;
+      }
+    } catch (err) {
+      console.error('[Devices] Pair code lookup (Redis) failed:', (err as Error).message);
+    }
+  }
+  const local = pairCodes.get(code);
+  return local && local.expiresAt > Date.now() ? local : null;
+}
+
+export async function consumePairCode(raw: unknown): Promise<void> {
+  if (typeof raw !== 'string' || !raw) return;
+  const code = raw.toUpperCase();
+  pairCodes.delete(code);
+  const redis = getRedis();
+  if (redis) {
+    try { await redis.del(pairKey(code)); } catch { /* expires by itself */ }
+  }
+}
 
 /** Unambiguous upper-case alphabet (no 0/O, 1/I/L). */
 export const PAIR_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -25,16 +81,8 @@ export function newPairCode(): string {
 
 export const generatePairCode = async (req: Request, res: Response) => {
   try {
-    // Drop expired codes, then pick one that is not currently active.
-    const now = Date.now();
-    for (const [c, e] of pairCodes) if (e.expiresAt <= now) pairCodes.delete(c);
-    let code = newPairCode();
-    while (pairCodes.has(code)) code = newPairCode();
-    pairCodes.set(code, {
-      userId:    req.user._id.toString(),
-      expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
-    });
-    res.json({ code, expiresIn: 600 });
+    const code = await issuePairCode(req.user._id.toString());
+    res.json({ code, expiresIn: PAIR_CODE_TTL_MS / 1000 });
   } catch (error) {
     res.status(500).json({ error: 'Error generating pair code' });
   }
@@ -141,7 +189,7 @@ export const updateDevice = async (req: Request, res: Response) => {
     const device = await Device.findOneAndUpdate(
       { _id: req.params.id, owner: req.user._id },
       update,
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
 
     if (!device) {
@@ -251,7 +299,7 @@ const macVariants = (canonical: string): string[] => {
  * Constant-time check of a presented API key against the stored (hashed or legacy plaintext) one.
  * A matching legacy plaintext key is upgraded to its hash (M4).
  */
-async function keyMatches(deviceId: unknown, presented: unknown, stored: string | undefined): Promise<boolean> {
+async function keyMatches(deviceId: Types.ObjectId | string, presented: unknown, stored: string | undefined): Promise<boolean> {
   const verdict = verifyApiKey(presented, stored);
   if (verdict === 'legacy') await Device.updateOne({ _id: deviceId }, { $set: { apiKey: hashApiKey(presented as string) } });
   return verdict !== null;
@@ -268,10 +316,8 @@ function brokerEndpoint() {
 }
 
 /** Valid, unexpired pair code → its user id (does not consume it). */
-function pairCodeOwner(pairCode: unknown): string | null {
-  if (typeof pairCode !== 'string' || !pairCode) return null;
-  const entry = pairCodes.get(pairCode.toUpperCase());
-  return entry && entry.expiresAt > Date.now() ? entry.userId : null;
+async function pairCodeOwner(pairCode: unknown): Promise<string | null> {
+  return (await lookupPairCode(pairCode))?.userId ?? null;
 }
 
 /**
@@ -316,19 +362,19 @@ export const registerDevice = async (req: Request, res: Response) => {
       if (ipAddr) $set.ipAddress = ipAddr;
       await Device.updateOne({ _id: existing._id }, { $set });
       // Pairing assigns an owner only while the device has none (atomic).
-      const newOwner = pairCodeOwner(pairCode);
+      const newOwner = await pairCodeOwner(pairCode);
       if (newOwner && !existing.owner) {
         const r: any = await Device.updateOne(
           { _id: existing._id, owner: { $exists: false } },
           { $set: { owner: new mongoose.Types.ObjectId(newOwner) } },
         );
-        if (r?.matchedCount ?? r?.n) pairCodes.delete(String(pairCode).toUpperCase());
+        if (r?.matchedCount ?? r?.n) await consumePairCode(pairCode);
       }
       return res.json({ deviceId: existing._id, ...endpoint });
     }
 
     // New device — owner from a valid pair code (single use).
-    const ownerId = pairCodeOwner(pairCode);
+    const ownerId = await pairCodeOwner(pairCode);
     const { key: plainApiKey, stored: storedApiKey } = generateApiKey();   // only the hash is stored (M4)
     const newId = new mongoose.Types.ObjectId();
     const device = await Device.create({
@@ -345,7 +391,7 @@ export const registerDevice = async (req: Request, res: Response) => {
       inputCount:      count(inputCount, 7),
       status:          'offline',
     });
-    if (ownerId) pairCodes.delete(String(pairCode).toUpperCase());
+    if (ownerId) await consumePairCode(pairCode);
 
     // The apiKey is returned ONCE, here. It is the device's MQTT password on the local broker.
     return res.status(201).json({ deviceId: device._id, apiKey: plainApiKey, ...endpoint });
@@ -373,8 +419,8 @@ export const claimDevice = async (req: Request, res: Response) => {
     }
 
     const code = String(pairCode).toUpperCase();
-    const entry = pairCodes.get(code);
-    if (!entry || entry.expiresAt <= Date.now()) {
+    const entry = await lookupPairCode(code);
+    if (!entry) {
       audit('DEVICE_CLAIM_REJECTED', { reason: 'invalid_pair_code' });
       return res.status(400).json({ error: 'Invalid or expired pair code. Go back and generate a new one.', code: 'INVALID_PAIR_CODE' });
     }
@@ -401,13 +447,13 @@ export const claimDevice = async (req: Request, res: Response) => {
     const claimed = await Device.findOneAndUpdate(
       { _id: device._id, owner: { $exists: false } },
       { $set: { owner: new mongoose.Types.ObjectId(entry.userId) } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!claimed) {
       audit('DEVICE_CLAIM_REJECTED', { reason: 'already_owned' }, device);
       return res.status(409).json({ error: 'This device is already owned by another account.', code: 'ALREADY_OWNED' });
     }
-    pairCodes.delete(code);
+    await consumePairCode(code);
     audit('DEVICE_CLAIMED', { mac: canonical }, claimed);
     res.json(claimed);
   } catch (error) {

@@ -17,6 +17,10 @@
  * (lib/groundCalibrationBridge.ts): live telemetry / LWT status / calibration ACKs of the watched site,
  * GET /api/ground-monitoring/status, POST /api/ground-monitoring/command (WIRE / CORRECTION) and the
  * GLT500T calibration API. Tokens and broker credentials never enter the iframe.
+ *
+ * "Manage Sites" (engineer / admin / super_admin) opens the site registry dialog
+ * (components/ground-monitoring). After a change the dashboard is reloaded (same sandbox) so it
+ * re-reads its site list.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Socket } from 'socket.io-client';
@@ -28,6 +32,7 @@ import { apiFetch } from '@/lib/apiFetch';
 import { API_ENDPOINTS } from '@/lib/config';
 import { createAuthenticatedSocket } from '@/lib/socket';
 import { createGroundMonitoringBridge, joinWithTimeout, JoinResult } from '@/lib/groundCalibrationBridge';
+import { ManageGroundSitesButton } from '@/components/ground-monitoring/ManageGroundSitesButton';
 
 const GROUND_MONITORING_SRC = '/ground-monitoring/index.html';
 /** No allow-same-origin (GM-02): the framed page must never share this origin's storage. */
@@ -37,6 +42,8 @@ const CALIBRATION_EDIT_ROLES = ['super_admin', 'admin', 'engineer'];
 
 function GroundMonitoringView() {
   const [loaded, setLoaded] = useState(false);
+  /** Bumped after a site registry change: remounts the dashboard so it re-reads its site list. */
+  const [frameKey, setFrameKey] = useState(0);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const socketRef = useRef<Socket | null>(null);
@@ -87,6 +94,12 @@ function GroundMonitoringView() {
     };
   }, [bridge]);
 
+  const reloadDashboard = () => {
+    socketRef.current?.emit('leaveGroundSite');
+    setLoaded(false);
+    setFrameKey((k) => k + 1);
+  };
+
   const fullscreen = () => {
     const box = boxRef.current;
     if (box && document.fullscreenElement !== box) void box.requestFullscreen?.().catch(() => undefined);
@@ -101,13 +114,16 @@ function GroundMonitoringView() {
           </h1>
           <p className="text-sm text-muted-foreground mt-0.5">GLT500T groundwater SCADA — live level, controller calibration and events.</p>
         </div>
-        <button
-          type="button"
-          onClick={fullscreen}
-          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-xl border border-border/50 bg-card/80 hover:border-brand-500/40 transition-colors"
-        >
-          <Maximize2 className="w-4 h-4" aria-hidden="true" /> Fullscreen
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <ManageGroundSitesButton onSitesChanged={reloadDashboard} />
+          <button
+            type="button"
+            onClick={fullscreen}
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-xl border border-border/50 bg-card/80 hover:border-brand-500/40 transition-colors"
+          >
+            <Maximize2 className="w-4 h-4" aria-hidden="true" /> Fullscreen
+          </button>
+        </div>
       </header>
       <div ref={boxRef} className="relative flex-1 min-h-0 rounded-2xl border border-border/50 bg-white overflow-hidden shadow-sm">
         {!loaded && (
@@ -118,6 +134,7 @@ function GroundMonitoringView() {
         <iframe
           src={GROUND_MONITORING_SRC}
           title="Ground Monitoring"
+          key={frameKey}
           ref={frameRef}
           onLoad={() => { setLoaded(true); bridge.hello(); }}
           sandbox={GROUND_MONITORING_SANDBOX}

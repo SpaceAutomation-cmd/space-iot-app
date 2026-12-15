@@ -1,3 +1,4 @@
+import { declareTtlIndex, RETENTION } from '../utils/retention';
 import mongoose from 'mongoose';
 import { ALARM_SEVERITIES, ALARM_SOURCE_TYPES, AlarmSeverity, AlarmStatus } from '../services/alarmDomain';
 
@@ -111,5 +112,8 @@ alarmSchema.index({ fingerprint: 1 }, { unique: true, partialFilterExpression: {
 alarmSchema.index({ owner: 1, open: 1, raisedAt: -1 });
 alarmSchema.index({ owner: 1, sourceId: 1, raisedAt: -1 });
 alarmSchema.index({ sourceId: 1, open: 1 });
+// Retention (audit M9): ALARM_RETENTION_DAYS (default 365) after `closedAt`. Open alarms have
+// closedAt = null and never expire; 0 = keep forever.
+declareTtlIndex(alarmSchema, RETENTION.alarm);
 
 export const Alarm = mongoose.model<IAlarm>('Alarm', alarmSchema);

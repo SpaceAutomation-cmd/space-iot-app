@@ -6,7 +6,7 @@ import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'crypto';
 import * as net from 'net';
-import Aedes from 'aedes';
+import { Aedes } from 'aedes';
 import mqtt from 'mqtt';
 import {
   subscribeControllerState, mqttJsSubscriber, controllerSubscriptionEnabled, CONTROLLER_STATE_TOPIC_FILTER,
@@ -103,7 +103,7 @@ describe('5. refusals and errors never crash startup', () => {
   });
 
   test('real broker refusal (in-process Aedes on 127.0.0.1): client stays connected, legacy topics keep working', async () => {
-    const aedes: any = new (Aedes as any)();
+    const aedes: any = await Aedes.createBroker();
     aedes.authorizeSubscribe = (_c: any, sub: any, cb: any) =>
       sub.topic.startsWith('controllers/') ? cb(null, null) : cb(null, sub);
     const server = net.createServer(aedes.handle);

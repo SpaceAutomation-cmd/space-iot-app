@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   X,
@@ -547,7 +548,7 @@ export function LoRaWANDevicePanel({ device, applicationId, manifolds, onClose, 
                   Manifold Navigation
                 </div>
                 <div className="space-y-2">
-                  <a
+                  <Link
                     href="/devices"
                     className="flex items-center justify-between w-full px-3.5 py-2.5 rounded-xl border border-border/50 bg-muted/20 hover:bg-muted/40 hover:border-brand-500/30 transition-all group"
                   >
@@ -561,12 +562,12 @@ export function LoRaWANDevicePanel({ device, applicationId, manifolds, onClose, 
                       </div>
                     </div>
                     <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-brand-400 group-hover:translate-x-0.5 transition-all" />
-                  </a>
+                  </Link>
 
                   {manifolds.length > 0 && (
                     <div className="space-y-1.5">
                       {manifolds.slice(0, 5).map((m) => (
-                        <a
+                        <Link
                           key={m._id}
                           href={`/manifolds/${m._id}`}
                           className="flex items-center justify-between w-full px-3.5 py-2 rounded-xl border border-border/40 bg-muted/10 hover:bg-muted/30 hover:border-brand-500/20 transition-all group"
@@ -579,12 +580,12 @@ export function LoRaWANDevicePanel({ device, applicationId, manifolds, onClose, 
                             </div>
                           </div>
                           <ChevronRight className="w-3.5 h-3.5 text-muted-foreground group-hover:text-brand-400 group-hover:translate-x-0.5 transition-all shrink-0" />
-                        </a>
+                        </Link>
                       ))}
                       {manifolds.length > 5 && (
-                        <a href="/devices" className="block text-center text-xs text-muted-foreground hover:text-brand-400 py-1 transition-colors">
+                        <Link href="/devices" className="block text-center text-xs text-muted-foreground hover:text-brand-400 py-1 transition-colors">
                           +{manifolds.length - 5} more →
-                        </a>
+                        </Link>
                       )}
                     </div>
                   )}

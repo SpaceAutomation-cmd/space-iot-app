@@ -1,3 +1,4 @@
+import { declareTtlIndex, RETENTION } from '../utils/retention';
 import mongoose from 'mongoose';
 import { COMMAND_CHANNELS, CommandChannel } from '../services/controllerProtocol';
 
@@ -83,5 +84,7 @@ controllerCommandSchema.index({ device: 1, createdAt: -1 });
 controllerCommandSchema.index({ device: 1, channel: 1, status: 1 });
 controllerCommandSchema.index({ status: 1, expiresAt: 1 });
 controllerCommandSchema.index({ device: 1, clientRequestId: 1 }, { unique: true });
+// Retention (audit M9): CONTROLLER_COMMAND_RETENTION_DAYS, default 180 days after creation, 0 = keep forever.
+declareTtlIndex(controllerCommandSchema, RETENTION.controllerCommand);
 
 export const ControllerCommand = mongoose.model<IControllerCommand>('ControllerCommand', controllerCommandSchema);

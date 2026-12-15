@@ -616,8 +616,9 @@ export const deleteUser = async (req: Request, res: Response) => {
 export const getStats = async (req: Request, res: Response) => {
   try {
     // Regular admins only see stats for non-admin/non-super_admin users
-    const statsFilter = req.user.role !== 'super_admin' ? { role: { $nin: ['super_admin', 'admin'] } } : {};
-    const statsFilterActive = req.user.role !== 'super_admin' ? { role: { $nin: ['super_admin', 'admin'] }, isActive: true } : { isActive: true };
+    const hiddenRoles: UserRole[] = ['super_admin', 'admin'];
+    const statsFilter = req.user.role !== 'super_admin' ? { role: { $nin: hiddenRoles } } : {};
+    const statsFilterActive = req.user.role !== 'super_admin' ? { role: { $nin: hiddenRoles }, isActive: true } : { isActive: true };
 
     const [total, active, byRole] = await Promise.all([
       User.countDocuments(statsFilter),

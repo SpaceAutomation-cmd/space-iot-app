@@ -35,7 +35,7 @@ Tests: `npm test` in `backend` (node:test + ts-node, `src/__tests__/`, in-memory
 ### Monorepo layout
 ```
 backend/    Express + TypeScript API
-frontend/   Next.js 14 App Router
+frontend/   Next.js 15 App Router (runs Next's bundled React 19; package.json pins react 18.3.1)
 esp32/      Arduino firmware for ESP32 devices
 docs/       Architecture and deployment docs
 ```
@@ -84,6 +84,8 @@ docs/       Architecture and deployment docs
    - retries once;
    - logs out if the refresh is refused.
 
+   The refresh token is only in an httpOnly cookie (`spaceiot_rt`, `Path=/api/auth`, `utils/refreshSession.ts`); never put it in localStorage or a response body. Sign-in, refresh and logout fetches use `credentials: 'include'`. Refresh tokens rotate atomically within a family; replaying a rotated one revokes the family.
+
    Never hand-build `Authorization: Bearer ${token}`; `tests/sessionAuth.test.mjs` fails if you do. Create sockets with `createAuthenticatedSocket()` from `lib/socket.ts`, which keeps `socket.auth` in step with refreshed tokens.
 
 **Socket hooks:** `useSocketTTN.ts`, `useConsoleSocket.ts` — connect to backend Socket.io rooms.
@@ -128,7 +130,8 @@ Page/module permission catalogue (`SUBPAGE_DEFINITIONS`, role defaults, labels, 
 
 ## TypeScript Notes
 
-- Backend: strict mode, path alias `@/*` → `src/*`, compiles to `dist/`
+- Backend: strict mode, path alias `@/*` → `src/*`, compiles to `dist/`. `module: nodenext` so ESM-only packages (aedes 1.x) load via `require(esm)`: Node ^20.19 or ^22.12.
+- Mongoose 9: schema middleware is promise-based (no `next` callback; throw to abort).
 - Frontend: `next/typescript` ESLint config — unused variables cause build errors
 - `catch (err)` where `err` is unused must be written as `catch {` (no variable)
 - Both `next.config.js` options `ignoreDuringBuilds` are `false` — TS and ESLint errors fail the build
@@ -148,7 +151,15 @@ MQTT_BROKER_URL, MQTT_USERNAME, MQTT_PASSWORD  # if MQTT_MODE=cloud
 GOOGLE_CLIENT_ID, AUTH_GOOGLE_SECRET
 ENCRYPTION_KEY                         # for WiFiConfig encryption
 CONTROLLER_MQTT_SUBSCRIBE, CONTROLLER_COMMANDS_ENABLED  # 4G controllers ('true' to enable); reported as booleans by GET /api/health and /api/controllers
+GROUND_REQUIRE_REGISTERED_SITES        # drop unregistered Ground Monitoring sites (default true in production)
+REFRESH_COOKIE_SAMESITE, COOKIE_SECURE, REFRESH_REUSE_GRACE_MS  # refresh cookie
+REDIS_URL                              # optional; unset = in-memory (local dev needs no Redis)
+GROUND_STATUS_SAVE_DEBOUNCE_MS          # min ms between status-triggered ground history writes (default 30000, 0 = off)
+ACTIVITY_LOG_RETENTION_DAYS, CONTROLLER_COMMAND_RETENTION_DAYS, ALARM_RETENTION_DAYS, GROUND_TELEMETRY_RETENTION_DAYS
+BROKER_PROVISIONER, EMQX_API_URL, EMQX_API_KEY, EMQX_API_SECRET
 ```
+
+Ground Monitoring sites are owned per customer (`models/GroundSite.ts`, `services/groundSiteAccess.ts`): non-admins only see, join, command and report on their own sites.
 
 **Frontend (`.env.local`):**
 ```

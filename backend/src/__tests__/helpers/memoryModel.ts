@@ -1,8 +1,9 @@
 /**
  * Minimal in-memory stand-in for Mongoose model statics, for unit tests without a database.
  * Supports the query operators used by the controller code: equality, $in, $nin, $ne, $lte, $lt,
- * $gte, $gt, $exists, $regex (+ $options; an invalid pattern throws, as MongoDB refuses it), top-level
- * $or / $and, dotted paths, and $set / $inc updates. Queries are chainable
+ * $gte, $gt, $exists, $elemMatch, $regex (+ $options; an invalid pattern throws, as MongoDB refuses it),
+ * top-level $or / $and, dotted paths, and $set (incl. the positional 'array.$' after an $elemMatch
+ * filter) / $inc / $unset / $push ($each, $slice) / $pull updates. Queries are chainable
  * (.sort/.skip/.limit/.select/.populate) and awaitable.
  */
 import mongoose from 'mongoose';
@@ -38,6 +39,7 @@ export function matches(doc: any, filter: Record<string, any> = {}): boolean {
           case '$ne': return String(norm(value)) !== String(norm(arg));
           case '$nin': return !(arg as any[]).map(norm).map(String).includes(String(norm(value)));
           case '$exists': return arg ? value !== undefined : value === undefined;
+          case '$elemMatch': return Array.isArray(value) && value.some((el) => matches(el, arg));
           default: throw new Error(`memoryModel: unsupported operator ${op}`);
         }
       });
@@ -47,9 +49,38 @@ export function matches(doc: any, filter: Record<string, any> = {}): boolean {
   });
 }
 
-function applyUpdate(doc: any, update: Record<string, any>) {
+/** Index of the array element the filter's $elemMatch on `arrayPath` selected (positional '$'). */
+function positionalIndex(doc: any, filter: Record<string, any>, arrayPath: string): number {
+  const cond = filter?.[arrayPath];
+  const arr = get(doc, arrayPath);
+  if (!Array.isArray(arr) || !cond || typeof cond !== 'object' || !cond.$elemMatch) throw new Error(`memoryModel: positional ${arrayPath}.$ needs an $elemMatch filter`);
+  return arr.findIndex((el: any) => matches(el, cond.$elemMatch));
+}
+
+export function applyUpdate(doc: any, update: Record<string, any>, filter: Record<string, any> = {}) {
   const ops = Object.keys(update).some((k) => k.startsWith('$')) ? update : { $set: update };
-  for (const [path, v] of Object.entries(ops.$set ?? {})) setPath(doc, path, v);
+  for (const [rawPath, v] of Object.entries(ops.$set ?? {})) {
+    let path = rawPath;
+    const pos = path.indexOf('.$');
+    if (pos >= 0 && (path.length === pos + 2 || path[pos + 2] === '.')) {
+      const arrayPath = path.slice(0, pos);
+      path = `${arrayPath}.${positionalIndex(doc, filter, arrayPath)}${path.slice(pos + 2)}`;
+    }
+    setPath(doc, path, v);
+  }
+  for (const [path, v] of Object.entries(ops.$push ?? {}) as Array<[string, any]>) {
+    const each = v && typeof v === 'object' && Array.isArray(v.$each) ? v.$each : [v];
+    let arr = [...(Array.isArray(get(doc, path)) ? get(doc, path) : []), ...each];
+    if (v && typeof v === 'object' && typeof v.$slice === 'number') arr = v.$slice < 0 ? arr.slice(v.$slice) : arr.slice(0, v.$slice);
+    setPath(doc, path, arr);
+  }
+  for (const [path, cond] of Object.entries(ops.$pull ?? {}) as Array<[string, any]>) {
+    const arr = get(doc, path);
+    if (!Array.isArray(arr)) continue;
+    const hit = (el: any) => (cond && typeof cond === 'object' && !(cond instanceof Date) && !(cond instanceof mongoose.Types.ObjectId)
+      ? matches(el, cond) : String(norm(el)) === String(norm(cond)));
+    setPath(doc, path, arr.filter((el: any) => !hit(el)));
+  }
   for (const [path, v] of Object.entries(ops.$inc ?? {})) setPath(doc, path, (get(doc, path) ?? 0) + (v as number));
   for (const path of Object.keys(ops.$unset ?? {})) {
     const keys = path.split('.');
@@ -63,11 +94,16 @@ class FakeQuery<T> implements PromiseLike<T> {
   private sortSpec: Record<string, 1 | -1> | null = null;
   private limitN: number | null = null;
   private skipN = 0;
+  /** Object-form inclusion projection ({ field: 1, _id: 0 }); string forms stay no-ops. */
+  private projection: Record<string, 0 | 1> | null = null;
   constructor(private readonly run: (q: FakeQuery<T>) => T) {}
   sort(spec: Record<string, 1 | -1>) { this.sortSpec = spec; return this; }
   skip(n: number) { this.skipN = n; return this; }
   limit(n: number) { this.limitN = n; return this; }
-  select() { return this; }
+  select(spec?: unknown) {
+    if (spec && typeof spec === 'object' && !Array.isArray(spec)) this.projection = spec as Record<string, 0 | 1>;
+    return this;
+  }
   populate() { return this; }
   lean() { return this; }
   applyListOps(list: any[]) {
@@ -78,7 +114,25 @@ class FakeQuery<T> implements PromiseLike<T> {
     }
     if (this.skipN > 0) out = out.slice(this.skipN);
     if (this.limitN !== null) out = out.slice(0, this.limitN);
+    if (this.projection) out = out.map((d) => this.project(d));
     return out;
+  }
+  private project(doc: any) {
+    const spec = this.projection!;
+    const out: any = {};
+    for (const [k, on] of Object.entries(spec)) if (on && k !== '_id' && doc[k] !== undefined) out[k] = doc[k];
+    if (spec._id !== 0 && doc._id !== undefined) out._id = doc._id;
+    return out;
+  }
+  /** Like Mongoose's QueryCursor: an async iterable over the result (after sort/skip/limit/select). */
+  cursor() {
+    const load = async (): Promise<unknown> => this;
+    return {
+      async *[Symbol.asyncIterator]() {
+        const all = await load();
+        for (const d of (Array.isArray(all) ? all : [])) yield d;
+      },
+    };
   }
   then<R1 = T, R2 = never>(ok?: ((v: T) => R1 | PromiseLike<R1>) | null, fail?: ((e: any) => R2 | PromiseLike<R2>) | null) {
     return Promise.resolve().then(() => this.run(this)).then(ok, fail);
@@ -124,15 +178,19 @@ export function memoryCollection(uniqueKeys: string[][] = []): MemoryCollection 
       col.docs.push(doc);
       return doc;
     },
-    findOneAndUpdate: async (filter: any, update: any) => {
+    // Like Mongoose: the updated document for { returnDocument: 'after' } (or the legacy { new: true }),
+    // the document as it was for { returnDocument: 'before' } / { new: false } / no option.
+    findOneAndUpdate: async (filter: any, update: any, options: any = {}) => {
       const doc = col.docs.find((d) => matches(d, filter));
       if (!doc) return null;
-      applyUpdate(doc, update);
-      return doc;
+      const after = options.returnDocument === 'after' || (options.returnDocument === undefined && options.new === true);
+      const before = after ? null : wrap({ ...JSON.parse(JSON.stringify(doc)), ...restoreTypes(doc) });
+      applyUpdate(doc, update, filter);
+      return after ? doc : before;
     },
     updateOne: async (filter: any, update: any) => {
       const doc = col.docs.find((d) => matches(d, filter));
-      if (doc) applyUpdate(doc, update);
+      if (doc) applyUpdate(doc, update, filter);
       return { matchedCount: doc ? 1 : 0 };
     },
     updateMany: async (filter: any, update: any) => {

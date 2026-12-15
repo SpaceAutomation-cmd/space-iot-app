@@ -1,7 +1,10 @@
 // Batch 1 — Sessions & Auth (frontend).
 //   P0-1  Hard reload: Providers + AuthGuard + authSlice never leave state.token === null after
 //         getCurrentUser (no second getCurrentUser from ConfigLoader; fulfilled sets the token).
-//   P0-2  A refresh stores token, refresh token and user in Redux and localStorage — never "undefined".
+//   P0-2  A refresh stores token and user in Redux and localStorage — never "undefined".
+//   M1    The refresh token lives only in the backend's httpOnly cookie (modelled by `jar`): it is
+//         never written to localStorage; refresh / logout send `credentials: 'include'`; a legacy
+//         localStorage refresh token is removed on boot and exchanged once for the cookie.
 //   P1-1  apiFetch: one shared refresh for concurrent 401s, one retry, logout when the refresh is
 //         refused; lib/socket keeps socket.auth in step; no page hand-builds `Bearer ${token}`.
 //   P2-7  /console is a protected route.
@@ -48,23 +51,34 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
  * The backend as the client sees it: access tokens in `valid` pass; others get 401 TOKEN_EXPIRED
  * (or NO_TOKEN without a header). `rotations` maps a refresh token to the session it rotates to.
  */
+/** The browser's cookie jar for the httpOnly refresh cookie (page code can never read it). */
+const jar = { cookie: null };
+
 function fakeApi({ valid = [], rotations = {}, refresh = 'rotate', refreshDelay = 15, refreshUser = USER } = {}) {
   const state = { valid: new Set(valid), calls: [], refreshCalls: 0 };
   globalThis.fetch = async (input, init = {}) => {
     const url = String(input);
     const header = new Headers(init.headers).get('Authorization');
-    state.calls.push({ url, method: init.method ?? 'GET', auth: header, body: init.body });
+    state.calls.push({ url, method: init.method ?? 'GET', auth: header, body: init.body, credentials: init.credentials });
     if (url === E.AUTH_REFRESH) {
       state.refreshCalls += 1;
       await delay(refreshDelay);
       if (refresh === 'network') throw new TypeError('Failed to fetch');
       if (refresh === 'server') return json(500, { error: 'Refresh failed' });
-      const next = rotations[JSON.parse(init.body).refreshToken];
-      if (refresh === 'reject' || !next) return json(401, { error: 'Token revoked' });
+      if (refresh === 'superseded') {
+        storage.setItem('token', 'access-3');   // the other tab stored its new access token
+        state.valid.add('access-3');
+        return json(401, { error: 'Token superseded', code: 'REFRESH_SUPERSEDED' });
+      }
+      // Cookie first (only sent with credentials: 'include'), then the legacy body field.
+      const presented = (init.credentials === 'include' ? jar.cookie : null) ?? JSON.parse(init.body || '{}').refreshToken;
+      const next = rotations[presented];
+      if (refresh === 'reject' || !next) { jar.cookie = null; return json(401, { error: 'Token revoked' }); }
       if (next.accept !== false) state.valid.add(next.token);
-      return json(200, { success: true, token: next.token, refreshToken: next.refreshToken, ...(refreshUser ? { user: refreshUser } : {}) });
+      jar.cookie = next.refreshToken;   // Set-Cookie: spaceiot_rt=…; HttpOnly; Path=/api/auth
+      return json(200, { success: true, token: next.token, ...(refreshUser ? { user: refreshUser } : {}) });
     }
-    if (url === E.LOGOUT) return json(200, { success: true });
+    if (url === E.LOGOUT) { if (init.credentials === 'include') jar.cookie = null; return json(200, { success: true }); }
     if (url.endsWith('/api/auth/password')) return json(401, { error: 'Current password is incorrect' });   // a 401 that is not a session failure
     const token = header?.startsWith('Bearer ') ? header.slice(7) : null;
     if (!token) return json(401, { error: 'No token', code: 'NO_TOKEN' });
@@ -75,9 +89,10 @@ function fakeApi({ valid = [], rotations = {}, refresh = 'rotate', refreshDelay 
   return state;
 }
 
-function session({ token = 'access-1', refreshToken = 'refresh-1', user = USER } = {}) {
+function session({ token = 'access-1', refreshToken = 'refresh-1', user = USER, legacy = false } = {}) {
   if (token !== undefined) storage.setItem('token', token);
-  if (refreshToken) storage.setItem('refreshToken', refreshToken);
+  if (refreshToken && legacy) storage.setItem('refreshToken', refreshToken);   // stored by an older version
+  else jar.cookie = refreshToken ?? null;
   if (user !== undefined) storage.setItem('user', typeof user === 'string' ? user : JSON.stringify(user));
 }
 
@@ -103,7 +118,9 @@ const noUndefinedStrings = () => {
 };
 
 beforeEach(() => {
+  api.clearStoredSession();
   storage.clear();
+  jar.cookie = null;
   api.setAuthSessionHandlers({});
 });
 
@@ -147,7 +164,11 @@ describe('P1-1 — apiFetch', () => {
     assert.ok(data.every((c) => c.url === E.AUTH_REFRESH || c.method === 'GET'));
 
     assert.equal(storage.getItem('token'), 'access-2');
-    assert.equal(storage.getItem('refreshToken'), 'refresh-2');
+    assert.equal(storage.getItem('refreshToken'), null, 'M1: the refresh token is never in localStorage');
+    assert.equal(jar.cookie, 'refresh-2', 'rotated in the httpOnly cookie');
+    const refreshCall = fake.calls.find((c) => c.url === E.AUTH_REFRESH);
+    assert.equal(refreshCall.credentials, 'include');
+    assert.deepEqual(JSON.parse(refreshCall.body), {}, 'no refresh token in the body');
     assert.deepEqual(JSON.parse(storage.getItem('user')), USER);
     assert.deepEqual(seen, ['access-2'], 'sockets are told once');
     assert.equal(events.refreshed, 1);
@@ -177,13 +198,13 @@ describe('P1-1 — apiFetch', () => {
     assert.equal(store.getState().auth.isAuthenticated, false);
   });
 
-  test('no refresh token stored: the session ends without calling /refresh', async () => {
+  test('no refresh cookie: the one refresh is refused and the session ends', async () => {
     const fake = fakeApi();
     session({ refreshToken: null });
     const { events } = appStore();
     const r = await api.apiFetch(E.TICKETS);
     assert.equal(r.status, 401);
-    assert.equal(fake.refreshCalls, 0);
+    assert.equal(fake.refreshCalls, 1);
     assert.equal(events.ended, 1);
     assert.equal(storage.getItem('token'), null);
   });
@@ -199,7 +220,7 @@ describe('P1-1 — apiFetch', () => {
       assert.equal(fake.refreshCalls, 1, mode);
       assert.equal(events.ended, 0, mode);
       assert.equal(storage.getItem('token'), 'access-1', `${mode}: session kept`);
-      assert.equal(storage.getItem('refreshToken'), 'refresh-1');
+      assert.equal(jar.cookie, 'refresh-1', `${mode}: refresh cookie kept`);
     }
   });
 
@@ -246,6 +267,48 @@ describe('P1-1 — apiFetch', () => {
     assert.equal(outcome.ok, true);
     assert.equal(outcome.session.token, 'access-2');
     assert.equal(fake.refreshCalls, 0);
+  });
+
+  test('REFRESH_SUPERSEDED (another tab rotated the cookie first): its access token is used, nobody is logged out', async () => {
+    const fake = fakeApi({ refresh: 'superseded' });
+    session();
+    const { events } = appStore();
+    const r = await api.apiFetch(E.TICKETS);
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).usedToken, 'access-3');
+    assert.equal(fake.refreshCalls, 1);
+    assert.equal(events.ended, 0);
+  });
+
+  test('M1 migration: a legacy localStorage refresh token is removed on boot and exchanged once for the cookie', async () => {
+    const fake = fakeApi({ rotations: { 'refresh-1': { token: 'access-2', refreshToken: 'refresh-2' } } });
+    session({ legacy: true });
+    assert.equal(storage.getItem('refreshToken'), 'refresh-1');
+    api.adoptLegacyRefreshToken();   // what module start-up does in the browser
+    assert.equal(storage.getItem('refreshToken'), null, 'not left in localStorage');
+    const r = await api.apiFetch(E.TICKETS);
+    assert.equal(r.status, 200);
+    const first = fake.calls.find((c) => c.url === E.AUTH_REFRESH);
+    assert.deepEqual(JSON.parse(first.body), { refreshToken: 'refresh-1' }, 'spent once in the body');
+    assert.equal(first.credentials, 'include');
+    assert.equal(jar.cookie, 'refresh-2', 'now in the httpOnly cookie');
+    assert.equal(storage.getItem('refreshToken'), null);
+    // The next refresh uses only the cookie.
+    fake.valid.delete('access-2');
+    fake.calls.length = 0;
+    fakeApi({ rotations: { 'refresh-2': { token: 'access-4', refreshToken: 'refresh-3' } } });
+    const again = await api.apiFetch(E.TICKETS);
+    assert.equal(again.status, 200);
+    assert.equal(jar.cookie, 'refresh-3');
+  });
+
+  test('sign-in requests accept the httpOnly cookie (credentials: include) and never store a refresh token', () => {
+    const slice = src('store/slices/authSlice.ts');
+    for (const ep of ['LOGIN', 'SETUP', 'REGISTER', 'GOOGLE_AUTH', 'VERIFY_OTP', 'LOGIN_2FA', 'LOGOUT']) {
+      assert.match(slice, new RegExp(`fetch\\(API_ENDPOINTS\\.${ep}, \\{[^}]*credentials: 'include'`), ep);
+    }
+    assert.doesNotMatch(slice, /setItem\(\s*['"]refreshToken/);
+    assert.doesNotMatch(src('lib/apiFetch.ts'), /setItem\(KEYS\.refreshToken/);
   });
 });
 
@@ -302,7 +365,8 @@ describe('P0-1 / P0-2 — hard reload (Providers + AuthGuard + authSlice)', () =
     assert.deepEqual(s.user, USER);
     assert.equal(s.isAuthenticated, true);
     assert.equal(events.refreshed, 1);
-    assert.deepEqual(storage.snapshot(), { token: 'access-2', refreshToken: 'refresh-2', user: JSON.stringify(USER) });
+    assert.deepEqual(storage.snapshot(), { token: 'access-2', user: JSON.stringify(USER) });
+    assert.equal(jar.cookie, 'refresh-2');
     assert.ok(!tokens.includes(null), `token never null during the refresh: ${JSON.stringify(tokens)}`);
     noUndefinedStrings();
   });
@@ -342,7 +406,7 @@ describe('P0-1 / P0-2 — hard reload (Providers + AuthGuard + authSlice)', () =
     assert.equal(storage.getItem('token'), 'access-1');
   });
 
-  test('logoutUser sends the refresh token (and no "Bearer null" without an access token), then clears everything', async () => {
+  test('logoutUser sends the refresh cookie (and no "Bearer null" without an access token), then clears everything', async () => {
     const fake = fakeApi();
     session({ token: null, user: undefined });
     storage.removeItem('token');
@@ -351,7 +415,9 @@ describe('P0-1 / P0-2 — hard reload (Providers + AuthGuard + authSlice)', () =
     const call = fake.calls.find((c) => c.url === E.LOGOUT);
     assert.ok(call, 'POST /api/auth/logout sent');
     assert.equal(call.auth, null);
-    assert.deepEqual(JSON.parse(call.body), { refreshToken: 'refresh-1' });
+    assert.equal(call.credentials, 'include', 'the httpOnly cookie identifies the session');
+    assert.deepEqual(JSON.parse(call.body), {}, 'no token in the body');
+    assert.equal(jar.cookie, null, 'the server cleared the cookie');
     assert.deepEqual(storage.snapshot(), {});
     assert.equal(store.getState().auth.token, null);
   });

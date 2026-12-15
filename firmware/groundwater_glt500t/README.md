@@ -2,9 +2,29 @@
 
 `glt500t_calibration.h` is a header-only module for the groundwater controller. It keeps the GLT500T level-sensor calibration in ESP32 NVS and applies the same rules as the SCADA dashboard and the SpaceIoT API, so the controller and SCADA report the same level.
 
-The repository has no groundwater controller sketch. This module is self-contained and ready to `#include` into that sketch. It does not read the ADC and does not touch any pin, relay or other sensor channel. The sketch passes in the probe voltage it already measures, so existing pin mappings, wiring and relay logic stay as they are.
+The module is self-contained and ready to `#include` into a controller sketch. It does not read the ADC and does not touch any pin, relay or other sensor channel. The sketch passes in the probe voltage it already measures, so existing pin mappings, wiring and relay logic stay as they are. `glt500t_wifi.ino` in this folder is a reference Wi-Fi sketch that uses it (below).
 
 The full procedure is in [docs/glt500t-calibration.md](../../docs/glt500t-calibration.md).
+
+## Reference sketch: `glt500t_wifi.ino` (ESP32 + Wi-Fi)
+
+A complete controller for one well, speaking the protocol the backend reads ([docs/ground-monitoring-broker-migration.md](../../docs/ground-monitoring-broker-migration.md)).
+
+| | |
+|---|---|
+| Broker | MQTT over TLS only, port 8883, broker root CA checked (`setCACert`, never `setInsecure`) |
+| Client | `PubSubClient`, 1024-byte buffer, client id `glt500t-<mac>-<site>`, reconnect backoff 2–60 s |
+| Topics | `{prefix}/{siteId}` telemetry every 60 s · `{prefix}/{siteId}/status` `online` / retained LWT `offline` · `…/calibration/cmd` in · `…/calibration/ack` out |
+| Level | ADS1115 (`Adafruit_ADS1X15`, I2C 0x48) channel A0, `GAIN_ONE`; head from `glt500t::evaluate()` (factory or verified field profile in NVS) |
+| Temperature | optional: `TEMP_SOURCE_GPIO34` (ESP32 ADC1) or `TEMP_SOURCE_ADS_A1`; off by default. Enabling it requires the two-point volts → °C conversion from the temperature sensor's datasheet |
+| Commands | `WIRE=<0.1..1000>`, `CORRECTION=<0..60>` (same limits as the API), stored in NVS (`Preferences` namespace `gwctl`) and acknowledged with `cal_count`; `GLT500T_CAL={json}` through `glt500t::handleCommand()` |
+| BGL | `water_level_bgl_m = wire_length_m − (depth_m − correction_m)`, the same formula as the 4G controller firmware v2.0.1, so Wi-Fi and 4G sites report identical BGL values on one dashboard |
+
+Every credential is a `REPLACE_WITH_*` placeholder: Wi-Fi SSID and password, broker host, username and password, site id and the broker root certificate. A `static_assert` stops the build until each is set, so a placeholder can never be flashed. Keep the real values out of git.
+
+Libraries: PubSubClient 2.8+, Adafruit ADS1X15 2.x, ESP32 Arduino core 2.x or 3.x.
+
+**Compile status:** not compile-checked. Arduino CLI is not installed on the machine this was written on, and no Arduino toolchain runs in CI. Build it once in the Arduino IDE or with `arduino-cli compile --fqbn esp32:esp32:esp32` (after setting the placeholders) before deploying.
 
 ## Sensor
 
@@ -83,4 +103,4 @@ The same rules live in:
 
 `backend/src/__tests__/groundCalibration.test.ts` checks that every `GLT500T_*` constant here equals the backend spec. It also checks that this header calls no pin, ADC or relay functions. Change a rule in all three copies.
 
-This header has not been compiled in CI: no Arduino toolchain runs in this repository. Build it once with the controller sketch (ESP32 Arduino core 2.x or 3.x) before deploying.
+This header and `glt500t_wifi.ino` have not been compiled in CI: no Arduino toolchain runs in this repository. Build them once (ESP32 Arduino core 2.x or 3.x) before deploying.

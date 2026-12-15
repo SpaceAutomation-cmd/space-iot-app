@@ -28,9 +28,9 @@ export async function logActivity(
       module,
       target,
       targetId,
-      ...(details ? { details: sanitizeForAudit(details) } : {}),
-      ...(change?.before ? { before: sanitizeForAudit(change.before) } : {}),
-      ...(change?.after ? { after: sanitizeForAudit(change.after) } : {}),
+      ...(details ? { details: sanitizeForAudit(details) as Record<string, unknown> } : {}),
+      ...(change?.before ? { before: sanitizeForAudit(change.before) as Record<string, unknown> } : {}),
+      ...(change?.after ? { after: sanitizeForAudit(change.after) as Record<string, unknown> } : {}),
       timestamp: new Date(),
     });
   } catch (err) {

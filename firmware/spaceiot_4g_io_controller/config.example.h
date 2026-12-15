@@ -44,7 +44,7 @@
 // SIM ICCID (AT+QCCID), calls the bootstrap API while its record is ARMED, and stores its own
 // CTRL_ID + MQTT password in NVS. Create the token in SCADA › Provisioning › Batch tokens.
 #define PROVISIONING_MODE     PROVISIONING_ZERO_TOUCH
-#define PROVISIONING_TOKEN    "spt_eMfduja3MX_YxSeZU78ph0rDZOilo5qIO66bZS0mj0E"
+#define PROVISIONING_TOKEN    "REPLACE_WITH_BATCH_PROVISIONING_TOKEN"   // spt_… from Batch tokens (shown once)
 #define BOOTSTRAP_HOST        "api.spaceautotech.com"   // the SpaceIoT API host (HTTPS)
 #define BOOTSTRAP_PORT        443
 #define BOOTSTRAP_PATH        "/api/controllers/bootstrap"
@@ -53,12 +53,12 @@
 // SINGLE-DEVICE MANUAL: comment the five lines above, uncomment these and paste the values from
 // "Issue credentials" (shown once).
 // #define PROVISIONING_MODE     PROVISIONING_MANUAL
-// #define CTRL_ID               "c4g-REPLACE0000000000"
-// #define CTRL_MQTT_PASSWORD    "gd91rKAHfPOTTh4PWfYu2a5EQem1OhAMbGUbaz4h2Nc"
+// #define CTRL_ID               "REPLACE_WITH_CTRL_ID"              // c4g-<16 hex>
+// #define CTRL_MQTT_PASSWORD    "REPLACE_WITH_CTRL_MQTT_PASSWORD"
 
 // ── Broker (in zero-touch mode the bootstrap response overrides host / port / APN) ──
 // local mode : the SpaceIoT backend host with the MQTT TLS listener (MQTT_TLS_PORT), e.g. 8883
-#define MQTT_HOST             "47f727b158824824b55272645a26cad3.s1.eu.hivemq.cloud"
+#define MQTT_HOST             "REPLACE_WITH_MQTT_BROKER_HOST"     // e.g. <cluster>.s1.eu.hivemq.cloud
 #define MQTT_PORT             8883
 #define MQTT_USE_TLS          1          // 1 = TLS (required for any internet broker); 0 = bench LAN only
 #define MQTT_TLS_CA_FILE      "UFS:cacert.pem"
@@ -72,6 +72,8 @@
 
 // ── Analog input scaling and output safety ──
 static const float AI_TERMINAL_SCALE[2] = {1.0f, 1.0f};   // ADC pin volts -> terminal volts
-// Seconds without an MQTT session before all DOs go LOW and AOs go 0 V. 0 = hold last state
-// (prototype behaviour). Choose per installation: switching a pump OFF can also be unsafe.
-#define FAILSAFE_AFTER_S      0
+// Seconds without an MQTT session before all DOs go LOW and AOs go 0 V (fail-safe). Default 300.
+// 0 = HOLD the last outputs on disconnect: use it ONLY as an explicit, documented exception for a
+// site where switching outputs off is itself unsafe (record the reason in the site's commissioning
+// sheet). Choose the timeout per installation.
+#define FAILSAFE_AFTER_S      300

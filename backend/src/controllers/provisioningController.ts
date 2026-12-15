@@ -3,8 +3,11 @@
  * CSV import.
  *
  * POST /api/controllers/bootstrap  (device → server, no user session; mounted before CORS/auth)
- *   Header X-Provisioning-Token (scoped batch token) + { imei, macAddress, iccid?, boardProfileCode,
- *   hardwareRevision, pinoutHash, firmwareVersion? }. Credentials are issued ONLY when:
+ *   Header X-Provisioning-Token (scoped batch token) + { imei, macAddress?, iccid?, boardProfileCode,
+ *   hardwareRevision, pinoutHash, firmwareVersion? }. macAddress may be omitted only by boards whose
+ *   MCU has no Wi-Fi MAC (ATmega328P/2560, STM32, RP2040, RA4M1 — services/hardwareCatalog.ts); they
+ *   must then report the SIM ICCID and authenticate by IMEI + ICCID. A stored MAC is still always
+ *   required to match. Credentials are issued ONLY when:
  *     1. the token is valid, unrevoked, unexpired, has uses left and its scope covers the controller;
  *     2. the controller is registered with this IMEI, and every stored identifier (MAC, ICCID) matches;
  *     3. the reported board profile + pinoutHash match the controller's expected profile
@@ -31,6 +34,7 @@ import { Plant } from '../models/Plant';
 import { Site } from '../models/Site';
 import { ActivityLog } from '../models/ActivityLog';
 import { APN_REGEX, PINOUT_HASH_REGEX, normalizeIccid, normalizeMac } from '../services/boardProfiles';
+import { DEFAULT_MCU, mcuSpec } from '../services/hardwareCatalog';
 import {
   ARM_DEFAULT_MIN, AUTO_ARM_DEFAULT_MIN, TOKEN_REGEX, armMinutes, effectiveProvisioningStatus, hashProvisioningToken, isArmed, publicMqttEndpoint, sameHash,
 } from '../services/provisioning';
@@ -64,7 +68,8 @@ async function deviceLog(device: any, action: string, details: Record<string, un
 
 const bootstrapSchema = z.object({
   imei: z.string().trim().max(20),
-  macAddress: z.string().trim().max(24),
+  // Optional only for MCUs without a Wi-Fi MAC (checked against the board profile below).
+  macAddress: z.string().trim().max(24).optional(),
   iccid: z.string().trim().max(24).optional(),
   boardProfileCode: z.string().trim().max(40),
   hardwareRevision: z.string().trim().max(24),
@@ -82,11 +87,13 @@ export async function bootstrapController(req: Request, res: Response) {
     if (!parsed.success) return refuse(res, 400, 'VALIDATION_ERROR', parsed.error.issues[0]?.message ?? 'Invalid request');
     const b = parsed.data;
     const imei = b.imei.replace(/\s/g, '');
-    const mac = normalizeMac(b.macAddress);
+    const mac = b.macAddress ? normalizeMac(b.macAddress) : null;
     const iccid = b.iccid ? normalizeIccid(b.iccid) : null;
     if (!isValidImei(imei)) return refuse(res, 400, 'VALIDATION_ERROR', 'imei must be 15 digits with a valid check digit');
-    if (!mac) return refuse(res, 400, 'VALIDATION_ERROR', 'macAddress must be a MAC address');
+    if (b.macAddress && !mac) return refuse(res, 400, 'VALIDATION_ERROR', 'macAddress must be a MAC address');
     if (b.iccid && !iccid) return refuse(res, 400, 'VALIDATION_ERROR', 'iccid must be 18–22 digits');
+    // Without a MAC the identity is IMEI + ICCID, so the ICCID is mandatory.
+    if (!mac && !iccid) return refuse(res, 400, 'VALIDATION_ERROR', 'macAddress is required (boards without a Wi-Fi MAC must report iccid instead)');
 
     // 1. Token (looked up by its hash; compared in constant time).
     const raw = req.get('X-Provisioning-Token') ?? '';
@@ -103,6 +110,22 @@ export async function bootstrapController(req: Request, res: Response) {
 
     // 2. Hardware identity. Unregistered → Plug & Approve inbox (nothing issued, no token use).
     const device: any = await NetworkDevice.findOne({ 'gsm.imei': imei, 'controller.controllerId': { $exists: true } });
+    // 2a. No MAC reported: only allowed when the board's MCU has no Wi-Fi MAC. The MCU comes from
+    //     the controller's board profile, else from the reported code + revision; unknown → refused.
+    if (!mac) {
+      const profileId = device?.controller?.boardProfileId;
+      const known: any = profileId
+        ? await BoardProfile.findById(profileId)
+        : await BoardProfile.findOne({ code: b.boardProfileCode.toUpperCase(), hardwareRevision: b.hardwareRevision });
+      if (!known || mcuSpec(known.mcu ?? DEFAULT_MCU).hasWifiMac) {
+        void logActivity({}, 'CONTROLLER_BOOTSTRAP_DENIED', 'provisioning', undefined, undefined, {
+          reason: 'mac_required', imei, mcu: known ? (known.mcu ?? DEFAULT_MCU) : null, tokenId: String(token._id),
+        });
+        return refuse(res, 400, 'MAC_REQUIRED', known
+          ? `This board's MCU (${known.mcu ?? DEFAULT_MCU}) has a Wi-Fi MAC; bootstrap must report macAddress.`
+          : 'macAddress is required unless the board profile names an MCU without a Wi-Fi MAC.');
+      }
+    }
     if (!device) {
       return recordPendingDevice(res, {
         token, imei, mac, iccid, boardProfileCode: b.boardProfileCode, hardwareRevision: b.hardwareRevision, pinoutHash: b.pinoutHash,
@@ -172,7 +195,7 @@ export async function bootstrapController(req: Request, res: Response) {
 
     // 5b. Trust on first use: identifiers not stored yet are captured by this bootstrap. A MAC that
     //     belongs to another controller is refused here, before any token use.
-    const captureMac = !c.macAddress;
+    const captureMac = !c.macAddress && !!mac;
     const captureIccid = !c.simIccid && !!iccid;
     const identityBefore = { macAddress: c.macAddress ?? null, simIccid: c.simIccid ?? null };
     if (captureMac && await NetworkDevice.findOne({ 'controller.macAddress': mac, _id: { $ne: device._id } })) {
@@ -188,7 +211,7 @@ export async function bootstrapController(req: Request, res: Response) {
     const passwordHash = await hashSecret(password);
     const consumed: any = await ProvisioningToken.findOneAndUpdate(
       { _id: token._id, revokedAt: null, expiresAt: { $gt: now }, remainingUses: { $gt: 0 } },
-      { $inc: { remainingUses: -1, usedCount: 1 }, $set: { lastUsedAt: now } }, { new: true },
+      { $inc: { remainingUses: -1, usedCount: 1 }, $set: { lastUsedAt: now } }, { returnDocument: 'after' },
     );
     if (!consumed) return refuse(res, 401, 'INVALID_PROVISIONING_TOKEN', 'Provisioning token is invalid, expired, revoked or used up.');
     const refund = () => ProvisioningToken.updateOne({ _id: token._id }, { $inc: { remainingUses: 1, usedCount: -1 } });
@@ -212,7 +235,7 @@ export async function bootstrapController(req: Request, res: Response) {
           },
           $inc: { 'controller.bootstrapCount': 1 },
         },
-        { new: true },
+        { returnDocument: 'after' },
       );
     } catch (err: any) {
       await refund();

@@ -151,7 +151,7 @@ export const updateApplication = async (req: Request, res: Response) => {
     const application = await TTNApplication.findOneAndUpdate(
       { _id: req.params.id, owner: req.user._id },
       { $set: { name, description, isActive } },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     if (!application) {
@@ -321,7 +321,7 @@ export const syncDevices = async (req: Request, res: Response) => {
       const device = await TTNDevice.findOneAndUpdate(
         { deviceId: ttnDevice.ids.device_id, applicationId },
         { $set: deviceData },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: 'after' }
       );
 
       syncedDevices.push(device);
@@ -470,7 +470,7 @@ export const updateDevice = async (req: Request, res: Response) => {
     const updated = await TTNDevice.findOneAndUpdate(
       { deviceId, applicationId, owner: req.user._id },
       { $set: localUpdate },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     res.json({
@@ -1152,7 +1152,7 @@ export const updateGateway = async (req: Request, res: Response) => {
     const gateway = await TTNGateway.findOneAndUpdate(
       { gatewayId, applicationId, owner: req.user._id },
       { $set: { name, ...(description !== undefined ? { description } : {}) } },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     if (!gateway) {
@@ -1242,7 +1242,7 @@ export const getLogs = async (req: Request, res: Response) => {
         (uplinkQuery as Record<string, unknown>).gatewayId = gatewayId as string;
       }
       [uplinkResults, uplinkTotal] = await Promise.all([
-        TTNUplink.find(uplinkQuery).sort({ receivedAt: -1 }).lean(),
+        TTNUplink.find(uplinkQuery).sort({ receivedAt: -1 }).lean<Array<Record<string, unknown>>>(),
         TTNUplink.countDocuments(uplinkQuery),
       ]);
     }
@@ -1253,7 +1253,7 @@ export const getLogs = async (req: Request, res: Response) => {
         createdAt: { $gte: start, $lte: end },
       };
       [downlinkResults, downlinkTotal] = await Promise.all([
-        TTNDownlink.find(downlinkQuery).sort({ createdAt: -1 }).lean(),
+        TTNDownlink.find(downlinkQuery).sort({ createdAt: -1 }).lean<Array<Record<string, unknown>>>(),
         TTNDownlink.countDocuments(downlinkQuery),
       ]);
     }
@@ -1382,7 +1382,7 @@ export const exportLogs = async (req: Request, res: Response) => {
       uplinkResults = await TTNUplink.find(uplinkQuery)
         .sort({ receivedAt: -1 })
         .limit(MAX_EXPORT)
-        .lean();
+        .lean<Array<Record<string, unknown>>>();
     }
 
     if (eventType === 'all' || eventType === 'downlink') {
@@ -1393,7 +1393,7 @@ export const exportLogs = async (req: Request, res: Response) => {
       downlinkResults = await TTNDownlink.find(downlinkQuery)
         .sort({ createdAt: -1 })
         .limit(MAX_EXPORT)
-        .lean();
+        .lean<Array<Record<string, unknown>>>();
     }
 
     // TXT format — human-readable plain text

@@ -19,7 +19,7 @@ export async function markSilentDevicesOffline(deps: {
   now?: number;
 } = {}): Promise<string[]> {
   const cutoff = new Date((deps.now ?? Date.now()) - DEVICE_OFFLINE_AFTER_MS);
-  const silent = { status: 'online', $or: [{ lastSeen: { $lt: cutoff } }, { lastSeen: { $exists: false } }] };
+  const silent = { status: 'online' as const, $or: [{ lastSeen: { $lt: cutoff } }, { lastSeen: { $exists: false } }] };
   const candidates: any[] = await Device.find(silent).select('_id name');
   const marked: string[] = [];
   for (const device of candidates) {

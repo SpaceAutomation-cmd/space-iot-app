@@ -33,6 +33,7 @@ import { ActivityLog } from '../models/ActivityLog';
 import { SystemConfig } from '../models/SystemConfig';
 import { signAccessToken } from '../utils/tokens';
 import { memoryCollection, installStubs, seed } from './helpers/memoryModel';
+import { GroundSite } from '../models/GroundSite';
 
 const ROOT = path.resolve(__dirname, '../../..');
 const P = DEFAULT_GROUND_TOPIC_PREFIX;
@@ -271,6 +272,7 @@ describe('GroundMonitoringService', () => {
 const users = memoryCollection();
 const logs = memoryCollection();
 const sysConfigs = memoryCollection();
+const groundSites = memoryCollection([['siteTopic']]);
 const restores: Array<() => void> = [];
 const savedConsole = { log: console.log, warn: console.warn, error: console.error };
 let server: http.Server;
@@ -292,8 +294,10 @@ const actions = () => logs.docs.map((l) => l.action);
 
 before(async () => {
   for (const k of ['log', 'warn', 'error'] as const) console[k] = () => {};
-  restores.push(installStubs(User, users), installStubs(ActivityLog, logs), installStubs(SystemConfig, sysConfigs));
+  restores.push(installStubs(User, users), installStubs(ActivityLog, logs), installStubs(SystemConfig, sysConfigs), installStubs(GroundSite, groundSites));
   engineer = await mkUser('engineer', ['dashboard', 'scada']);
+  // Per-customer registry: both test sites belong to the engineer (admins see every site).
+  for (const siteId of ['bw3', 'bw4']) await seed(groundSites, { siteTopic: `${P}/${siteId}`, siteId, owner: engineer._id, enabled: true });
   admin = await mkUser('admin', ['dashboard', 'scada']);
   operator = await mkUser('operator', ['dashboard', 'scada']);
   noScada = await mkUser('operator', ['dashboard', 'reports']);
@@ -330,13 +334,13 @@ describe('/api/ground-monitoring', () => {
   });
 
   test('GET /status: broker state and known sites; with ?topic the cached telemetry, status and ack', async () => {
-    let r = await call('GET', '/status', operator);
+    let r = await call('GET', '/status', engineer);
     assert.equal(r.status, 200);
     assert.deepEqual(r.json, { broker: { configured: true, connected: false, state: 'connecting', prefix: P }, sites: [] });
     ctx.clients[0].brokerConnects();
     ctx.clients[0].deliver(SITE, TELEMETRY);
     ctx.clients[0].deliver(`${SITE}/status`, 'online');
-    r = await call('GET', `/status?topic=${encodeURIComponent(SITE)}`, operator);
+    r = await call('GET', `/status?topic=${encodeURIComponent(SITE)}`, engineer);
     assert.equal(r.status, 200);
     assert.equal(r.json.broker.connected, true);
     assert.equal(r.json.topic, SITE);
@@ -344,6 +348,12 @@ describe('/api/ground-monitoring', () => {
     assert.equal(r.json.status, 'online');
     assert.deepEqual(r.json.telemetry, TELEMETRY);
     assert.equal(r.json.sites[0].siteTopic, SITE);
+    // Another customer (no registered sites) sees no sites, and the site answers 404 like an unknown one.
+    const other = await call('GET', `/status?topic=${encodeURIComponent(SITE)}`, operator);
+    assert.equal(other.status, 404);
+    assert.equal(other.json.code, 'SITE_NOT_FOUND');
+    assert.deepEqual((await call('GET', '/status', operator)).json.sites, []);
+    assert.equal((await call('GET', `/status?topic=${encodeURIComponent(SITE)}`, admin)).status, 200, 'admins see every site');
     assert.equal((await call('GET', `/status?topic=${encodeURIComponent('capuf/#')}`, operator)).json.code, 'TOPIC_INVALID');
     assert.equal((await call('GET', `/status?topic=${encodeURIComponent('elsewhere/bw3')}`, operator)).status, 400);
   });
@@ -437,7 +447,7 @@ describe('joinGroundSite (Socket.IO)', () => {
     const { svc, clients } = makeService();
     clients[0].brokerConnects();
     clients[0].deliver(SITE, TELEMETRY);
-    const s = fakeSocket(String(operator._id));
+    const s = fakeSocket(String(engineer._id));
     const r: any = await joinGroundSite(s, SITE, svc);
     assert.equal(r.ok, true);
     assert.equal(r.snapshot.telemetry.water_level_bgl_m, 18.42);
@@ -445,6 +455,14 @@ describe('joinGroundSite (Socket.IO)', () => {
     assert.deepEqual([...s.rooms].sort(), [GROUND_BROKER_ROOM, groundSiteRoom(SITE)].sort());
     await joinGroundSite(s, `${P}/bw4`, svc);
     assert.deepEqual([...s.rooms].sort(), [GROUND_BROKER_ROOM, groundSiteRoom(`${P}/bw4`)].sort());
+  });
+
+  test("another customer's site: not_found, no room joined (admins may join any site)", async () => {
+    const { svc } = makeService();
+    const s = fakeSocket(String(operator._id));
+    assert.deepEqual(await joinGroundSite(s, SITE, svc), { ok: false, error: 'not_found' });
+    assert.equal(s.rooms.size, 0);
+    assert.equal((await joinGroundSite(fakeSocket(String(admin._id)), `${P}/unregistered-site`, svc) as any).ok, true);
   });
 });
 

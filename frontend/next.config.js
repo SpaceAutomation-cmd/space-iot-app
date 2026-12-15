@@ -44,7 +44,7 @@ function apiOrigins(apiUrl) {
  * Content-Security-Policy for the app (audit SEC-01, safe phase). Scripts only from this origin and
  * Google Identity Services; network only to this origin, the API (HTTPS + Socket.IO WSS) and Google;
  * images also from OpenStreetMap tiles, the Leaflet marker icons on unpkg and Google avatars.
- * 'unsafe-inline' stays in script-src because Next.js 14 emits inline bootstrap scripts and nonces
+ * 'unsafe-inline' stays in script-src because Next.js emits inline bootstrap scripts and nonces
  * would force every page to render dynamically; third-party script ORIGINS are still blocked, and
  * object/base/form/frame-ancestors are locked. `next dev` also needs eval and the HMR websocket.
  */
@@ -94,6 +94,9 @@ const GROUND_MONITORING_CSP = [
 const makeNextConfig = ({ apiUrl, dev }) => ({
   reactStrictMode: true,
   poweredByHeader: false,
+  // The app root is frontend/ (Vercel root directory). Pinned because Next 15 otherwise picks the
+  // repository root as the tracing root when it sees another lockfile above this folder.
+  outputFileTracingRoot: __dirname,
 
   // Transpile React Three Fiber packages for proper bundling
   transpilePackages: ['three', '@react-three/fiber', '@react-three/drei'],

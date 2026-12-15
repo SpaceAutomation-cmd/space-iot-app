@@ -1,5 +1,6 @@
 /**
- * ESP32 board profiles + generated config.h (Fleet commissioning) — PURE helpers.
+ * Board profiles (MCU + 4G module from lib/hardwareCatalog.ts) + generated config.h (Fleet
+ * commissioning) — PURE helpers.
  *
  * Pin rules and the canonical pin map mirror backend services/boardProfiles.ts (the server is
  * the authority: it validates again and computes pinoutHash). config.h is generated from a
@@ -9,6 +10,11 @@
  *   - single-device manual mode: CTRL_ID + the one-time MQTT password from "Issue credentials".
  */
 
+import {
+  CHANNEL_COUNTS, DEFAULT_MCU, DEFAULT_MODEM, catalogMacro, isMcuId, isModemId, mcuSpec, modemSpec, pinMacroValue, validatePinMap,
+} from './hardwareCatalog';
+import type { McuId, ModemId } from './hardwareCatalog';
+
 export interface DigitalInPin { channel: string; gpio: number; activeLow?: boolean; pullup?: boolean; pulldown?: boolean }
 export interface DigitalOutPin { channel: string; gpio: number; activeLow?: boolean }
 export interface AnalogPin { channel: string; gpio: number }
@@ -17,7 +23,9 @@ export interface BoardPins { di: DigitalInPin[]; do: DigitalOutPin[]; ai: Analog
 export interface PinIssue { path: string; code: string; message: string }
 
 export interface BoardProfileView {
-  id: string; code: string; hardwareRevision: string; name: string; mcu: string; modem: string;
+  id: string; code: string; hardwareRevision: string; name: string; mcu: McuId; modem: ModemId;
+  /** false: MCU without a Wi-Fi MAC — the controller bootstraps with IMEI + ICCID. */
+  hasWifiMac: boolean;
   description: string | null; status: 'active' | 'archived'; isDefault: boolean; pinoutHash: string;
   pins: BoardPins; clonedFrom: string | null; warnings: PinIssue[]; controllers?: number;
 }
@@ -29,54 +37,13 @@ export const DAC_GPIOS = [25, 26];
 export const ADC_GPIOS = [32, 33, 34, 35, 36, 37, 38, 39, 0, 2, 4, 12, 13, 14, 15, 25, 26, 27];
 export const STRAPPING_GPIOS = [0, 2, 5, 12, 15];
 /** Fixed by the controller telemetry protocol (model io-4di4do-2ai2ao). */
-export const CHANNEL_COUNTS = { di: 4, do: 4, ai: 2, ao: 2 } as const;
+export { CHANNEL_COUNTS };
 export const PROFILE_CODE_PATTERN = /^[A-Z0-9][A-Z0-9_]{1,39}$/;
 export const HW_REVISION_PATTERN = /^v\d{1,3}(\.\d{1,3}){0,2}[a-z0-9-]{0,12}$/;
 
-/** Same rules and codes as the backend; errors block saving, warnings do not. */
-export function validatePins(pins: BoardPins): { errors: PinIssue[]; warnings: PinIssue[] } {
-  const errors: PinIssue[] = [];
-  const warnings: PinIssue[] = [];
-  const used = new Map<number, string>();
-  const use = (path: string, gpio: unknown, opts: { output?: boolean; dac?: boolean; adc?: boolean } = {}) => {
-    if (typeof gpio !== 'number' || !Number.isInteger(gpio) || !ESP32_GPIOS.includes(gpio)) {
-      errors.push({ path, code: 'GPIO_INVALID', message: `GPIO ${String(gpio)} does not exist on the ESP32` });
-      return;
-    }
-    if (FLASH_GPIOS.includes(gpio)) errors.push({ path, code: 'GPIO_FLASH_RESERVED', message: `GPIO ${gpio} is wired to the SPI flash (GPIO 6–11 are reserved)` });
-    if (opts.output && INPUT_ONLY_GPIOS.includes(gpio)) errors.push({ path, code: 'GPIO_INPUT_ONLY', message: `GPIO ${gpio} is input-only (GPIO 34–39) and cannot drive an output` });
-    if (opts.dac && !DAC_GPIOS.includes(gpio)) errors.push({ path, code: 'AO_REQUIRES_DAC', message: `Analog outputs need a DAC pin (GPIO 25 or 26), not GPIO ${gpio}` });
-    if (opts.adc && !ADC_GPIOS.includes(gpio)) errors.push({ path, code: 'AI_REQUIRES_ADC', message: `GPIO ${gpio} has no ADC` });
-    if (STRAPPING_GPIOS.includes(gpio)) warnings.push({ path, code: 'GPIO_STRAPPING', message: `GPIO ${gpio} is a boot strapping pin; check the external circuit does not change the boot mode` });
-    const prev = used.get(gpio);
-    if (prev) errors.push({ path, code: 'GPIO_DUPLICATE', message: `GPIO ${gpio} is already used by ${prev}` });
-    else used.set(gpio, path);
-  };
-  const channels = (kind: keyof typeof CHANNEL_COUNTS, list: Array<{ channel: string }>) => {
-    const prefix = kind.toUpperCase();
-    if (!Array.isArray(list)) { errors.push({ path: kind, code: 'CHANNELS_INVALID', message: `${prefix} list is missing` }); return false; }
-    if (list.length !== CHANNEL_COUNTS[kind]) errors.push({ path: kind, code: 'CHANNEL_COUNT', message: `Exactly ${CHANNEL_COUNTS[kind]} ${prefix} channels (controller model io-4di4do-2ai2ao)` });
-    list.forEach((p, i) => {
-      if (p?.channel !== `${prefix}${i + 1}`) errors.push({ path: `${kind}.${i}.channel`, code: 'CHANNEL_ORDER', message: `Channel ${i + 1} must be named ${prefix}${i + 1}` });
-    });
-    return true;
-  };
-  if (channels('di', pins?.di)) pins.di.forEach((p, i) => {
-    use(`di.${i}.gpio`, p?.gpio);
-    if (p?.pullup && p?.pulldown) errors.push({ path: `di.${i}`, code: 'PULL_CONFLICT', message: `${p.channel}: choose pull-up or pull-down, not both` });
-    if ((p?.pullup || p?.pulldown) && INPUT_ONLY_GPIOS.includes(p?.gpio)) errors.push({ path: `di.${i}`, code: 'NO_INTERNAL_PULL', message: `GPIO ${p.gpio} has no internal pull-up/down; use an external resistor` });
-  });
-  if (channels('do', pins?.do)) pins.do.forEach((p, i) => use(`do.${i}.gpio`, p?.gpio, { output: true }));
-  if (channels('ai', pins?.ai)) pins.ai.forEach((p, i) => use(`ai.${i}.gpio`, p?.gpio, { adc: true }));
-  if (channels('ao', pins?.ao)) pins.ao.forEach((p, i) => use(`ao.${i}.gpio`, p?.gpio, { output: true, dac: true }));
-  if (!pins?.modem) errors.push({ path: 'modem', code: 'MODEM_REQUIRED', message: 'Modem UART pins are required' });
-  else {
-    use('modem.rxGpio', pins.modem.rxGpio);
-    use('modem.txGpio', pins.modem.txGpio, { output: true });
-    if (pins.modem.pwrKeyGpio !== undefined && pins.modem.pwrKeyGpio !== null) use('modem.pwrKeyGpio', pins.modem.pwrKeyGpio, { output: true });
-    if (pins.modem.statusGpio !== undefined && pins.modem.statusGpio !== null) use('modem.statusGpio', pins.modem.statusGpio);
-  }
-  return { errors, warnings };
+/** Same rules and codes as the backend, for the profile's MCU (ESP32 when omitted); errors block saving, warnings do not. */
+export function validatePins(pins: BoardPins, mcu: unknown = DEFAULT_MCU): { errors: PinIssue[]; warnings: PinIssue[] } {
+  return validatePinMap(pins, mcu);
 }
 
 /** Issues grouped by the GPIO field they belong to ("do.1.gpio" → issues) for inline highlighting. */
@@ -104,7 +71,7 @@ export function canonicalPins(p: BoardPins): string {
 
 export const shortHash = (h: string | null | undefined) => (h ? h.slice(0, 12) : '—');
 
-/** Starting point for a new profile: the firmware's v1.0 prototype map. */
+/** Starting point for a new ESP32 profile: the firmware's v1.0 prototype map. */
 export const TEMPLATE_PINS: BoardPins = {
   di: [{ channel: 'DI1', gpio: 32, pulldown: true }, { channel: 'DI2', gpio: 33, pulldown: true }, { channel: 'DI3', gpio: 36 }, { channel: 'DI4', gpio: 39 }],
   do: [{ channel: 'DO1', gpio: 18 }, { channel: 'DO2', gpio: 19 }, { channel: 'DO3', gpio: 21 }, { channel: 'DO4', gpio: 22 }],
@@ -113,14 +80,31 @@ export const TEMPLATE_PINS: BoardPins = {
   modem: { rxGpio: 16, txGpio: 17 },
 };
 
+/** Starting point for an ATmega328P profile: the SpaceIoT library reference (SPACEIOT_4G_IO_AVR v1.0). */
+export const AVR_TEMPLATE_PINS: BoardPins = {
+  di: [{ channel: 'DI1', gpio: 2, pullup: true, activeLow: true }, { channel: 'DI2', gpio: 3, pullup: true, activeLow: true }, { channel: 'DI3', gpio: 4, pullup: true, activeLow: true }, { channel: 'DI4', gpio: 5, pullup: true, activeLow: true }],
+  do: [{ channel: 'DO1', gpio: 6 }, { channel: 'DO2', gpio: 11 }, { channel: 'DO3', gpio: 12 }, { channel: 'DO4', gpio: 13 }],
+  ai: [{ channel: 'AI1', gpio: 14 }, { channel: 'AI2', gpio: 15 }],
+  ao: [{ channel: 'AO1', gpio: 9 }, { channel: 'AO2', gpio: 10 }],
+  modem: { rxGpio: 7, txGpio: 8, pwrKeyGpio: 16, statusGpio: 17 },
+};
+
+/** Template pins for an MCU when there is one (ESP32, ATmega328P); null = keep the current map. */
+export function templatePinsFor(mcu: McuId): BoardPins | null {
+  if (mcu === 'ESP32') return TEMPLATE_PINS;
+  if (mcu === 'ATmega328P') return AVR_TEMPLATE_PINS;
+  return null;
+}
+
 /** Safe copy of an API profile. */
 export function pickProfile(raw: unknown): BoardProfileView | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, any>;
   if (typeof r.id !== 'string' || typeof r.code !== 'string' || typeof r.pinoutHash !== 'string' || !r.pins) return null;
   return {
-    id: r.id, code: r.code, hardwareRevision: String(r.hardwareRevision ?? ''), name: String(r.name ?? ''), mcu: String(r.mcu ?? 'ESP32'),
-    modem: String(r.modem ?? 'EC200U-CN'), description: typeof r.description === 'string' ? r.description : null,
+    id: r.id, code: r.code, hardwareRevision: String(r.hardwareRevision ?? ''), name: String(r.name ?? ''),
+    mcu: isMcuId(r.mcu) ? r.mcu : DEFAULT_MCU, modem: isModemId(r.modem) ? r.modem : DEFAULT_MODEM,
+    hasWifiMac: mcuSpec(isMcuId(r.mcu) ? r.mcu : DEFAULT_MCU).hasWifiMac, description: typeof r.description === 'string' ? r.description : null,
     status: r.status === 'archived' ? 'archived' : 'active', isDefault: r.isDefault === true, pinoutHash: r.pinoutHash,
     pins: r.pins as BoardPins, clonedFrom: typeof r.clonedFrom === 'string' ? r.clonedFrom : null,
     warnings: Array.isArray(r.warnings) ? r.warnings : [], ...(typeof r.controllers === 'number' ? { controllers: r.controllers } : {}),
@@ -131,7 +115,7 @@ export function pickProfile(raw: unknown): BoardProfileView | null {
 
 export type ProvisioningMode = 'zero-touch' | 'manual';
 export interface ConfigHInput {
-  profile: Pick<BoardProfileView, 'code' | 'hardwareRevision' | 'pinoutHash' | 'pins' | 'name'>;
+  profile: Pick<BoardProfileView, 'code' | 'hardwareRevision' | 'pinoutHash' | 'pins' | 'name'> & Partial<Pick<BoardProfileView, 'mcu' | 'modem'>>;
   mode: ProvisioningMode;
   /** Manual mode: the MQTT identity (c4g-…) and its one-time password. */
   ctrlId?: string | null;
@@ -169,8 +153,12 @@ const pull = (p: DigitalInPin) => (p.pullup ? 'DI_PULL_UP' : p.pulldown ? 'DI_PU
 export function generateConfigH(input: ConfigHInput): string {
   const { profile: p, mode } = input;
   const pins = p.pins;
+  const mcu = mcuSpec(p.mcu);
+  const modem = modemSpec(p.modem);
+  const pin = (n: number) => pinMacroValue(mcu.id, n);
+  const store = mcu.storage === 'nvs' ? 'NVS (Preferences)' : mcu.storage === 'eeprom' ? 'EEPROM' : 'flash';
   const L: string[] = [];
-  L.push('// SpaceIoT 4G I/O controller — ESP32 + EC200U-CN — config.h');
+  L.push(`// SpaceIoT 4G I/O controller — ${mcu.id} + ${modem.id} — config.h`);
   L.push(`// Board: ${cString(p.code)} ${cString(p.hardwareRevision)} — ${cString(p.name)}`);
   if (input.controllerLabel) L.push(`// Controller: ${cString(input.controllerLabel)}`);
   L.push(`// Generated by SpaceIoT${input.generatedAt ? ` on ${input.generatedAt.toISOString().slice(0, 16).replace('T', ' ')} UTC` : ''}. Keep this file private; never commit it.`);
@@ -179,11 +167,15 @@ export function generateConfigH(input: ConfigHInput): string {
   L.push(def('BOARD_PROFILE_CODE', str(p.code)));
   L.push(def('BOARD_HW_REV', str(p.hardwareRevision)));
   L.push(def('BOARD_PINOUT_HASH', str(p.pinoutHash), 'SHA-256 of the canonical pin map'), '');
+  L.push('// ── Hardware (selects the SpaceIoT library MCU support and 4G modem driver at compile time) ──');
+  L.push(def(catalogMacro('MCU', mcu.id), 1, `${mcu.name}; ${mcu.hasWifiMac ? 'identity MAC + IMEI' : 'no Wi-Fi MAC: identity IMEI + ICCID'}`));
+  L.push(def(catalogMacro('MODEM', modem.id), 1, modem.name));
+  L.push(def(`SPACEIOT_MODEM_FAMILY_${modem.family.toUpperCase()}`, 1), '');
   L.push('// ── Pins (from the board profile — do not edit; create a new hardware revision instead) ──');
-  pins.di.forEach((x, i) => L.push(def(`PIN_DI${i + 1}`, x.gpio, [x.pullup ? 'internal pull-up' : x.pulldown ? 'internal pull-down' : 'no internal pull', x.activeLow ? 'active LOW' : ''].filter(Boolean).join(', '))));
-  pins.do.forEach((x, i) => L.push(def(`PIN_DO${i + 1}`, x.gpio, x.activeLow ? 'active LOW' : undefined)));
-  pins.ai.forEach((x, i) => L.push(def(`PIN_AI${i + 1}`, x.gpio)));
-  pins.ao.forEach((x, i) => L.push(def(`PIN_AO${i + 1}`, x.gpio, 'DAC')));
+  pins.di.forEach((x, i) => L.push(def(`PIN_DI${i + 1}`, pin(x.gpio), [x.pullup ? 'internal pull-up' : x.pulldown ? 'internal pull-down' : 'no internal pull', x.activeLow ? 'active LOW' : ''].filter(Boolean).join(', '))));
+  pins.do.forEach((x, i) => L.push(def(`PIN_DO${i + 1}`, pin(x.gpio), x.activeLow ? 'active LOW' : undefined)));
+  pins.ai.forEach((x, i) => L.push(def(`PIN_AI${i + 1}`, pin(x.gpio))));
+  pins.ao.forEach((x, i) => L.push(def(`PIN_AO${i + 1}`, pin(x.gpio), mcu.ao.kind === 'dac' ? 'DAC' : 'PWM')));
   L.push(def('DI_PINS_INIT', list(pins.di.map((_, i) => `PIN_DI${i + 1}`))));
   L.push(def('DI_PULL_INIT', list(pins.di.map(pull))));
   L.push(def('DI_ACTIVE_LOW_INIT', list(pins.di.map((x) => (x.activeLow ? 1 : 0)))));
@@ -191,22 +183,22 @@ export function generateConfigH(input: ConfigHInput): string {
   L.push(def('DO_ACTIVE_LOW_INIT', list(pins.do.map((x) => (x.activeLow ? 1 : 0)))));
   L.push(def('AI_PINS_INIT', list(pins.ai.map((_, i) => `PIN_AI${i + 1}`))));
   L.push(def('AO_PINS_INIT', list(pins.ao.map((_, i) => `PIN_AO${i + 1}`))));
-  L.push(def('MODEM_RX_PIN', pins.modem.rxGpio, 'ESP32 RX <- EC200U TX'));
-  L.push(def('MODEM_TX_PIN', pins.modem.txGpio, 'ESP32 TX -> EC200U RX'));
-  L.push(def('MODEM_PWRKEY_PIN', pins.modem.pwrKeyGpio ?? -1, pins.modem.pwrKeyGpio == null ? 'not wired' : undefined));
-  L.push(def('MODEM_STATUS_PIN', pins.modem.statusGpio ?? -1, pins.modem.statusGpio == null ? 'not wired' : undefined));
-  L.push(def('MODEM_BAUD', 115200), '');
+  L.push(def('MODEM_RX_PIN', pin(pins.modem.rxGpio), `${mcu.id} RX <- ${modem.id} TX`));
+  L.push(def('MODEM_TX_PIN', pin(pins.modem.txGpio), `${mcu.id} TX -> ${modem.id} RX`));
+  L.push(def('MODEM_PWRKEY_PIN', pins.modem.pwrKeyGpio == null ? -1 : pin(pins.modem.pwrKeyGpio), pins.modem.pwrKeyGpio == null ? 'not wired' : undefined));
+  L.push(def('MODEM_STATUS_PIN', pins.modem.statusGpio == null ? -1 : pin(pins.modem.statusGpio), pins.modem.statusGpio == null ? 'not wired' : undefined));
+  L.push(def('MODEM_BAUD', mcu.modemBaud), '');
 
   if (mode === 'zero-touch') {
     L.push('// ── Provisioning: ZERO-TOUCH batch mode ──');
-    L.push('// The controller reads its IMEI, MAC and ICCID, calls the bootstrap API while it is ARMED,');
-    L.push('// and stores its own CTRL_ID + MQTT password in NVS (Preferences). One file per batch.');
+    L.push(`// The controller reads its ${mcu.hasWifiMac ? 'IMEI, MAC and ICCID' : 'IMEI and ICCID'}, calls the bootstrap API while it is ARMED,`);
+    L.push(`// and stores its own CTRL_ID + MQTT password in ${store}. One file per batch.`);
     L.push(def('PROVISIONING_MODE', 'PROVISIONING_ZERO_TOUCH'));
     L.push(def('PROVISIONING_TOKEN', str(input.provisioningToken?.trim() || PLACEHOLDERS.token), 'scoped batch token (expires; revocable)'));
     L.push(def('BOOTSTRAP_HOST', str(input.bootstrapHost?.trim() || PLACEHOLDERS.host)));
     L.push(def('BOOTSTRAP_PORT', input.bootstrapPort ?? 443));
     L.push(def('BOOTSTRAP_PATH', str('/api/controllers/bootstrap')));
-    L.push(def('BOOTSTRAP_TLS_CA_FILE', str('UFS:cacert.pem'), 'CA certificate on the EC200U file system'));
+    L.push(def('BOOTSTRAP_TLS_CA_FILE', str(modem.caFile), `CA certificate on the ${modem.id} file system`));
   } else {
     L.push('// ── Provisioning: SINGLE-DEVICE manual mode ──');
     L.push(def('PROVISIONING_MODE', 'PROVISIONING_MANUAL'));
@@ -218,7 +210,7 @@ export function generateConfigH(input: ConfigHInput): string {
   L.push(def('MQTT_HOST', str(input.mqttHost?.trim() || PLACEHOLDERS.host)));
   L.push(def('MQTT_PORT', input.mqttPort ?? 8883));
   L.push(def('MQTT_USE_TLS', 1));
-  L.push(def('MQTT_TLS_CA_FILE', str('UFS:cacert.pem')));
+  L.push(def('MQTT_TLS_CA_FILE', str(modem.caFile)));
   L.push(def('MQTT_SSL_CONTEXT', 2));
   L.push(def('MQTT_KEEPALIVE_S', 60), '');
   L.push('// ── Cellular ──');
@@ -242,6 +234,19 @@ export const CONFIG_H_FILENAME = 'config.h';
 export const FIRMWARE_SKETCH_DIR = 'firmware/spaceiot_4g_io_controller';
 export const FIRMWARE_SKETCH_FILE = 'spaceiot_4g_io_controller.ino';
 export const CONFIG_H_SAVE_HINT = `Save directly into ${FIRMWARE_SKETCH_DIR}/${CONFIG_H_FILENAME} and open ${FIRMWARE_SKETCH_FILE} in Arduino IDE.`;
+export const SPACEIOT_LIBRARY_DIR = 'firmware/libraries/SpaceIoT';
+
+/**
+ * Which sketch a config.h belongs to: ESP32 + EC200U-CN keeps the production sketch; every other
+ * combination uses a SpaceIoT library example (ESP32 family → ESP32_4G_SCADA, others → the
+ * Arduino/AVR example ATmega328P_4G_SCADA).
+ */
+export function firmwareTarget(mcu?: McuId | string | null, modem?: ModemId | string | null): { dir: string; file: string; library: boolean } {
+  const m = mcuSpec(mcu);
+  if (m.id === 'ESP32' && modemSpec(modem).id === 'EC200U-CN') return { dir: FIRMWARE_SKETCH_DIR, file: FIRMWARE_SKETCH_FILE, library: false };
+  const example = m.family === 'esp32' ? 'ESP32_4G_SCADA' : 'ATmega328P_4G_SCADA';
+  return { dir: `${SPACEIOT_LIBRARY_DIR}/examples/${example}`, file: `${example}.ino`, library: true };
+}
 /** What the Download button saves: always config.h, as a C header. */
 export const configHDownload = (text: string) => ({ filename: CONFIG_H_FILENAME, type: 'text/x-c', text });
 
@@ -272,4 +277,41 @@ export function tokenizeConfigLine(line: string): CodeToken[] {
   }
   push('plain', rest.slice(last));
   return out;
+}
+
+// ─── Register Controller: MCU / 4G module selectors ───────────────────────────
+
+/**
+ * Profiles offered for an MCU / 4G module choice ('' = any): active ones that match, plus the
+ * currently selected profile so an existing link never disappears from the list.
+ */
+export function profilesForHardware(list: BoardProfileView[], mcu: McuId | '', modem: ModemId | '', keepId = ''): BoardProfileView[] {
+  return list.filter((p) => p.id === keepId || (p.status === 'active' && (!mcu || p.mcu === mcu) && (!modem || p.modem === modem)));
+}
+
+/** Profile to select after the MCU / module selector changes: keep the current one if it still matches. */
+export function pickProfileForHardware(list: BoardProfileView[], mcu: McuId | '', modem: ModemId | '', currentId: string): string {
+  const matches = profilesForHardware(list, mcu, modem);
+  if (matches.some((p) => p.id === currentId)) return currentId;
+  return (matches.find((p) => p.isDefault) ?? matches[0])?.id ?? '';
+}
+
+/**
+ * Label and hint of the MAC / ICCID fields for the selected MCU. MCUs without a Wi-Fi MAC
+ * (ATmega, STM32, RP2040, RA4M1) authenticate at bootstrap by IMEI + ICCID, so the MAC is optional
+ * there and the ICCID is what locks the identity.
+ */
+export function identityFieldsFor(mcu: McuId | '' | null | undefined, tofuHint: string): { macLabel: string; macHint: string; iccidHint: string } {
+  if (!mcu || mcuSpec(mcu).hasWifiMac) {
+    return {
+      macLabel: `${mcu || 'ESP32'} MAC address`,
+      macHint: `${tofuHint}. When set, bootstrap must report the same MAC.`,
+      iccidHint: `${tofuHint}. 18–22 digits (AT+QCCID).`,
+    };
+  }
+  return {
+    macLabel: `MAC address (${mcu} has no Wi-Fi MAC)`,
+    macHint: 'Leave empty: the controller bootstraps with IMEI + ICCID. Only set it for a board with its own Ethernet MAC; then bootstrap must report the same MAC.',
+    iccidHint: `${tofuHint}. With no MAC, IMEI + ICCID identify this board. 18–22 digits (AT+QCCID).`,
+  };
 }

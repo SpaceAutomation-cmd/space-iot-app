@@ -234,7 +234,7 @@ export const updateNetworkDevice = async (req: Request, res: Response) => {
     const device = await NetworkDevice.findOneAndUpdate(
       { _id: existing._id, owner: req.user._id },
       { $set: built.set },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!device) {
       return res.status(404).json({ error: 'Device not found' });
@@ -305,7 +305,7 @@ export const updateNetworkDeviceStatus = async (req: Request, res: Response) => 
     const device = await NetworkDevice.findOneAndUpdate(
       { _id: req.params.id, owner: req.user._id },
       { $set: { status, lastSeen: status === 'online' ? new Date() : undefined } },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!device) {
       return res.status(404).json({ error: 'Device not found' });

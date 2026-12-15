@@ -6,11 +6,17 @@ import { groundCommandLimiter } from '../middleware/rateLimiter';
 import { ENGINEERING_ROLES } from '../middleware/controllerAccess';
 import { logActivity } from '../utils/logActivity';
 import { getGroundStatus, sendGroundCommand } from '../controllers/groundMonitoringController';
+import { createGroundSite, deleteGroundSite, listGroundSites, updateGroundSite } from '../controllers/groundSiteController';
+import { canManageGroundSites } from '../services/groundSiteAccess';
 
 /**
  * /api/ground-monitoring — live data and firmware calibration commands (docs/ground-monitoring-broker-migration.md).
  *   GET  /status    any role with the SCADA page and the Ground Monitoring module
  *   POST /command   + engineer / admin / super_admin, 20 per 10 minutes per user, audited
+ *   GET    /sites       site registry, scoped to the caller's sites (admins: all)
+ *   POST   /sites       + engineer / admin / super_admin, audited
+ *   PATCH  /sites/:id   + engineer (own sites) / admin / super_admin, audited
+ *   DELETE /sites/:id   + engineer (own sites) / admin / super_admin, audited
  * Order: auth → page → module → role → rate limit → handler. Middleware is per route (not router.use)
  * so that /api/ground-monitoring/calibration, mounted separately, is not run through it twice.
  */
@@ -34,7 +40,21 @@ const requireCommandRole = (req: Request, res: Response, next: NextFunction) => 
   });
 };
 
+const requireSiteManager = (action: string) => (req: Request, res: Response, next: NextFunction) => {
+  if (canManageGroundSites(req.user)) return next();
+  if (req.user) void logActivity(req.user, 'GROUND_SITE_DENIED', 'ground_monitoring', undefined, undefined, { action, reason: 'role_not_permitted' });
+  return res.status(403).json({
+    error: 'Insufficient permissions',
+    message: 'Only engineers and administrators can manage Ground Monitoring sites.',
+    code: 'FORBIDDEN',
+  });
+};
+
 router.get('/status', ...access, getGroundStatus);
+router.get('/sites', ...access, listGroundSites);
+router.post('/sites', ...access, requireSiteManager('create'), createGroundSite);
+router.patch('/sites/:id', ...access, requireSiteManager('update'), updateGroundSite);
+router.delete('/sites/:id', ...access, requireSiteManager('delete'), deleteGroundSite);
 router.post('/command', ...access, requireCommandRole, groundCommandLimiter, sendGroundCommand);
 
 export default router;

@@ -9,7 +9,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard, Radio, Activity, Map, BarChart3,
   Ticket, FileText, ShieldAlert, LogOut, ChevronLeft,
-  Menu, X, Settings, LayoutGrid, Cpu, FolderKanban, Rocket, Droplets,
+  Menu, X, Settings, LayoutGrid, Cpu, FolderKanban, Rocket, Droplets, Workflow, MapPinned,
 } from 'lucide-react';
 import { RootState, AppDispatch } from '@/store/store';
 import { logoutUser } from '@/store/slices/authSlice';
@@ -25,7 +25,12 @@ type NavEntry = {
   permission: PagePermission;
   /** Module key (lib/modulePermissions.ts): shown only if the user has this specific module. */
   module?: string;
+  /** Shown if the user has ANY of these modules (overview screens that combine several modules). */
+  anyModule?: readonly string[];
 };
+
+/** The SLD and the GIS map show 4G controllers and / or Groundwater sites: either module opens them. */
+export const OVERVIEW_MODULES = ['scada.controllers', 'scada.ground_monitoring'] as const;
 
 const PRIMARY_NAV: NavEntry[] = [
   { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard, permission: 'dashboard' },
@@ -36,6 +41,8 @@ const PRIMARY_NAV: NavEntry[] = [
   { label: 'Projects & Sites', href: '/scada/hierarchy', icon: FolderKanban, permission: 'scada', module: 'scada.hierarchy' },
   { label: 'Provisioning', href: '/scada/provisioning', icon: Rocket, permission: 'scada', module: 'scada.provisioning' },
   { label: 'Ground Monitoring', href: '/scada/ground-monitoring', icon: Droplets, permission: 'scada', module: 'scada.ground_monitoring' },
+  { label: 'Process Mimic (SLD)', href: '/sld', icon: Workflow, permission: 'scada', anyModule: OVERVIEW_MODULES },
+  { label: 'Command Area Map', href: '/command-area-map', icon: MapPinned, permission: 'scada', anyModule: OVERVIEW_MODULES },
   { label: 'OMS',       href: '/oms',       icon: Map,             permission: 'oms' },
   { label: 'Reports',   href: '/reports',   icon: BarChart3,       permission: 'reports' },
 ];
@@ -397,7 +404,9 @@ export function AppSidebar() {
   };
 
   // A SCADA module item needs that specific module (which itself needs the SCADA page).
-  const canSee = (i: NavEntry) => (i.module ? canAccessModule(i.module) : hasPermission(i.permission));
+  const canSee = (i: NavEntry) => (i.module ? canAccessModule(i.module)
+    : i.anyModule ? hasPermission(i.permission) && i.anyModule.some((m) => canAccessModule(m))
+      : hasPermission(i.permission));
   const visiblePrimary = PRIMARY_NAV.filter(canSee);
   const visibleSecondary = SECONDARY_NAV.filter(canSee);
 

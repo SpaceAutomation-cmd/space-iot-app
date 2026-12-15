@@ -6,7 +6,8 @@ import mongoose from 'mongoose';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import mqtt from 'mqtt';
-import Aedes from 'aedes';
+// aedes 1.x is ESM-only: loaded with require(esm) (Node >= 20.19 / 22.12, tsconfig module nodenext).
+import { Aedes } from 'aedes';
 
 // Import routes and models
 import authRoutes from './routes/authRoutes';
@@ -36,12 +37,15 @@ import { validateEnv, getEnvConfig } from './utils/validateEnv';
 import { awsIotService, AwsIotConfig } from './services/awsIotService';
 import { ttnMqttService } from './services/ttnMqttService';
 import { connectGsmMqtt, disconnectGsmMqtt, setGsmMessageHandler } from './services/gsmMqttService';
+import { parseGsmMessage } from './services/gsmPayload';
+import { handleMqttListenError } from './services/mqttListenError';
 import { TTNApplication } from './models/TTNApplication';
 import { syncAllTTNApplications } from './services/ttnSync';
 import { AUTO_OFF_SWEEP_INTERVAL_MS, expireValveCommands, handleManifoldAck, runValveAutoOffSweep, validStatusEntries } from './services/valveCommands';
 import { DEVICE_OFFLINE_SWEEP_INTERVAL_MS, markSilentDevicesOffline } from './services/deviceOfflineSweep';
 import { auth } from './middleware/auth';
 import { authorize } from './middleware/authorize';
+import { apiLimiter } from './middleware/rateLimiter';
 import { seedDefaultRoles } from './controllers/roleController';
 import { escapeRegex } from './utils/queryParams';
 import { deviceDataEvent, deviceTelemetryEvent, manifoldOnlineEvent } from './utils/realtimeEvents';
@@ -53,6 +57,14 @@ import groundCalibrationRoutes from './routes/groundCalibrationRoutes';
 import groundMonitoringRoutes from './routes/groundMonitoringRoutes';
 import { groundMonitoringService, persistGroundTelemetry } from './services/groundMonitoringMqttService';
 import { registerGroundMonitoringSocketHandlers } from './sockets/groundMonitoringSocket';
+import { syncGroundSiteRegistry } from './services/groundSiteAccess';
+import { closeRedis, initRedis, sweepLeader, type RedisClient } from './services/redis';
+import { RETENTION, retentionDays, syncTtlIndex } from './utils/retention';
+import { ActivityLog } from './models/ActivityLog';
+import { ControllerCommand } from './models/ControllerCommand';
+import { Alarm } from './models/Alarm';
+import { GroundTelemetry as GroundTelemetryModel } from './models/GroundTelemetry';
+import { createAdapter } from '@socket.io/redis-adapter';
 import { logActivity } from './utils/logActivity';
 import hierarchyRoutes from './routes/hierarchyRoutes';
 import reportRoutes from './routes/reportRoutes';
@@ -146,6 +158,10 @@ app.get('/api/health', healthHandler({
 
 app.use(cors(corsOptions));
 app.use(express.json());
+// Global per-user API budget (audit M4): user id from a verified access token, else client IP.
+// Device-facing routes and /api/health above are mounted earlier and are not counted; /api/auth/*
+// is skipped here because login / refresh / logout / 2FA have their own, stricter limiters.
+app.use('/api', apiLimiter);
 
 // Socket.IO room emit, shared by the services below (they take an emitter instead of `io`).
 const emitToRoom = (room: string, event: string, data: unknown) => { io.to(room).emit(event, data); };
@@ -153,6 +169,11 @@ const emitToRoom = (room: string, event: string, data: unknown) => { io.to(room)
 // Every background timer, so graceful shutdown can stop them all (OPS-06).
 const intervals: NodeJS.Timeout[] = [];
 const timeouts: NodeJS.Timeout[] = [];
+
+// Per-message MQTT logs (audit L1): only with DEBUG_MQTT_LOGS=true.
+const mqttDebugLog = (...args: unknown[]): void => {
+  if (process.env.DEBUG_MQTT_LOGS === 'true') console.log(...args);
+};
 
 // MQTT message handler function - works with both Aedes and AWS IoT
 const handleMqttMessage = async (topic: string, message: Buffer) => {
@@ -169,46 +190,39 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
 
   const topicParts = topic.split('/');
   const [prefix, deviceId, type] = topicParts;
-  console.log(`MQTT message received on topic: ${topic}`);
-  console.log(`Topic parsed: prefix=${prefix}, deviceId=${deviceId}, type=${type}`);
+  // Per-message logs only on request (audit L1): at fleet scale they drown the real errors.
+  mqttDebugLog(`MQTT message received on topic: ${topic} (prefix=${prefix}, deviceId=${deviceId}, type=${type})`);
 
   try {
     // Device liveness is `lastSeen` in MongoDB (written below); the offline sweep reads it (OPS-05).
     if (prefix === 'devices') {
       if (type === 'online') {
         const isOnline = message.toString() === 'true';
-        console.log(`Processing online status for device ${deviceId}: ${isOnline}`);
+        mqttDebugLog(`Processing online status for device ${deviceId}: ${isOnline}`);
 
-        let updatedDevice = await Device.findOneAndUpdate(
-          { mqttTopic: `devices/${deviceId}` },
-          { status: isOnline ? 'online' : 'offline', lastSeen: new Date() },
-          { new: true }
-        );
+        // Only _id and status are needed: a typed lean projection (also keeps Mongoose 9's query types shallow).
+        type PresenceResult = { _id: mongoose.Types.ObjectId; status: string } | null;
+        const presence = { $set: { status: (isOnline ? 'online' : 'offline') as 'online' | 'offline', lastSeen: new Date() } };
+        const updated = { returnDocument: 'after' as const, projection: { _id: 1, status: 1 } };
+        let updatedDevice = await Device.findOneAndUpdate({ mqttTopic: `devices/${deviceId}` }, presence, updated).lean<PresenceResult>();
 
         if (!updatedDevice) {
-          updatedDevice = await Device.findOneAndUpdate(
-            { mqttTopic: { $regex: `/${escapeRegex(deviceId)}$`, $options: 'i' } },
-            { status: isOnline ? 'online' : 'offline', lastSeen: new Date() },
-            { new: true }
-          );
+          const topicSuffix = new RegExp(`/${escapeRegex(deviceId)}$`, 'i');
+          updatedDevice = await Device.findOneAndUpdate({ mqttTopic: topicSuffix }, presence, updated).lean<PresenceResult>();
         }
 
         // Fallback: SCADA device using _id as topic segment
         if (!updatedDevice && mongoose.isValidObjectId(deviceId)) {
-          updatedDevice = await Device.findByIdAndUpdate(
-            deviceId,
-            { status: isOnline ? 'online' : 'offline', lastSeen: new Date() },
-            { new: true }
-          );
+          updatedDevice = await Device.findByIdAndUpdate(deviceId, presence, updated).lean<PresenceResult>();
         }
 
         if (updatedDevice) {
-          console.log(`Updated device status: ${updatedDevice._id} -> ${updatedDevice.status}`);
+          mqttDebugLog(`Updated device status: ${updatedDevice._id} -> ${updatedDevice.status}`);
           // Owner-only (ownership-checked device room); previously broadcast to every socket.
           io.to(`device_${updatedDevice._id}`).emit('deviceStatus', { deviceId: updatedDevice._id, status: updatedDevice.status });
         } else {
           const allDevices = await Device.find({}, 'mqttTopic');
-          console.log(`No device found for: ${deviceId}. Available: ${allDevices.map(d => d.mqttTopic).join(', ')}`);
+          mqttDebugLog(`No device found for: ${deviceId}. Available: ${allDevices.map(d => d.mqttTopic).join(', ')}`);
         }
       } else if (type === 'data') {
         try {
@@ -225,54 +239,33 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
             value = data.value ?? 0;
           }
 
-          console.log(`Processing data for ${deviceId}: temp=${temperature}, humidity=${humidity}`);
+          mqttDebugLog(`Processing data for ${deviceId}: temp=${temperature}, humidity=${humidity}`);
 
-          let updatedDevice = await Device.findOneAndUpdate(
-            { mqttTopic: `devices/${deviceId}` },
-            {
-              $set: {
-                status: 'online',
-                lastSeen: new Date(),
-                lastData: { timestamp: new Date(), value: temperature },
-                settings: { temperature, humidity, value }
-              }
+          // Only _id is needed below: typed lean projection (keeps Mongoose 9's query types shallow).
+          type DataResult = { _id: mongoose.Types.ObjectId } | null;
+          const dataUpdate = {
+            $set: {
+              status: 'online' as const,
+              lastSeen: new Date(),
+              lastData: { timestamp: new Date(), value: temperature },
+              settings: { temperature, humidity, value },
             },
-            { new: true }
-          );
+          };
+          const updated = { returnDocument: 'after' as const, projection: { _id: 1 } };
+          let updatedDevice = await Device.findOneAndUpdate({ mqttTopic: `devices/${deviceId}` }, dataUpdate, updated).lean<DataResult>();
 
           if (!updatedDevice) {
-            updatedDevice = await Device.findOneAndUpdate(
-              { mqttTopic: { $regex: `/${escapeRegex(deviceId)}$`, $options: 'i' } },
-              {
-                $set: {
-                  status: 'online',
-                  lastSeen: new Date(),
-                  lastData: { timestamp: new Date(), value: temperature },
-                  settings: { temperature, humidity, value }
-                }
-              },
-              { new: true }
-            );
+            const topicSuffix = new RegExp(`/${escapeRegex(deviceId)}$`, 'i');
+            updatedDevice = await Device.findOneAndUpdate({ mqttTopic: topicSuffix }, dataUpdate, updated).lean<DataResult>();
           }
 
           // Also try lookup by _id for SCADA devices (firmware uses deviceId as topic segment)
           if (!updatedDevice && mongoose.isValidObjectId(deviceId)) {
-            updatedDevice = await Device.findByIdAndUpdate(
-              deviceId,
-              {
-                $set: {
-                  status: 'online',
-                  lastSeen: new Date(),
-                  lastData: { timestamp: new Date(), value: temperature },
-                  settings: { temperature, humidity, value }
-                }
-              },
-              { new: true }
-            );
+            updatedDevice = await Device.findByIdAndUpdate(deviceId, dataUpdate, updated).lean<DataResult>();
           }
 
           if (updatedDevice) {
-            console.log(`Updated device data: ${updatedDevice._id}`);
+            mqttDebugLog(`Updated device data: ${updatedDevice._id}`);
 
             // Save time-series record for SCADA devices
             const pressure  = data.pressure  ?? temperature;
@@ -316,7 +309,7 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
               const netDev = await NetworkDevice.findOneAndUpdate(
                 { protocol: 'wifi', mqttDeviceId: deviceId },
                 { status: 'online', lastSeen: new Date() },
-                { new: true }
+                { returnDocument: 'after' }
               );
               if (netDev) {
                 io.to(`netdev-${netDev._id}`).emit('networkDeviceData', {
@@ -340,26 +333,31 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
         }
       }
     } else if (prefix === 'gsm') {
+      // Validate first (audit M5): nothing malformed, oversized or off-whitelist is stored or broadcast.
+      const gsm = parseGsmMessage(topic, message);
+      if (!gsm.ok) {
+        mqttDebugLog(`GSM message rejected on ${topic}: ${gsm.reason}`);
+        return;
+      }
       try {
+        const update: Record<string, unknown> = {
+          status: gsm.kind === 'online' ? (gsm.online ? 'online' : 'offline') : 'online',
+          lastSeen: new Date(),
+        };
+        if (gsm.kind === 'data' && gsm.signal !== undefined) update.signalStrength = gsm.signal;
+        if (gsm.kind === 'location') update['gsm.location'] = gsm.location;
         const netDev = await NetworkDevice.findOneAndUpdate(
-          { protocol: 'gsm', mqttDeviceId: deviceId },
-          { status: type === 'online' ? (message.toString() === 'true' ? 'online' : 'offline') : 'online', lastSeen: new Date() },
-          { new: true }
+          { protocol: 'gsm', mqttDeviceId: gsm.deviceId },
+          update,
+          { returnDocument: 'after', runValidators: true }
         );
         if (!netDev) {
-          console.log(`No GSM NetworkDevice found for mqttDeviceId: ${deviceId}`);
-        } else if (type === 'data') {
-          const d = JSON.parse(message.toString());
-          if (d.signal !== undefined) {
-            netDev.signalStrength = d.signal;
-            await netDev.save();
-          }
-          io.to(`netdev-${netDev._id}`).emit('networkDeviceData', { deviceId: netDev._id, data: d });
-        } else if (type === 'location') {
-          const loc = JSON.parse(message.toString());
-          await NetworkDevice.findByIdAndUpdate(netDev._id, { 'gsm.location': loc });
-          io.to(`netdev-${netDev._id}`).emit('networkDeviceLocation', { deviceId: netDev._id, location: loc });
-        } else if (type === 'online') {
+          mqttDebugLog(`No GSM NetworkDevice found for mqttDeviceId: ${gsm.deviceId}`);
+        } else if (gsm.kind === 'data') {
+          io.to(`netdev-${netDev._id}`).emit('networkDeviceData', { deviceId: netDev._id, data: gsm.data });
+        } else if (gsm.kind === 'location') {
+          io.to(`netdev-${netDev._id}`).emit('networkDeviceLocation', { deviceId: netDev._id, location: gsm.location });
+        } else {
           io.to(`netdev-${netDev._id}`).emit('networkDeviceStatus', { deviceId: netDev._id, status: netDev.status });
         }
       } catch (gsmErr) {
@@ -367,7 +365,7 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
       }
     } else if (prefix === 'manifolds') {
       const manifoldId = deviceId;
-      console.log(`Processing manifold ${type} for ${manifoldId}`);
+      mqttDebugLog(`Processing manifold ${type} for ${manifoldId}`);
 
       if (type === 'status') {
         let statusData: any;
@@ -388,7 +386,7 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
                 ...(valveData.mode ? { 'operationalData.mode': valveData.mode } : {}),
                 updatedAt: reportedAt
               },
-              { new: true }
+              { returnDocument: 'after' }
             );
             if (
               updatedValve?.alarmConfig?.enabled &&
@@ -423,7 +421,7 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
         const manifold = await Manifold.findOneAndUpdate(
           { manifoldId },
           { status: isOnline ? 'Active' : 'Offline', updatedAt: new Date() },
-          { new: true }
+          { returnDocument: 'after' }
         );
         if (manifold) {
           io.to(`manifold-${manifoldId}`).emit('manifoldOnline', manifoldOnlineEvent(manifoldId, isOnline));
@@ -450,6 +448,8 @@ let aedes: Aedes | null = null;
 let mqttServer: net.Server | null = null;
 let mqttTlsServer: import('tls').Server | null = null;
 let mqttClient: mqtt.MqttClient | null = null;
+// Set when the embedded broker could not bind its port (fail closed, audit L2).
+let embeddedBrokerDisabled = false;
 let cloudMqttClient: mqtt.MqttClient | null = null;
 
 async function setupMqtt() {
@@ -554,7 +554,8 @@ async function setupMqtt() {
 
   } else {
     // Local Aedes broker (default for development)
-    aedes = new Aedes();
+    // aedes 1.x: the default export was removed; createBroker() also sets up persistence (in memory).
+    aedes = await Aedes.createBroker();
     // Authentication + ACL (services/mqttAcl.ts): the backend, 4G controllers and ESP32 devices
     // (deviceId + apiKey) authenticate; anonymous clients are refused unless
     // MQTT_ALLOW_ANONYMOUS_TELEMETRY=true (telemetry publish only, never commands).
@@ -581,40 +582,19 @@ async function setupMqtt() {
     controllerService.setPresenceSupported(true);
     mqttServer = net.createServer(aedes.handle);
 
-    // Handle EADDRINUSE: if port is already in use, connect as client to existing broker
-    mqttServer.on('error', (err: any) => {
-      if (err.code === 'EADDRINUSE') {
-        console.warn(`[MQTT] Port ${config.mqttPort} already in use — connecting as client to existing broker`);
-        // A foreign broker's sessions are invisible to this process: presence is unavailable.
-        controllerService.setPresenceSupported(false);
-        const topics = [
-          'devices/+/data', 'devices/+/online',
-          'manifolds/+/status', 'manifolds/+/online', 'manifolds/+/ack',
-          'gsm/+/data', 'gsm/+/online', 'gsm/+/location'
-        ];
-        setTimeout(() => {
-          const fallback = mqtt.connect(`mqtt://localhost:${config.mqttPort}`, {
-            reconnectPeriod: 2000,
-            connectTimeout: 5000,
-            clientId: `backend-fallback-${Date.now()}`
-          });
-          fallback.on('connect', () => {
-            console.log('[MQTT] Connected to existing broker');
-            fallback.subscribe(topics, { qos: 0 });
-            // Foreign broker: controller subscription is opt-in, and the broker's ACL will
-            // usually refuse it — 4G controllers are not supported in this fallback mode.
-            void subscribeControllerState(mqttJsSubscriber(fallback), 'local-fallback');
-          });
-          fallback.on('message', async (topic: string, message: Buffer) => {
-            try { await handleMqttMessage(topic, message); } catch {}
-          });
-          fallback.on('error', (e) => console.warn('[MQTT] Fallback client error:', e.message));
-          mqttClient = fallback;
-          app.set('mqttClient', fallback);
-        }, 500);
-      } else {
-        console.error('[MQTT] Server error:', err);
-      }
+    // EADDRINUSE fails closed (audit L2): no anonymous plaintext client takeover of whatever
+    // process holds the port. MQTT stays off until the conflict is fixed; HTTP keeps serving.
+    mqttServer.on('error', (err: NodeJS.ErrnoException) => {
+      handleMqttListenError(err, {
+        port: config.mqttPort,
+        setPresenceSupported: (v) => controllerService.setPresenceSupported(v),
+        disableBroker: () => {
+          embeddedBrokerDisabled = true;
+          if (mqttClient) mqttClient.end(true);
+          mqttClient = null;
+          app.set('mqttClient', undefined);
+        },
+      });
     });
 
     // Plaintext listener: 127.0.0.1 unless MQTT_BIND_HOST says otherwise (never 0.0.0.0 by accident).
@@ -648,9 +628,7 @@ async function setupMqtt() {
       const topic = packet.topic;
       if (topic.startsWith('$')) return;
 
-      if (client) {
-        console.log(`MQTT Publish from ${client.id}: ${topic}`);
-      }
+      if (client) mqttDebugLog(`MQTT Publish from ${client.id}: ${topic}`);
 
       if (topic.startsWith('devices/') || topic.startsWith('manifolds/') || topic.startsWith('gsm/') || topic.startsWith('controllers/')) {
         try {
@@ -663,6 +641,8 @@ async function setupMqtt() {
 
     // Create MQTT client for PUBLISHING only
     setTimeout(() => {
+      // Never send the internal credentials to a foreign process holding the port (audit L2).
+      if (embeddedBrokerDisabled) return;
       // Connect to the address actually bound ('localhost' may resolve to ::1 and miss 127.0.0.1).
       mqttClient = mqtt.connect(`mqtt://${internalBrokerHost(bindHost)}:${config.mqttPort}`, {
         reconnectPeriod: 1000,
@@ -742,11 +722,13 @@ if (!isProduction) {
   // Debug endpoint to check database status
   app.get('/api/debug/db-status', async (req, res) => {
     try {
-      const dbName = mongoose.connection.db.databaseName;
-      const collections = await mongoose.connection.db.listCollections().toArray();
+      const db = mongoose.connection.db;
+      if (!db) return res.status(503).json({ error: 'Database not connected' });
+      const dbName = db.databaseName;
+      const collections = await db.listCollections().toArray();
       const stats: any = { connected: mongoose.connection.readyState === 1, databaseName: dbName, collections: [] };
       for (const col of collections) {
-        const count = await mongoose.connection.db.collection(col.name).countDocuments();
+        const count = await db.collection(col.name).countDocuments();
         stats.collections.push({ name: col.name, count });
       }
       res.json(stats);
@@ -809,7 +791,28 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 // ===== SERVER STARTUP =====
 // ============================================================
 
+/** Pub/sub connections of the Socket.IO Redis adapter (closed on shutdown). */
+const redisAdapterClients: RedisClient[] = [];
+
 async function startServer() {
+  // Optional Redis (REDIS_URL): shared rate limits, pairing codes, sweep leader lock, and Socket.IO
+  // rooms across instances. Without it everything runs in memory (single instance, local dev).
+  const redis = await initRedis();
+  if (redis) {
+    try {
+      const pub = redis.duplicate();
+      const sub = redis.duplicate();
+      pub.on('error', () => undefined);   // errors are reported once by the main client
+      sub.on('error', () => undefined);
+      await Promise.all([pub.connect(), sub.connect()]);
+      redisAdapterClients.push(pub, sub);
+      io.adapter(createAdapter(pub, sub));
+      console.log('[Redis] Socket.IO Redis adapter enabled (rooms span every backend instance)');
+    } catch (err) {
+      console.error('[Redis] Socket.IO adapter not enabled (single-instance rooms):', (err as Error).message);
+    }
+  }
+
   // Connect to MongoDB first
   try {
     console.log('Connecting to MongoDB...');
@@ -828,6 +831,19 @@ async function startServer() {
       console.log(`[DeviceData] Retention: ${days > 0 ? `${days} days` : 'disabled (kept forever)'} (${retention})`);
     } catch (err) {
       console.error('[DeviceData] Could not check the retention index:', err);
+    }
+    // Audit M9: the same for ActivityLog / ControllerCommand / Alarm / GroundTelemetry (utils/retention.ts).
+    for (const [spec, model] of [
+      [RETENTION.activityLog, ActivityLog], [RETENTION.controllerCommand, ControllerCommand],
+      [RETENTION.alarm, Alarm], [RETENTION.groundTelemetry, GroundTelemetryModel],
+    ] as const) {
+      try {
+        const days = retentionDays(spec);
+        const result = await syncTtlIndex((model as any).collection, mongoose.connection.db as any, spec);
+        console.log(`[${spec.label}] Retention: ${days > 0 ? `${days} days` : 'disabled (kept forever)'} (${result})`);
+      } catch (err) {
+        console.error(`[${spec.label}] Could not check the retention index:`, err);
+      }
     }
     console.log('Connected to MongoDB');
     // SEC-14: the system configuration document is created here, never by the public GET.
@@ -897,6 +913,11 @@ connectGsmMqtt();
 console.log('[GSM] Separate MQTT service initialized');
 
   // Ground Monitoring (GLT500T controllers) on the private HiveMQ Cloud broker: GROUND_MQTT_* env.
+  // The site registry (allowlist + per-customer ownership) is loaded first and refreshed every minute
+  // (and at once on every /api/ground-monitoring/sites write).
+  const registered = await syncGroundSiteRegistry(groundMonitoringService);
+  console.log(`[Ground MQTT] Site registry: ${registered ?? 'unavailable'} enabled site(s); unregistered sites are ${groundMonitoringService.requireRegistered ? 'DROPPED (GROUND_REQUIRE_REGISTERED_SITES=true)' : 'accepted (GROUND_REQUIRE_REGISTERED_SITES=false)'}`);
+  intervals.push(setInterval(() => { void syncGroundSiteRegistry(groundMonitoringService); }, 60_000));
   groundMonitoringService.start({
     emit: (room, event, data) => { io.to(room).emit(event, data); },
     audit: logActivity,
@@ -926,10 +947,14 @@ console.log('[GSM] Separate MQTT service initialized');
     console.warn('[TTN] Error connecting MQTT on startup:', err);
   }
 
-  // Background sweeps (all tracked in `intervals` for shutdown).
+  // Background sweeps (all tracked in `intervals` for shutdown). With Redis only the instance that
+  // holds the leader lock (SET NX PX, renewed every 15 s) runs them; without Redis this one does.
+  await sweepLeader.check();
+  intervals.push(setInterval(() => { void sweepLeader.check(); }, 15_000));
   const guarded = (name: string, fn: () => Promise<unknown>) => {
     let running = false;
     return () => {
+      if (!sweepLeader.isHeld) return;   // another instance runs the sweeps
       if (running) return;   // never overlap a slow sweep with the next tick
       running = true;
       fn().catch((err) => console.error(`[${name}] sweep error:`, err)).finally(() => { running = false; });
@@ -1010,6 +1035,12 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
     if (mqttTlsServer) await withTimeout('MQTT TLS listener', new Promise<void>((resolve) => mqttTlsServer!.close(() => resolve())));
     if (aedes) await withTimeout('MQTT broker', new Promise<void>((resolve) => aedes!.close(() => resolve())));
   }
+
+  await withTimeout('Redis', (async () => {
+    await sweepLeader.release();
+    for (const c of redisAdapterClients.splice(0)) { try { if (c.isOpen) await c.quit(); } catch { /* closing anyway */ } }
+    await closeRedis();
+  })());
 
   await withTimeout('MongoDB', mongoose.connection.close());
   console.log('MongoDB connection closed');

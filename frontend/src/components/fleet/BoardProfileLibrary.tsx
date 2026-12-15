@@ -1,16 +1,22 @@
 'use client';
 
 /**
- * SCADA › Provisioning › Board Pinout Library. Versioned ESP32 board profiles: everyone sees them;
- * engineers / admins create, edit (pins only while unused), clone a new hardware revision,
- * archive and delete. Pin problems (flash GPIO 6–11, input-only 34–39 as outputs, duplicates,
- * non-DAC AO …) are highlighted live; the server validates again and computes the pinoutHash.
+ * SCADA › Provisioning › Board Pinout Library. Versioned board profiles, each an MCU and a 4G module
+ * from the 10 × 10 catalog (lib/hardwareCatalog.ts): everyone sees them; engineers / admins create,
+ * edit (MCU, module and pins only while unused), clone a new hardware revision, archive and delete.
+ * Pin problems are checked live with the selected MCU's rules (ESP32 flash GPIO 6–11 and input-only
+ * 34–39, ATmega328P D0/D1 serial, PWM-only AO, Mega / STM32 hardware UARTs …); the server
+ * validates again and computes the pinoutHash. Pins can be typed as numbers or names (D7, A0, PA9).
  */
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { AlertTriangle, Archive, CircuitBoard, Copy, FileCode2, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Star, Trash2, X } from 'lucide-react';
 import {
-  BoardPins, BoardProfileView, HW_REVISION_PATTERN, PROFILE_CODE_PATTERN, PinIssue, TEMPLATE_PINS, issuesByField, pickProfile, shortHash, validatePins,
+  BoardPins, BoardProfileView, HW_REVISION_PATTERN, PROFILE_CODE_PATTERN, PinIssue, TEMPLATE_PINS, issuesByField, pickProfile, shortHash, templatePinsFor, validatePins,
 } from '@/lib/boardProfiles';
+import {
+  DEFAULT_MCU, DEFAULT_MODEM, MCU_CATALOG, MCU_IDS, MODEM_CATALOG, MODEM_IDS, parsePin, pinLabel,
+} from '@/lib/hardwareCatalog';
+import type { McuId, ModemId } from '@/lib/hardwareCatalog';
 import { cloneBoardProfileApi, createBoardProfileApi, deleteBoardProfileApi, listBoardProfilesApi, updateBoardProfileApi } from '@/lib/provisioningApi';
 import { ConfigHCard } from './ConfigHCard';
 
@@ -20,23 +26,27 @@ const btn = 'inline-flex items-center gap-1 px-2 py-1 text-xs rounded-lg border 
 type Editor = { mode: 'create' } | { mode: 'edit'; profile: BoardProfileView } | { mode: 'clone'; profile: BoardProfileView };
 const clonePins = (p: BoardPins): BoardPins => JSON.parse(JSON.stringify(p));
 
-function GpioInput({ value, onChange, issues, disabled, label }: { value: number | null | undefined; onChange: (v: number | null) => void; issues?: PinIssue[]; disabled?: boolean; label: string }) {
+/** Pin field: a number or a pin name for the MCU (D7, A0, PA9, GP16); the resolved name is shown under it. */
+function GpioInput({ value, onChange, issues, disabled, label, mcu }: { value: number | null | undefined; onChange: (v: number | null) => void; issues?: PinIssue[]; disabled?: boolean; label: string; mcu: McuId }) {
   const [text, setText] = useState(value === null || value === undefined ? '' : String(value));
-  useEffect(() => { setText(value === null || value === undefined ? '' : String(value)); }, [value]);
+  useEffect(() => { setText((t) => (value === null || value === undefined ? '' : parsePin(mcu, t) === value ? t : String(value))); }, [value, mcu]);
+  const named = typeof value === 'number' && Number.isInteger(value) ? pinLabel(mcu, value) : null;
   return (
     <span className="block min-w-0">
       <input
-        aria-label={label} className={`${inputCls} font-mono tabular-nums`} inputMode="numeric" value={text} disabled={disabled}
-        aria-invalid={!!issues?.length} title={issues?.map((i) => i.message).join('\n')}
-        // Non-numbers stay NaN so the live validation flags them (GPIO_INVALID).
-        onChange={(e) => { setText(e.target.value); onChange(e.target.value.trim() === '' ? null : Number(e.target.value)); }}
+        aria-label={label} className={`${inputCls} font-mono tabular-nums`} value={text} disabled={disabled}
+        aria-invalid={!!issues?.length} title={[named, ...(issues?.map((i) => i.message) ?? [])].filter(Boolean).join('\n')}
+        // Unknown names stay NaN so the live validation flags them (GPIO_INVALID).
+        onChange={(e) => { setText(e.target.value); onChange(e.target.value.trim() === '' ? null : parsePin(mcu, e.target.value)); }}
       />
+      {named && named !== `GPIO ${value}` && <span className="block text-[10px] text-muted-foreground font-mono">{named}</span>}
     </span>
   );
 }
 
-function PinEditor({ pins, setPins, readOnly }: { pins: BoardPins; setPins: (p: BoardPins) => void; readOnly: boolean }) {
-  const v = useMemo(() => validatePins(pins), [pins]);
+function PinEditor({ pins, setPins, readOnly, mcu, modem }: { pins: BoardPins; setPins: (p: BoardPins) => void; readOnly: boolean; mcu: McuId; modem: ModemId }) {
+  const v = useMemo(() => validatePins(pins, mcu), [pins, mcu]);
+  const spec = MCU_CATALOG[mcu];
   const byField = useMemo(() => issuesByField([...v.errors]), [v]);
   const set = (fn: (p: BoardPins) => void) => { const next = clonePins(pins); fn(next); setPins(next); };
   const row = 'grid grid-cols-[3.2rem_5rem_1fr] items-center gap-2';
@@ -48,7 +58,7 @@ function PinEditor({ pins, setPins, readOnly }: { pins: BoardPins; setPins: (p: 
           {pins.di.map((p, i) => (
             <div key={p.channel} className={row}>
               <span className="text-xs font-semibold text-muted-foreground">{p.channel}</span>
-              <GpioInput label={`${p.channel} GPIO`} value={p.gpio} issues={[...(byField[`di.${i}.gpio`] ?? [])]} disabled={readOnly} onChange={(g) => set((x) => { x.di[i].gpio = g as number; })} />
+              <GpioInput mcu={mcu} label={`${p.channel} GPIO`} value={p.gpio} issues={[...(byField[`di.${i}.gpio`] ?? [])]} disabled={readOnly} onChange={(g) => set((x) => { x.di[i].gpio = g as number; })} />
               <span className="flex flex-wrap items-center gap-2 text-[11px]">
                 <select aria-label={`${p.channel} pull`} className={`${inputCls} !w-auto !py-1 text-xs`} value={p.pullup ? 'up' : p.pulldown ? 'down' : 'none'} aria-invalid={!!byField[`di.${i}.gpio`]?.some((x) => x.code === 'NO_INTERNAL_PULL')}
                   onChange={(e) => set((x) => { x.di[i].pullup = e.target.value === 'up' || undefined; x.di[i].pulldown = e.target.value === 'down' || undefined; })}>
@@ -64,7 +74,7 @@ function PinEditor({ pins, setPins, readOnly }: { pins: BoardPins; setPins: (p: 
           {pins.do.map((p, i) => (
             <div key={p.channel} className={row}>
               <span className="text-xs font-semibold text-muted-foreground">{p.channel}</span>
-              <GpioInput label={`${p.channel} GPIO`} value={p.gpio} issues={byField[`do.${i}.gpio`]} disabled={readOnly} onChange={(g) => set((x) => { x.do[i].gpio = g as number; })} />
+              <GpioInput mcu={mcu} label={`${p.channel} GPIO`} value={p.gpio} issues={byField[`do.${i}.gpio`]} disabled={readOnly} onChange={(g) => set((x) => { x.do[i].gpio = g as number; })} />
               <label className="inline-flex items-center gap-1 text-[11px]"><input type="checkbox" checked={!!p.activeLow} onChange={(e) => set((x) => { x.do[i].activeLow = e.target.checked || undefined; })} />active LOW</label>
             </div>
           ))}
@@ -74,24 +84,24 @@ function PinEditor({ pins, setPins, readOnly }: { pins: BoardPins; setPins: (p: 
           {pins.ai.map((p, i) => (
             <div key={p.channel} className={row}>
               <span className="text-xs font-semibold text-muted-foreground">{p.channel}</span>
-              <GpioInput label={`${p.channel} GPIO`} value={p.gpio} issues={byField[`ai.${i}.gpio`]} disabled={readOnly} onChange={(g) => set((x) => { x.ai[i].gpio = g as number; })} />
+              <GpioInput mcu={mcu} label={`${p.channel} GPIO`} value={p.gpio} issues={byField[`ai.${i}.gpio`]} disabled={readOnly} onChange={(g) => set((x) => { x.ai[i].gpio = g as number; })} />
               <span className="text-[11px]">ADC</span>
             </div>
           ))}
           {pins.ao.map((p, i) => (
             <div key={p.channel} className={row}>
               <span className="text-xs font-semibold text-muted-foreground">{p.channel}</span>
-              <GpioInput label={`${p.channel} GPIO`} value={p.gpio} issues={byField[`ao.${i}.gpio`]} disabled={readOnly} onChange={(g) => set((x) => { x.ao[i].gpio = g as number; })} />
-              <span className="text-[11px]">DAC (25 / 26)</span>
+              <GpioInput mcu={mcu} label={`${p.channel} GPIO`} value={p.gpio} issues={byField[`ao.${i}.gpio`]} disabled={readOnly} onChange={(g) => set((x) => { x.ao[i].gpio = g as number; })} />
+              <span className="text-[11px]">{spec.ao.kind === 'dac' ? 'DAC' : 'PWM'}</span>
             </div>
           ))}
         </fieldset>
         <fieldset className="rounded-xl border border-border/40 p-3 space-y-1.5" disabled={readOnly}>
-          <legend className="px-1 text-xs font-semibold">EC200U-CN modem</legend>
+          <legend className="px-1 text-xs font-semibold">{MODEM_CATALOG[modem].name} modem</legend>
           {([['rxGpio', 'RX (← modem TX)'], ['txGpio', 'TX (→ modem RX)'], ['pwrKeyGpio', 'PWRKEY (optional)'], ['statusGpio', 'STATUS (optional)']] as const).map(([k, label]) => (
             <div key={k} className={row}>
               <span className="text-[11px] font-semibold text-muted-foreground col-span-1">{k.replace('Gpio', '').toUpperCase()}</span>
-              <GpioInput label={label} value={pins.modem[k]} issues={byField[`modem.${k}`]} disabled={readOnly} onChange={(g) => set((x) => { (x.modem as any)[k] = g; })} />
+              <GpioInput mcu={mcu} label={label} value={pins.modem[k]} issues={byField[`modem.${k}`]} disabled={readOnly} onChange={(g) => set((x) => { (x.modem as any)[k] = g; })} />
               <span className="text-[11px]">{label}</span>
             </div>
           ))}
@@ -120,10 +130,20 @@ function ProfileEditor({ editor, onClose, onSaved }: { editor: Editor; onClose: 
   const [description, setDescription] = useState(src?.description ?? '');
   const [isDefault, setIsDefault] = useState(editor.mode === 'edit' ? src!.isDefault : false);
   const [pins, setPins] = useState<BoardPins>(clonePins(src?.pins ?? TEMPLATE_PINS));
+  const [mcu, setMcu] = useState<McuId>(src?.mcu ?? DEFAULT_MCU);
+  const [modem, setModem] = useState<ModemId>(src?.modem ?? DEFAULT_MODEM);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inUse = editor.mode === 'edit' && (src?.controllers ?? 0) > 0;
-  const pinErrors = validatePins(pins).errors.length;
+  const pinErrors = validatePins(pins, mcu).errors.length;
+  const spec = MCU_CATALOG[mcu];
+  const template = templatePinsFor(mcu);
+  const changeMcu = (next: McuId) => {
+    setMcu(next);
+    // A new profile starts from the MCU's reference map when there is one.
+    const t = templatePinsFor(next);
+    if (editor.mode === 'create' && t) setPins(clonePins(t));
+  };
   const codeOk = editor.mode !== 'create' || PROFILE_CODE_PATTERN.test(code.trim().toUpperCase());
   const revOk = editor.mode === 'edit' || HW_REVISION_PATTERN.test(rev.trim());
 
@@ -132,10 +152,10 @@ function ProfileEditor({ editor, onClose, onSaved }: { editor: Editor; onClose: 
     if (!codeOk || !revOk || !name.trim() && editor.mode !== 'clone' || pinErrors) { setError('Fix the highlighted fields first.'); return; }
     setBusy(true);
     const r = editor.mode === 'create'
-      ? await createBoardProfileApi({ code: code.trim().toUpperCase(), hardwareRevision: rev.trim(), name: name.trim(), description: description.trim() || undefined, isDefault, pins })
+      ? await createBoardProfileApi({ code: code.trim().toUpperCase(), hardwareRevision: rev.trim(), name: name.trim(), mcu, modem, description: description.trim() || undefined, isDefault, pins })
       : editor.mode === 'clone'
-        ? await cloneBoardProfileApi(src!.id, { hardwareRevision: rev.trim(), ...(name.trim() ? { name: name.trim() } : {}), pins })
-        : await updateBoardProfileApi(src!.id, { name: name.trim(), description: description.trim(), isDefault, ...(inUse ? {} : { pins }) });
+        ? await cloneBoardProfileApi(src!.id, { hardwareRevision: rev.trim(), ...(name.trim() ? { name: name.trim() } : {}), mcu, modem, pins })
+        : await updateBoardProfileApi(src!.id, { name: name.trim(), description: description.trim(), isDefault, ...(inUse ? {} : { mcu, modem, pins }) });
     setBusy(false);
     if (!r.ok) { setError(r.message); return; }
     onSaved(editor.mode === 'clone' ? `Created ${src!.code} ${rev.trim()}.` : editor.mode === 'create' ? `Created ${code.trim().toUpperCase()} ${rev.trim()}.` : 'Profile updated.');
@@ -165,13 +185,31 @@ function ProfileEditor({ editor, onClose, onSaved }: { editor: Editor; onClose: 
             <label className="inline-flex items-center gap-2 text-sm self-end pb-1.5"><input type="checkbox" checked={isDefault} onChange={(e) => setIsDefault(e.target.checked)} />Default profile</label>
           )}
         </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label className="block"><span className="block text-[11px] text-muted-foreground mb-0.5">MCU</span>
+            <select aria-label="MCU" className={inputCls} value={mcu} disabled={inUse} onChange={(e) => changeMcu(e.target.value as McuId)}>
+              {MCU_IDS.map((id) => <option key={id} value={id}>{MCU_CATALOG[id].name}{MCU_CATALOG[id].library === 'experimental' ? ' — experimental' : ''}</option>)}
+            </select></label>
+          <label className="block"><span className="block text-[11px] text-muted-foreground mb-0.5">4G module</span>
+            <select aria-label="4G module" className={inputCls} value={modem} disabled={inUse} onChange={(e) => setModem(e.target.value as ModemId)}>
+              {MODEM_IDS.map((id) => <option key={id} value={id}>{MODEM_CATALOG[id].name} ({MODEM_CATALOG[id].lteCategory})</option>)}
+            </select></label>
+          <p className="sm:col-span-2 text-[11px] text-muted-foreground" data-testid="mcu-summary">
+            {spec.family.toUpperCase()} · {spec.logicVolts} V logic · storage {spec.storage.toUpperCase()} · FQBN <span className="font-mono">{spec.fqbn}</span> ·{' '}
+            {spec.hasWifiMac ? 'bootstrap identity: MAC + IMEI' : 'no Wi-Fi MAC — bootstrap identity: IMEI + ICCID'}
+            {[...spec.notes, ...MODEM_CATALOG[modem].notes].map((n) => <span key={n} className="block">{n}</span>)}
+            {template && !inUse && (
+              <button type="button" onClick={() => setPins(clonePins(template))} className="mt-1 underline underline-offset-2">Load the {spec.id} reference pin map</button>
+            )}
+          </p>
+        </div>
         {inUse && (
           <p className="flex items-start gap-2 text-xs text-amber-800 dark:text-amber-300 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2">
             <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
-            {src!.controllers} controller{src!.controllers === 1 ? ' uses' : 's use'} this revision, so its pins are locked. Clone it to a new hardware revision to change pins.
+            {src!.controllers} controller{src!.controllers === 1 ? ' uses' : 's use'} this revision, so its MCU, 4G module and pins are locked. Clone it to a new hardware revision to change them.
           </p>
         )}
-        <PinEditor pins={pins} setPins={setPins} readOnly={inUse} />
+        <PinEditor pins={pins} setPins={setPins} readOnly={inUse} mcu={mcu} modem={modem} />
         {error && <p role="alert" className="text-sm text-red-700 dark:text-red-400">{error}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} disabled={busy} className="px-4 py-2 text-sm rounded-xl border border-border/50">Cancel</button>
@@ -229,9 +267,14 @@ export function BoardProfileLibrary({ canManage }: { canManage: boolean }) {
                     {p.status === 'archived' && <span className="text-[11px] uppercase text-muted-foreground">archived</span>}
                   </p>
                   <p className="text-xs text-muted-foreground">{p.name}</p>
+                  <p className="flex flex-wrap gap-1.5 mt-0.5 text-[11px]">
+                    <span className="px-1.5 py-0.5 rounded-md border border-border/50">MCU {MCU_CATALOG[p.mcu].name}</span>
+                    <span className="px-1.5 py-0.5 rounded-md border border-border/50">4G {MODEM_CATALOG[p.modem].name}</span>
+                    {!p.hasWifiMac && <span className="px-1.5 py-0.5 rounded-md border border-sky-500/30 text-sky-700 dark:text-sky-300">IMEI + ICCID identity</span>}
+                  </p>
                   <p className="text-[11px] text-muted-foreground mt-0.5">
                     Pinout <span className="font-mono text-foreground" title={p.pinoutHash}>{shortHash(p.pinoutHash)}</span>
-                    {' · '}DI {p.pins.di.map((x) => x.gpio).join('/')} · DO {p.pins.do.map((x) => x.gpio).join('/')} · AI {p.pins.ai.map((x) => x.gpio).join('/')} · AO {p.pins.ao.map((x) => x.gpio).join('/')} · UART {p.pins.modem.rxGpio}/{p.pins.modem.txGpio}
+                    {' · '}DI {p.pins.di.map((x) => pinLabel(p.mcu, x.gpio)).join('/')} · DO {p.pins.do.map((x) => pinLabel(p.mcu, x.gpio)).join('/')} · AI {p.pins.ai.map((x) => pinLabel(p.mcu, x.gpio)).join('/')} · AO {p.pins.ao.map((x) => pinLabel(p.mcu, x.gpio)).join('/')} · UART {pinLabel(p.mcu, p.pins.modem.rxGpio)}/{pinLabel(p.mcu, p.pins.modem.txGpio)}
                     {' · '}{p.controllers ?? 0} controller{p.controllers === 1 ? '' : 's'}
                   </p>
                   {p.warnings.length > 0 && <p className="text-[11px] text-amber-700 dark:text-amber-400">{p.warnings.length} warning{p.warnings.length === 1 ? '' : 's'}: {p.warnings[0].message}</p>}

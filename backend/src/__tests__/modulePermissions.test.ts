@@ -74,8 +74,8 @@ let server: http.Server;
 let base = '';
 
 /** Run the real User pre-save middleware (defaults, password hashing) without a database. */
-const runPreSave = (doc: any) => new Promise<void>((resolve, reject) =>
-  (User.schema as any).s.hooks.execPre('save', doc, [{}], (err?: Error) => (err ? reject(err) : resolve())));
+// Mongoose 9 (Kareem 3): execPre returns a promise; the old callback form is never called.
+const runPreSave = async (doc: any): Promise<void> => { await (User.schema as any).s.hooks.execPre('save', doc, [{}]); };
 
 const mkUser = async (role: string, extra: Record<string, unknown> = {}) => {
   const doc = await seed(users, {

@@ -60,7 +60,12 @@ async function post(path: string, body: unknown, headers: Record<string, string>
   const res = await fetch(`${base}${path}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
   });
-  return { status: res.status, json: await res.json().catch(() => undefined) as any };
+  return { status: res.status, json: await res.json().catch(() => undefined) as any, cookie: refreshCookieOf(res) };
+}
+/** The refresh token the response set in the httpOnly cookie ('' = cleared, null = not set). */
+function refreshCookieOf(res: Response): string | null {
+  const c = res.headers.getSetCookie().find((v) => v.startsWith('spaceiot_rt='));
+  return c === undefined ? null : decodeURIComponent(c.split(';')[0].slice('spaceiot_rt='.length));
 }
 const stored = (user: any): string[] => user.refreshTokens.map((t: any) => t.token);
 const logoutLogs = (user: any) => logs.docs.filter((l) => l.action === 'LOGOUT' && String(l.user) === String(user._id));
@@ -93,9 +98,12 @@ describe('P0-2 — POST /api/auth/refresh', () => {
 
     // Rotated tokens: a new access token and a new refresh token, both for this user.
     assert.equal(verifyAccessToken(r.json.token).userId, String(user._id));
-    assert.notEqual(r.json.refreshToken, oldRefresh);
-    assert.equal(verifyRefreshToken(r.json.refreshToken).userId, String(user._id));
-    assert.ok(stored(user).includes(hash(r.json.refreshToken)), 'new refresh token stored (hashed)');
+    assert.equal(r.json.refreshToken, undefined, 'M1: the refresh token is only in the httpOnly cookie');
+    const newRefresh = r.cookie!;
+    assert.ok(newRefresh);
+    assert.notEqual(newRefresh, oldRefresh);
+    assert.equal(verifyRefreshToken(newRefresh).userId, String(user._id));
+    assert.ok(stored(user).includes(hash(newRefresh)), 'new refresh token stored (hashed)');
     assert.ok(!stored(user).includes(hash(oldRefresh)), 'old refresh token removed');
 
     // The user payload: what the frontend stores, so a refresh never leaves user = "undefined".
@@ -108,7 +116,7 @@ describe('P0-2 — POST /api/auth/refresh', () => {
     assert.deepEqual(u.subpagePermissions, []);
     for (const secret of ['password', 'refreshTokens', 'twoFactorSecret']) assert.ok(!(secret in u), `${secret} not sent`);
     const text = JSON.stringify(u);
-    for (const leak of ['hashed-password-never-sent', 'totp-secret-never-sent', hash(r.json.refreshToken)]) assert.ok(!text.includes(leak));
+    for (const leak of ['hashed-password-never-sent', 'totp-secret-never-sent', hash(newRefresh)]) assert.ok(!text.includes(leak));
 
     // Same object GET /me returns for the new access token.
     const me = await fetch(`${base}/api/auth/me`, { headers: { Authorization: `Bearer ${r.json.token}` } });

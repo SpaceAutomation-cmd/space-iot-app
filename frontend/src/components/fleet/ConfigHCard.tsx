@@ -1,7 +1,10 @@
 'use client';
 
 /**
- * "ESP32 + EC200U-CN 4G — Sketch Configuration (config.h)" card. Same look as the Wi-Fi device
+ * "<MCU> + <4G module> — Sketch Configuration (config.h)" card. The MCU and module come from the
+ * board profile (shown as locked selectors; change them by creating a new hardware revision;
+ * hideHardware drops them where the page already has its own MCU / 4G module selectors). When the
+ * firmware is a generated starter sketch (sketch="<name>"), the save hint points at that folder. Same look as the Wi-Fi device
  * sketch card (AddDeviceModal), on an always-dark code surface. Secrets (one-time MQTT password,
  * provisioning token) are masked on screen until revealed; Copy and Download always contain the
  * real values. Nothing here is stored anywhere — the text lives only in this component.
@@ -9,9 +12,10 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, Check, Copy, Download, Eye, EyeOff } from 'lucide-react';
 import {
-  CONFIG_H_FILENAME, ConfigHInput, CodeToken, FIRMWARE_SKETCH_DIR, FIRMWARE_SKETCH_FILE, TokenKind, configHDownload, generateConfigH, hasPlaceholders,
+  CONFIG_H_FILENAME, ConfigHInput, CodeToken, TokenKind, configHDownload, firmwareTarget, generateConfigH, hasPlaceholders,
   shortHash, tokenizeConfigLine,
 } from '@/lib/boardProfiles';
+import { MCU_CATALOG, MCU_IDS, MODEM_CATALOG, MODEM_IDS, mcuSpec, modemSpec } from '@/lib/hardwareCatalog';
 
 const TOKEN_CLS: Record<TokenKind, string> = {
   comment: 'text-slate-500',
@@ -26,7 +30,7 @@ const TOKEN_CLS: Record<TokenKind, string> = {
 const mask = (v: string | null | undefined) => (v ? '*'.repeat(Math.min(Math.max(v.length, 8), 24)) : v);
 
 /** The download is always named exactly config.h — the sketch includes it by that name. */
-export function ConfigHCard({ input, compact = false }: { input: ConfigHInput; compact?: boolean }) {
+export function ConfigHCard({ input, compact = false, hideHardware = false, sketch }: { input: ConfigHInput; compact?: boolean; hideHardware?: boolean; sketch?: string }) {
   const [revealed, setRevealed] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -38,6 +42,9 @@ export function ConfigHCard({ input, compact = false }: { input: ConfigHInput; c
   );
   const lines = useMemo(() => shown.trimEnd().split('\n').map(tokenizeConfigLine), [shown]);
   const placeholders = hasPlaceholders(full);
+  const mcu = mcuSpec(input.profile.mcu);
+  const modem = modemSpec(input.profile.modem);
+  const target = sketch ? { dir: sketch, file: `${sketch}.ino`, library: true } : firmwareTarget(mcu.id, modem.id);
 
   const copy = async () => {
     setError(null);
@@ -65,7 +72,7 @@ export function ConfigHCard({ input, compact = false }: { input: ConfigHInput; c
     <section className="rounded-xl bg-sky-500/5 border border-sky-500/20 px-3 py-3 text-xs text-muted-foreground space-y-2" aria-label="Sketch configuration (config.h)">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="font-semibold text-sky-700 dark:text-sky-400 flex items-center gap-1.5">
-          📶 ESP32 + EC200U-CN 4G — Sketch Configuration (<code className="font-mono">config.h</code>)
+          📶 {mcu.id} + {modem.id} 4G — Sketch Configuration (<code className="font-mono">config.h</code>)
         </p>
         <div className="flex items-center gap-1.5">
           {hasSecret && (
@@ -81,10 +88,28 @@ export function ConfigHCard({ input, compact = false }: { input: ConfigHInput; c
           </button>
         </div>
       </div>
+      {!hideHardware && <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" data-testid="config-h-hardware">
+        <label className="block"><span className="block text-[11px] mb-0.5">MCU</span>
+          <select aria-label="MCU" value={mcu.id} disabled title="Set by the board profile" className="w-full px-2 py-1 text-xs rounded-lg bg-card/80 border border-border/50 disabled:opacity-80 dark:[color-scheme:dark]">
+            {MCU_IDS.map((id) => <option key={id} value={id}>{MCU_CATALOG[id].name}</option>)}
+          </select></label>
+        <label className="block"><span className="block text-[11px] mb-0.5">4G module</span>
+          <select aria-label="4G module" value={modem.id} disabled title="Set by the board profile" className="w-full px-2 py-1 text-xs rounded-lg bg-card/80 border border-border/50 disabled:opacity-80 dark:[color-scheme:dark]">
+            {MODEM_IDS.map((id) => <option key={id} value={id}>{MODEM_CATALOG[id].name}</option>)}
+          </select></label>
+        <p className="sm:col-span-2 text-[11px]">Set by the board profile; clone a new hardware revision to change them.</p>
+      </div>}
       <p className="text-[11px]" data-testid="config-h-save-hint">
-        Save directly into <code className="font-mono text-foreground">{FIRMWARE_SKETCH_DIR}/{CONFIG_H_FILENAME}</code> and open{' '}
-        <code className="font-mono text-foreground">{FIRMWARE_SKETCH_FILE}</code> in Arduino IDE.
+        Save directly into <code className="font-mono text-foreground">{target.dir}/{CONFIG_H_FILENAME}</code> and open{' '}
+        <code className="font-mono text-foreground">{target.file}</code> in Arduino IDE.
+        {target.library && <> Install <code className="font-mono text-foreground">firmware/libraries/SpaceIoT</code> into your Arduino libraries folder first.</>}
       </p>
+      {modem.notes.map((note) => (
+        <p key={note} className="flex items-start gap-1.5 text-amber-700 dark:text-amber-400" data-testid="modem-note">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+          {modem.name}: {note}
+        </p>
+      ))}
       <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px]">
         <span>Board <span className="font-mono text-foreground">{input.profile.code} {input.profile.hardwareRevision}</span></span>
         <span>Pinout hash <span className="font-mono text-foreground" title={input.profile.pinoutHash}>{shortHash(input.profile.pinoutHash)}</span></span>

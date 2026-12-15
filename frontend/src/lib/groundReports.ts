@@ -65,6 +65,8 @@ export function groundReportQuery(r: GroundReportRequest): string {
 export interface GroundSite {
   siteTopic: string;
   siteId: string;
+  /** Registered name (GroundSite.displayName); '' when unnamed. */
+  displayName: string;
   lastSeenAt: string | null;
   live: boolean;
   hasHistory: boolean;
@@ -84,6 +86,7 @@ export function parseGroundSites(body: unknown): GroundSite[] {
     out.push({
       siteTopic: x.siteTopic,
       siteId: x.siteId.slice(0, 64),
+      displayName: typeof x.displayName === 'string' ? x.displayName.trim().slice(0, 120) : '',
       lastSeenAt: typeof x.lastSeenAt === 'string' && !Number.isNaN(Date.parse(x.lastSeenAt)) ? x.lastSeenAt : null,
       live: x.live === true,
       hasHistory: x.hasHistory !== false,
@@ -92,10 +95,14 @@ export function parseGroundSites(body: unknown): GroundSite[] {
   return out;
 }
 
-/** Dropdown text: "bw3 · live" / "old-well · last seen 2026-12-12 09:10". */
+/**
+ * Dropdown text: "bw3 · live" / "old-well · last seen 2026-12-12 09:10"; a registered name leads:
+ * "Village Well 3 (bw3) · live".
+ */
 export function groundSiteLabel(s: GroundSite, format: (iso: string) => string = (iso) => new Date(iso).toLocaleString()): string {
-  if (s.live) return `${s.siteId} · live`;
-  return s.lastSeenAt ? `${s.siteId} · last seen ${format(s.lastSeenAt)}` : s.siteId;
+  const name = s.displayName && s.displayName !== s.siteId ? `${s.displayName} (${s.siteId})` : s.siteId;
+  if (s.live) return `${name} · live`;
+  return s.lastSeenAt ? `${name} · last seen ${format(s.lastSeenAt)}` : name;
 }
 
 export interface GroundSummary {

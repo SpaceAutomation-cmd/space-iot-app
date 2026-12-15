@@ -240,7 +240,8 @@ describe('every SCADA screen is behind its module', () => {
       assert.match(sidebar, new RegExp(`href: '${href}', icon: \\w+, permission: 'scada', module: '${module.replace('.', '\\.')}' \\}`), `sidebar ${href}`);
       assert.match(topbar, new RegExp(`href: '${href}',\\n\\s+label: '[^']+',\\n\\s+icon: \\w+,\\n\\s+permission: 'scada',\\n\\s+module: '${module.replace('.', '\\.')}',`), `command palette ${href}`);
     }
-    assert.match(sidebar, /const canSee = \(i: NavEntry\) => \(i\.module \? canAccessModule\(i\.module\) : hasPermission\(i\.permission\)\)/);
+    // A single-module entry needs that module; an overview entry (SLD, GIS map) the page plus ANY of its modules.
+    assert.match(sidebar, /const canSee = \(i: NavEntry\) => \(i\.module \? canAccessModule\(i\.module\)\n\s+: i\.anyModule \? hasPermission\(i\.permission\) && i\.anyModule\.some\(\(m\) => canAccessModule\(m\)\)\n\s+: hasPermission\(i\.permission\)\);/);
     assert.match(topbar, /link\.module \? canAccessModule\(link\.module\) : \(!link\.permission \|\| hasPermission\(link\.permission\)\)/);
   });
 

@@ -8,8 +8,11 @@
  *   4G controller exports (CSV / Excel 20,000, PDF 2,000, JSON preview 100). A period with more
  *   readings than an export's cap is DOWNSAMPLED evenly (every k-th reading, the last one always
  *   kept), and the report says so in its notes; the JSON preview shows the first 100 rows.
- * - A period holding more than GROUND_MAX_SCAN readings is refused (choose a shorter period), so a
- *   report never loads an unbounded amount of data.
+ * - A period holding more than GROUND_MAX_SCAN readings is refused (choose a shorter period).
+ * - Memory stays bounded (audit M8): the summary is ONE MongoDB $match + $group aggregation plus an
+ *   index-backed fault count, and rows are read with a field projection + lean(), either a capped
+ *   find (fits the cap) or a streamed cursor keeping every k-th reading. Full documents are never
+ *   loaded into an array.
  */
 import { GroundTelemetry, IGroundTelemetry } from '../../models/GroundTelemetry';
 import { MAX_PDF_ROWS, MAX_ROWS } from './controllerReports';
@@ -27,14 +30,14 @@ export const GROUND_REPORT_FORMATS = Object.keys(GROUND_ROW_LIMITS) as GroundRep
 export const GROUND_COLUMNS: ReportColumn[] = [
   { label: 'Timestamp' },
   { label: 'Site ID' },
-  { label: 'Water Level (m BGL)', kind: 'number' },
-  { label: 'Water Column Depth (m)', kind: 'number' },
-  { label: 'Temperature (°C)', kind: 'number' },
-  { label: 'Level Voltage (V)', kind: 'number' },
-  { label: 'Temp Voltage (V)', kind: 'number' },
-  { label: 'Wire Length (m)', kind: 'number' },
-  { label: 'Correction (m)', kind: 'number' },
-  { label: 'Signal (CSQ)', kind: 'number' },
+  { label: 'Water Level (m BGL)', kind: 'number', short: 'Water Level (m BGL)' },
+  { label: 'Water Column Depth (m)', kind: 'number', short: 'Water Depth (m)' },
+  { label: 'Temperature (°C)', kind: 'number', short: 'Temp (°C)' },
+  { label: 'Level Voltage (V)', kind: 'number', short: 'Level Volt (V)' },
+  { label: 'Temp Voltage (V)', kind: 'number', short: 'Temp Volt (V)' },
+  { label: 'Wire Length (m)', kind: 'number', short: 'Wire (m)' },
+  { label: 'Correction (m)', kind: 'number', short: 'Corr. (m)' },
+  { label: 'Signal (CSQ)', kind: 'number', short: 'Signal (CSQ)' },
   { label: 'Level Status' },
   { label: 'Temp Status' },
   { label: 'Firmware' },
@@ -209,18 +212,102 @@ function row(d: IGroundTelemetry, tz: string): Cell[] {
   ];
 }
 
+/** Only the fields a report row needs (audit M8). */
+export const GROUND_ROW_PROJECTION = {
+  _id: 0, timestamp: 1, siteId: 1, waterLevelBglM: 1, depthM: 1, temperatureC: 1, levelVoltageV: 1,
+  temperatureVoltageV: 1, wireLengthM: 1, correctionM: 1, signalCsq: 1, levelStatus: 1, temperatureStatus: 1, fw: 1,
+} as const;
+
+/**
+ * isFaultStatus as a MongoDB query: a string with a non-space character that is not (trimmed,
+ * case-insensitive) ok / valid / normal / good. $regex never matches non-strings or missing fields.
+ */
+const FAULT_STATUS_QUERY = { $regex: '^(?!\\s*(?:ok|valid|normal|good)\\s*$)\\s*\\S', $options: 'i' };
+
+type GroundFilter = { siteTopic: string; timestamp: { $gte: Date; $lte: Date } };
+
+/** Summary of every reading in the period, computed in MongoDB (one $group + one indexed count). */
+export async function aggregateGroundSummary(filter: GroundFilter): Promise<GroundSummary> {
+  const [g] = await GroundTelemetry.aggregate([
+    { $match: filter },
+    {
+      $group: {
+        _id: null,
+        count: { $sum: 1 },
+        minBglM: { $min: '$waterLevelBglM' }, maxBglM: { $max: '$waterLevelBglM' }, avgBglM: { $avg: '$waterLevelBglM' },
+        minTempC: { $min: '$temperatureC' }, maxTempC: { $max: '$temperatureC' }, avgTempC: { $avg: '$temperatureC' },
+        avgCsq: { $avg: '$signalCsq' },
+        first: { $min: '$timestamp' }, last: { $max: '$timestamp' },
+      },
+    },
+  ]);
+  if (!g || !g.count) {
+    return {
+      count: 0, minBglM: null, maxBglM: null, avgBglM: null, minTempC: null, maxTempC: null, avgTempC: null,
+      avgCsq: null, faultCount: 0, firstTimestamp: null, lastTimestamp: null,
+    };
+  }
+  const faultCount = await GroundTelemetry.countDocuments({
+    ...filter,
+    $or: [{ levelStatus: FAULT_STATUS_QUERY }, { temperatureStatus: FAULT_STATUS_QUERY }],
+  });
+  const r = (v: unknown, d: number): number | null => (num(v) ? round(v, d) : null);
+  const iso = (v: unknown): string | null => {
+    const t = v instanceof Date || typeof v === 'string' ? new Date(v).getTime() : NaN;
+    return Number.isFinite(t) ? new Date(t).toISOString() : null;
+  };
+  return {
+    count: Number(g.count),
+    minBglM: r(g.minBglM, 3), maxBglM: r(g.maxBglM, 3), avgBglM: r(g.avgBglM, 3),
+    minTempC: r(g.minTempC, 2), maxTempC: r(g.maxTempC, 2), avgTempC: r(g.avgTempC, 2),
+    avgCsq: r(g.avgCsq, 1),
+    faultCount,
+    firstTimestamp: iso(g.first),
+    lastTimestamp: iso(g.last),
+  };
+}
+
+/**
+ * Stream rows and keep the same subset downsample() would (every k-th, the last always kept) for
+ * a period of `count` readings, holding at most `limit` rows in memory.
+ */
+export async function streamDownsample<T>(source: AsyncIterable<T>, count: number, limit: number): Promise<{ items: T[]; stride: number }> {
+  const stride = count <= limit ? 1 : Math.ceil(count / limit);
+  const out: T[] = [];
+  let i = 0;
+  let last: T | undefined;
+  let lastKept = false;
+  for await (const item of source) {
+    last = item;
+    lastKept = i % stride === 0 && out.length < limit;
+    if (lastKept) out.push(item);
+    i++;
+  }
+  if (last !== undefined && !lastKept) {
+    if (out.length >= limit) out[out.length - 1] = last;
+    else out.push(last);
+  }
+  return { items: out, stride };
+}
+
 export async function buildGroundReport(r: GroundReportRequest): Promise<GroundReport> {
-  const filter = { siteTopic: r.siteTopic, timestamp: { $gte: r.from, $lte: r.to } };
+  const filter: GroundFilter = { siteTopic: r.siteTopic, timestamp: { $gte: r.from, $lte: r.to } };
   const total = await GroundTelemetry.countDocuments(filter);
   if (total > GROUND_MAX_SCAN) {
     throw new GroundReportError('TOO_MANY_READINGS',
       `This period holds ${total.toLocaleString('en-US')} readings (more than ${GROUND_MAX_SCAN.toLocaleString('en-US')}). Choose a shorter period.`);
   }
-  const docs = await GroundTelemetry.find(filter).sort({ timestamp: 1 }).limit(GROUND_MAX_SCAN).lean() as unknown as IGroundTelemetry[];
-  const summary = summarizeGround(docs);
+  const summary = await aggregateGroundSummary(filter);
   const limit = GROUND_ROW_LIMITS[r.format];
+  const rowsQuery = () => GroundTelemetry.find(filter).sort({ timestamp: 1 }).select(GROUND_ROW_PROJECTION).lean();
   // The JSON preview lists the first rows; files are downsampled across the whole period.
-  const listed = r.format === 'json' ? { items: docs.slice(0, limit), stride: 1 } : downsample(docs, limit);
+  let listed: { items: IGroundTelemetry[]; stride: number };
+  if (r.format === 'json' || total <= limit) {
+    listed = { items: await rowsQuery().limit(limit) as unknown as IGroundTelemetry[], stride: 1 };
+  } else {
+    const cursor = rowsQuery().cursor({ batchSize: 1000 }) as unknown as AsyncIterable<IGroundTelemetry>;
+    listed = await streamDownsample(cursor, total, limit);
+  }
 
   const now = r.now ?? new Date();
   const zone = `${r.tz} (${zoneOffsetLabel(r.to, r.tz)})`;
@@ -240,10 +327,10 @@ export async function buildGroundReport(r: GroundReportRequest): Promise<GroundR
     ['First / last reading', summary.firstTimestamp ? `${zonedTime(summary.firstTimestamp, r.tz)} / ${zonedTime(summary.lastTimestamp, r.tz)}` : '—'],
   ];
   const notes: string[] = [];
-  if (!docs.length) notes.push('No readings were stored for this site in the selected period.');
+  if (!total) notes.push('No readings were stored for this site in the selected period.');
   if (listed.stride > 1) {
     notes.push(`Downsampled: 1 of every ${listed.stride} readings is listed `
-      + `(${listed.items.length.toLocaleString('en-US')} of ${docs.length.toLocaleString('en-US')}; limit ${limit.toLocaleString('en-US')} rows). `
+      + `(${listed.items.length.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}; limit ${limit.toLocaleString('en-US')} rows). `
       + 'The summary uses every reading. Choose a shorter period to list them all.');
   }
   notes.push('History is stored about once per minute per site, and at once on a sensor status change, a calibration change (cal_count) or a water-level move of 0.05 m or more.');
@@ -260,7 +347,7 @@ export async function buildGroundReport(r: GroundReportRequest): Promise<GroundR
       notes,
     },
     summary,
-    total: docs.length,
+    total,
     stride: listed.stride,
   };
 }

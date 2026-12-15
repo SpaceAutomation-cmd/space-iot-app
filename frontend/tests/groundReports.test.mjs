@@ -97,17 +97,19 @@ describe('groundwater report helpers', () => {
 
   test('sites and preview bodies are sanitised; KPI cards', () => {
     const sites = gr.parseGroundSites({ sites: [
-      { siteTopic: TOPIC, siteId: 'bw3', lastSeenAt: '2026-12-13T06:00:00.000Z', live: true, hasHistory: true },
-      { siteTopic: 'capuf/glt500t/old', siteId: 'old', lastSeenAt: 'not a date', live: false },
+      { siteTopic: TOPIC, siteId: 'bw3', displayName: ' Village Well 3 ', lastSeenAt: '2026-12-13T06:00:00.000Z', live: true, hasHistory: true },
+      { siteTopic: 'capuf/glt500t/old', siteId: 'old', displayName: 7, lastSeenAt: 'not a date', live: false },
       { siteTopic: 'capuf/glt500t/#', siteId: 'x' }, null, 'junk', { siteId: 'no-topic' },
     ] });
     assert.deepEqual(sites, [
-      { siteTopic: TOPIC, siteId: 'bw3', lastSeenAt: '2026-12-13T06:00:00.000Z', live: true, hasHistory: true },
-      { siteTopic: 'capuf/glt500t/old', siteId: 'old', lastSeenAt: null, live: false, hasHistory: true },
+      { siteTopic: TOPIC, siteId: 'bw3', displayName: 'Village Well 3', lastSeenAt: '2026-12-13T06:00:00.000Z', live: true, hasHistory: true },
+      { siteTopic: 'capuf/glt500t/old', siteId: 'old', displayName: '', lastSeenAt: null, live: false, hasHistory: true },
     ]);
     assert.deepEqual(gr.parseGroundSites({ sites: 'x' }), []);
-    assert.equal(gr.groundSiteLabel(sites[0]), 'bw3 · live');
-    assert.equal(gr.groundSiteLabel({ ...sites[0], live: false }, () => 'yesterday'), 'bw3 · last seen yesterday');
+    assert.equal(gr.groundSiteLabel(sites[0]), 'Village Well 3 (bw3) · live', 'registered name leads, siteId kept');
+    assert.equal(gr.groundSiteLabel({ ...sites[0], live: false }, () => 'yesterday'), 'Village Well 3 (bw3) · last seen yesterday');
+    assert.equal(gr.groundSiteLabel({ ...sites[0], displayName: '' }), 'bw3 · live');
+    assert.equal(gr.groundSiteLabel({ ...sites[0], displayName: 'bw3' }), 'bw3 · live', 'no "bw3 (bw3)"');
     assert.equal(gr.groundSiteLabel(sites[1]), 'old');
 
     assert.equal(gr.parseGroundPreview({ rows: [] }), null);

@@ -5,7 +5,7 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import * as net from 'net';
-import Aedes from 'aedes';
+import { Aedes } from 'aedes';
 import mqtt from 'mqtt';
 import {
   decidePublish, decideSubscribe, decideForward, createControllerAcl, applyControllerAcl, MqttIdentity,
@@ -197,7 +197,7 @@ describe('end-to-end with in-process Aedes (127.0.0.1, ephemeral port)', () => {
   const clients: mqtt.MqttClient[] = [];
 
   before(async () => {
-    aedes = new (Aedes as any)();
+    aedes = await Aedes.createBroker();
     applyControllerAcl(aedes, createControllerAcl({
       ...INTERNAL,
       verifyController: async (id, pw) => (id === A && pw === PW_A) || (id === B && pw === PW_B),
@@ -344,7 +344,7 @@ describe('end-to-end with in-process Aedes (127.0.0.1, ephemeral port)', () => {
 
 describe('default-deny broker (no transition mode)', () => {
   test('anonymous clients are refused at CONNECT; devices and the backend still connect', async () => {
-    const aedes: any = new (Aedes as any)();
+    const aedes: any = await Aedes.createBroker();
     applyControllerAcl(aedes, createControllerAcl({
       ...INTERNAL,
       verifyController: async () => false,

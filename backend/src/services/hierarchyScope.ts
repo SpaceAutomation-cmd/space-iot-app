@@ -11,7 +11,7 @@
  * Controller counts and alarms shown per node stay owner-scoped, like every 4G controller API:
  * the hierarchy never reveals another user's controllers.
  */
-import mongoose from 'mongoose';
+import mongoose, { Types } from 'mongoose';
 import { Project } from '../models/Project';
 import { Plant } from '../models/Plant';
 import { Site } from '../models/Site';
@@ -32,7 +32,7 @@ export const nameKeyOf = (name: string) => name.trim().toLowerCase();
 /** Special filter value: controllers with no linked project (unassigned or legacy text label only). */
 export const UNASSIGNED = 'none';
 
-interface ScopeUser { _id: unknown; role?: string; project?: string }
+interface ScopeUser { _id: Types.ObjectId | string; role?: string; project?: string }
 
 /**
  * IDs of the projects the user may see; `null` means every project (admins).
@@ -76,9 +76,9 @@ export interface AssignmentRequest {
 }
 
 export interface ResolvedAssignment {
-  project: { _id: unknown; name: string } | null;
-  plant: { _id: unknown; name: string } | null;
-  site: { _id: unknown; name: string; coordinates?: { latitude: number; longitude: number } } | null;
+  project: { _id: Types.ObjectId; name: string } | null;
+  plant: { _id: Types.ObjectId; name: string } | null;
+  site: { _id: Types.ObjectId; name: string; coordinates?: { latitude: number; longitude: number } } | null;
 }
 
 export type AssignmentRejection = { status: number; code: string; message: string };

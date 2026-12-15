@@ -607,7 +607,8 @@ describe('OPS-05 — DB-based device offline sweep', () => {
 describe('ops hygiene', () => {
   test('backend engines pin Node 20/22 and .nvmrc says 22', () => {
     const pkg = JSON.parse(readFileSync(path.join(SRC, '..', 'package.json'), 'utf8'));
-    assert.equal(pkg.engines.node, '20.x || 22.x');
+    // Batch 2: mongoose 9 and require(esm) for aedes 1.x need Node >= 20.19 / >= 22.12.
+    assert.equal(pkg.engines.node, '^20.19.0 || ^22.12.0');
     assert.equal(readFileSync(path.join(SRC, '..', '.nvmrc'), 'utf8').trim(), '22');
   });
 

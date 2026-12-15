@@ -1,0 +1,2 @@
+# A generated config.h holds a provisioning token or an MQTT password: never commit it.
+examples/*/config.h

@@ -11,9 +11,11 @@ import {
   validateApproveForm, buildApprovePayload, buildRejectPayload, derivedControllerId, scopeText, shortTokenLabel,
   APPROVED_HINT, PENDING_POLL_MS, APPROVE_ARM_DEFAULT_MINUTES, APPROVE_ARM_MAX_MINUTES,
 } from '../src/lib/pendingInbox.ts';
-import {
+import './helpers/tsResolve.mjs';
+// boardProfiles.ts imports ./hardwareCatalog (extensionless), so it loads through the resolve hook.
+const {
   CONFIG_H_FILENAME, CONFIG_H_SAVE_HINT, FIRMWARE_SKETCH_DIR, FIRMWARE_SKETCH_FILE, configHDownload, generateConfigH, TEMPLATE_PINS,
-} from '../src/lib/boardProfiles.ts';
+} = await import('../src/lib/boardProfiles.ts');
 import { AUTO_ARM_DEFAULT_MINUTES, AUTO_ARM_LABEL, TOFU_IDENTITY_HINT, ARM_MAX_MINUTES, withAutoArm } from '../src/lib/provisioning.ts';
 import { templateCsv, parseCsv, mapCsv, BULK_COLUMNS, BULK_ARM_DEFAULT_MINUTES, BULK_ARM_HELP } from '../src/lib/csvImport.ts';
 
@@ -158,9 +160,14 @@ describe('config.h download', () => {
     assert.doesNotMatch(card, /filename\??:/, 'no filename prop');
     assert.match(card, /const file = configHDownload\(full\)/);
     assert.match(card, /a\.download = file\.filename/);
-    assert.match(card, /Save directly into <code[^>]*>\{FIRMWARE_SKETCH_DIR\}\/\{CONFIG_H_FILENAME\}<\/code> and open\{' '\}/);
-    assert.match(card, /<code[^>]*>\{FIRMWARE_SKETCH_FILE\}<\/code> in Arduino IDE\./);
-    for (const caller of ['../src/components/controllers/RegisterControllerModal.tsx', '../src/components/controllers/CredentialsDialog.tsx', '../src/components/fleet/BoardProfileLibrary.tsx']) {
+    // The folder follows the profile's MCU + 4G module (ESP32 + EC200U-CN → the production sketch),
+    // or the generated starter sketch's folder when one is shown next to it.
+    assert.match(card, /const target = sketch \? \{ dir: sketch, file: `\$\{sketch\}\.ino`, library: true \} : firmwareTarget\(mcu\.id, modem\.id\)/);
+    assert.match(card, /Save directly into <code[^>]*>\{target\.dir\}\/\{CONFIG_H_FILENAME\}<\/code> and open\{' '\}/);
+    assert.match(card, /<code[^>]*>\{target\.file\}<\/code> in Arduino IDE\./);
+    // The Register modal shows config.h through FirmwareFilesPanel (config.h + .ino tabs).
+    assert.match(src('../src/components/controllers/RegisterControllerModal.tsx'), /<FirmwareFilesPanel /);
+    for (const caller of ['../src/components/fleet/FirmwareFilesPanel.tsx', '../src/components/controllers/CredentialsDialog.tsx', '../src/components/fleet/BoardProfileLibrary.tsx']) {
       const s = src(caller);
       assert.match(s, /<ConfigHCard /, caller);
       assert.doesNotMatch(s, /<ConfigHCard[^>]*filename=/, `${caller} must not rename config.h`);
@@ -193,8 +200,10 @@ describe('auto-arm defaults', () => {
     assert.match(modal, /\{!isEdit && canArm && \(\s*<label[\s\S]*?type="checkbox" checked=\{autoArm\}/);
     assert.match(modal, /\{AUTO_ARM_LABEL\}/);
     assert.match(modal, /registerControllerApi\(withAutoArm\(payload, role, autoArm\)\)/);
-    assert.match(modal, /field\('macAddress', 'ESP32 MAC address', \{ hint: `\$\{TOFU_IDENTITY_HINT\}/);
-    assert.match(modal, /field\('simIccid', 'SIM ICCID', \{ hint: `\$\{TOFU_IDENTITY_HINT\}/);
+    // Labels / hints follow the selected MCU (identityFieldsFor, tested in firmwareCatalog.test.mjs).
+    assert.match(modal, /const identity = identityFieldsFor\(hwMcu, TOFU_IDENTITY_HINT\)/);
+    assert.match(modal, /field\('macAddress', identity\.macLabel, \{ hint: identity\.macHint \}\)/);
+    assert.match(modal, /field\('simIccid', 'SIM ICCID', \{ hint: identity\.iccidHint \}\)/);
     // The default active board profile is still preselected for new registrations.
     assert.match(modal, /list\.find\(\(x\) => x\.isDefault && x\.status === 'active'\)/);
     // The backend accepts armMinutes on registration (0–1440).

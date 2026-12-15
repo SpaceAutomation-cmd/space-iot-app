@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { Role, DEFAULT_ROLES, roleMatrixFromStored as fromStored, roleMatrixToStored as toStored } from '../models/Role';
-import { User, SCHEMA_ROLES } from '../models/User';
+import { User, SCHEMA_ROLES, UserRole } from '../models/User';
 import { logActivity } from '../utils/logActivity';
 import {
   ROLE_ACTIONS, ROLE_MATRIX_KEYS, RoleMatrix, applyRoleMatrix, sanitizeRoleMatrix, type PermissionSubject,
@@ -49,7 +49,8 @@ const sameList = (a: unknown, b: readonly string[]) =>
 
 /** Users who follow a role (see the header), without a per-user override. */
 async function roleFollowers(role: { slug: string; isSystem?: boolean }) {
-  const filter = role.isSystem ? { role: role.slug, customRole: null } : { customRole: role.slug };
+  // Only built-in roles are stored in User.role, so a system role's slug is a UserRole.
+  const filter = role.isSystem ? { role: role.slug as UserRole, customRole: null } : { customRole: role.slug };
   return User.find({ ...filter, permissionsOverride: { $ne: true } });
 }
 
@@ -105,7 +106,7 @@ export const getRoles = async (req: Request, res: Response) => {
     const roles = await Role.find().sort({ isSystem: -1, name: 1 });
     // Members: built-in role = users with that role; custom role = users with that custom role.
     const result = await Promise.all(roles.map(async (r) => present(r, {
-      memberCount: await User.countDocuments(r.isSystem ? { role: r.slug } : { customRole: r.slug }),
+      memberCount: await User.countDocuments(r.isSystem ? { role: r.slug as UserRole } : { customRole: r.slug }),
     })));
     res.json({ success: true, roles: result });
   } catch (error) {
@@ -222,7 +223,7 @@ export const deleteRole = async (req: Request, res: Response) => {
     if (!role) return res.status(404).json({ error: 'Role not found' });
     if (role.isSystem) return res.status(403).json({ error: 'System roles cannot be deleted' });
 
-    const memberCount = await User.countDocuments({ customRole: role.slug }) + await User.countDocuments({ role: role.slug });
+    const memberCount = await User.countDocuments({ customRole: role.slug }) + await User.countDocuments({ role: role.slug as UserRole });
     if (memberCount > 0) {
       return res.status(409).json({
         error: `Cannot delete: ${memberCount} user(s) have this role. Reassign them first.`,

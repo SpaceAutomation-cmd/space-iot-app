@@ -213,13 +213,12 @@ componentSchema.index({ 'position.section': 1 });
  * Pre-save middleware
  * Auto-calculate next service date based on interval
  */
-componentSchema.pre('save', function(next) {
+componentSchema.pre('save', function() {
   if (this.maintenance && this.maintenance.lastServiceDate && this.maintenance.serviceInterval) {
     const nextDate = new Date(this.maintenance.lastServiceDate);
     nextDate.setDate(nextDate.getDate() + this.maintenance.serviceInterval);
     this.maintenance.nextServiceDate = nextDate;
   }
-  next();
 });
 
 /**

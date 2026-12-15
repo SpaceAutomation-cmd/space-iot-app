@@ -36,6 +36,9 @@ function mockRes() {
     body: undefined as any,
     status(c: number) { this.statusCode = c; return this; },
     json(b: any) { this.body = b; return this; },
+    headers: {} as Record<string, unknown>,
+    setHeader(k: string, v: unknown) { this.headers[k.toLowerCase()] = v; return this; },
+    getHeader(k: string) { return this.headers[k.toLowerCase()]; },
   };
 }
 
@@ -59,10 +62,9 @@ function stub(obj: any, key: string, value: unknown) {
 }
 
 /** Run the real User pre-save middleware (role guard, password hashing) without a DB. */
-function runPreSave(doc: any): Promise<void> {
-  return new Promise((resolve, reject) =>
-    (User.schema as any).s.hooks.execPre('save', doc, [{}], (err?: Error) => (err ? reject(err) : resolve()))
-  );
+async function runPreSave(doc: any): Promise<void> {
+  // Mongoose 9 (Kareem 3): execPre returns a promise; the old callback form is never called.
+  await (User.schema as any).s.hooks.execPre('save', doc, [{}]);
 }
 
 function storedUser(fields: Record<string, unknown>) {
@@ -261,7 +263,8 @@ describe('login enforces email verification', () => {
     const res = await doLogin('ok@example.com');
     assert.equal(res.statusCode, 200);
     assert.ok(res.body.token);
-    assert.ok(res.body.refreshToken);
+    assert.equal(res.body.refreshToken, undefined, 'M1: never in the body');
+    assert.ok((res.headers['set-cookie'] as string[]).some((c) => c.startsWith('spaceiot_rt=') && c.includes('HttpOnly')), 'httpOnly refresh cookie set');
   });
 
   test('grandfathered: account created before verification existed still logs in', async () => {

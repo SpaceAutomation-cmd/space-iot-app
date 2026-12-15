@@ -6,15 +6,16 @@
 import { API_ENDPOINTS } from '@/lib/config';
 import { request } from '@/lib/controllerRegistryApi';
 import type { BoardPins } from '@/lib/boardProfiles';
+import type { McuId, ModemId } from '@/lib/hardwareCatalog';
 import type { BulkRow, BatchRowResult } from '@/lib/csvImport';
 import type { ApprovePayload } from '@/lib/pendingInbox';
 
 export const listBoardProfilesApi = () => request<{ profiles: unknown[] }>(API_ENDPOINTS.BOARD_PROFILES);
-export const createBoardProfileApi = (body: { code: string; hardwareRevision: string; name: string; description?: string; isDefault?: boolean; pins: BoardPins }) =>
+export const createBoardProfileApi = (body: { code: string; hardwareRevision: string; name: string; mcu?: McuId; modem?: ModemId; description?: string; isDefault?: boolean; pins: BoardPins }) =>
   request<{ profile: unknown }>(API_ENDPOINTS.BOARD_PROFILES, { method: 'POST', body: JSON.stringify(body) });
 export const updateBoardProfileApi = (id: string, body: Record<string, unknown>) =>
   request<{ profile: unknown }>(API_ENDPOINTS.BOARD_PROFILE(id), { method: 'PATCH', body: JSON.stringify(body) });
-export const cloneBoardProfileApi = (id: string, body: { hardwareRevision: string; name?: string; pins?: BoardPins }) =>
+export const cloneBoardProfileApi = (id: string, body: { hardwareRevision: string; name?: string; mcu?: McuId; modem?: ModemId; pins?: BoardPins }) =>
   request<{ profile: unknown }>(API_ENDPOINTS.BOARD_PROFILE_CLONE(id), { method: 'POST', body: JSON.stringify(body) });
 export const deleteBoardProfileApi = (id: string) => request<{ id: string }>(API_ENDPOINTS.BOARD_PROFILE(id), { method: 'DELETE' });
 

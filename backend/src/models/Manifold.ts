@@ -190,21 +190,16 @@ manifoldSchema.index({ 'installationDetails.location': 1 });
  * Pre-delete middleware
  * Cascade delete associated valves and components when manifold is deleted
  */
-manifoldSchema.pre('findOneAndDelete', async function(next) {
-  try {
-    const manifoldId = this.getQuery()._id;
+manifoldSchema.pre('findOneAndDelete', async function() {
+  const manifoldId = this.getQuery()._id;
 
-    // Delete all valves associated with this manifold
-    await mongoose.model('Valve').deleteMany({ manifoldId });
+  // Delete all valves associated with this manifold
+  await mongoose.model('Valve').deleteMany({ manifoldId });
 
-    // Delete all components associated with this manifold
-    await mongoose.model('Component').deleteMany({ manifoldId });
+  // Delete all components associated with this manifold
+  await mongoose.model('Component').deleteMany({ manifoldId });
 
-    console.log(`Cascade delete completed for manifold: ${manifoldId}`);
-    next();
-  } catch (error) {
-    next(error as Error);
-  }
+  console.log(`Cascade delete completed for manifold: ${manifoldId}`);
 });
 
 /**

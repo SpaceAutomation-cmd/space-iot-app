@@ -6,9 +6,11 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import {
+import './helpers/tsResolve.mjs';
+// boardProfiles.ts imports ./hardwareCatalog (extensionless), so it loads through the resolve hook.
+const {
   validatePins, canonicalPins, TEMPLATE_PINS, generateConfigH, hasPlaceholders, tokenizeConfigLine, issuesByField, cString, shortHash, pickProfile,
-} from '../src/lib/boardProfiles.ts';
+} = await import('../src/lib/boardProfiles.ts');
 import { parseCsv, mapCsv, chunk, mergeResults, templateCsv, errorsCsv, BULK_COLUMNS, headerKey } from '../src/lib/csvImport.ts';
 import { effectiveStatus, armedMinutesLeft, normalizeMac, normalizeIccid, canManageProvisioning, PROVISIONING_ROLES } from '../src/lib/provisioning.ts';
 

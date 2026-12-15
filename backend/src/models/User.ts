@@ -126,6 +126,17 @@ export function requiresEmailVerification(user: {
 export interface IRefreshToken {
   token: string;   // SHA-256 hash of the raw token
   expiresAt: Date;
+  /** Session family (one per sign-in); rotation keeps it (utils/refreshSession.ts). Absent on legacy entries. */
+  familyId?: string;
+  createdAt?: Date;
+}
+
+/** A refresh token already rotated away: presenting it again revokes its family (reuse detection). */
+export interface IUsedRefreshToken {
+  token: string;   // SHA-256 hash
+  familyId: string;
+  rotatedAt: Date;
+  expiresAt: Date;
 }
 
 export interface IUser extends mongoose.Document {
@@ -169,6 +180,7 @@ export interface IUser extends mongoose.Document {
   passwordResetExpires?: Date;
   // ── Refresh tokens (max 5 rolling) ──────────────────────────────────────
   refreshTokens: IRefreshToken[];
+  usedRefreshTokens: IUsedRefreshToken[];
   // ── Brute-force lockout ──────────────────────────────────────────────────
   loginAttempts: number;
   lockUntil?: Date;
@@ -322,6 +334,21 @@ const userSchema = new mongoose.Schema({
       {
         token: { type: String, required: true },
         expiresAt: { type: Date, required: true },
+        familyId: { type: String },
+        createdAt: { type: Date },
+      }
+    ],
+    default: [],
+  },
+  // ── Rotated refresh tokens (last 50; reuse detection, utils/refreshSession.ts) ──
+  usedRefreshTokens: {
+    type: [
+      {
+        _id: false,
+        token: { type: String, required: true },
+        familyId: { type: String, required: true },
+        rotatedAt: { type: Date, required: true },
+        expiresAt: { type: Date, required: true },
       }
     ],
     default: [],
@@ -339,7 +366,8 @@ const userSchema = new mongoose.Schema({
 });
 
 // Auto-assign super_admin role + permissions for the designated super admin email
-userSchema.pre('save', async function (next) {
+// Mongoose 9: middleware is promise-based (no next callback); a thrown error aborts the operation.
+userSchema.pre('save', async function () {
   // New users created without an explicit role must never fall back to the legacy
   // 'admin' schema default — use the least-privileged signup role instead.
   if (this.isNew && this.$isDefault('role')) {
@@ -367,17 +395,12 @@ userSchema.pre('save', async function (next) {
   }
 
   // Hash password before saving (only for local auth, and only if not already hashed)
-  if (!this.isModified('password') || !this.password) return next();
+  if (!this.isModified('password') || !this.password) return;
   // Guard against accidental double-hashing (bcrypt hashes always start with $2)
-  if (this.password.startsWith('$2')) return next();
+  if (this.password.startsWith('$2')) return;
 
-  try {
-    const salt = await bcrypt.genSalt(10);
-    this.password = await bcrypt.hash(this.password, salt);
-    next();
-  } catch (error: any) {
-    next(error);
-  }
+  const salt = await bcrypt.genSalt(10);
+  this.password = await bcrypt.hash(this.password, salt);
 });
 
 userSchema.methods.comparePassword = async function (candidatePassword: string): Promise<boolean> {
@@ -400,6 +423,7 @@ userSchema.methods.toJSON = function () {
   delete obj.passwordResetToken;
   delete obj.passwordResetExpires;
   delete obj.refreshTokens;
+  delete obj.usedRefreshTokens;
   return obj;
 };
 

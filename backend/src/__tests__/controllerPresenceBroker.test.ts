@@ -6,7 +6,7 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import * as net from 'net';
-import Aedes from 'aedes';
+import { Aedes } from 'aedes';
 import mqtt from 'mqtt';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const mqttPacket = require('mqtt-packet');
@@ -111,7 +111,7 @@ before(async () => {
   await controllerService.start();
   controllerService.stop(); // ticks are driven manually below
 
-  aedes = new (Aedes as any)();
+  aedes = await Aedes.createBroker();
   const acl = createControllerAcl({
     ...INTERNAL,
     verifyController: verifyControllerLogin,

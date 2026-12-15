@@ -1,5 +1,8 @@
 import { Request, Response } from 'express';
 import { logActivity } from '../utils/logActivity';
+import {
+  addSession, clearRefreshCookie, familyOfToken, readRefreshToken, revokeFamily, rotateRefreshToken, setRefreshCookie,
+} from '../utils/refreshSession';
 import crypto from 'crypto';
 import speakeasy from 'speakeasy';
 import QRCode from 'qrcode';
@@ -98,18 +101,12 @@ async function enforceSuperAdminIfNeeded(user: any): Promise<void> {
   }
 }
 
-/** Attach a new refresh token to the user, evicting the oldest if >5 exist. */
+/**
+ * A new sign-in: a new refresh-token family, keeping at most 5 sessions (oldest evicted). The
+ * caller sets the httpOnly cookie (setRefreshCookie); the raw token is never put in a response body.
+ */
 async function attachRefreshToken(user: any, rawToken: string): Promise<void> {
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days
-  const entry = { token: hashToken(rawToken), expiresAt };
-  // Keep only the 5 most-recent tokens (remove expired + oldest if overflow)
-  const now = new Date();
-  user.refreshTokens = [
-    ...user.refreshTokens
-      .filter((t: any) => t.expiresAt > now)
-      .slice(-4),
-    entry,
-  ];
+  user.refreshTokens = addSession(user.refreshTokens ?? [], rawToken);
   await user.save();
 }
 
@@ -341,6 +338,7 @@ export const login = async (req: Request, res: Response) => {
     const accessToken = generateAccessToken(user._id.toString());
     const rawRefresh = generateRefreshToken(user._id.toString());
     await attachRefreshToken(user, rawRefresh);
+    setRefreshCookie(res, rawRefresh);
 
     console.log(`User logged in: ${user.email} (role: ${user.role})`);
     auditAuth(req, user, 'LOGIN_SUCCESS', { method: 'password' });
@@ -348,7 +346,6 @@ export const login = async (req: Request, res: Response) => {
     res.json({
       success: true,
       token: accessToken,
-      refreshToken: rawRefresh,
       user: buildUserResponse(user),
     });
   } catch (error) {
@@ -440,9 +437,10 @@ export const googleAuth = async (req: Request, res: Response) => {
         const accessToken = generateAccessToken(user._id.toString());
         const rawRefresh = generateRefreshToken(user._id.toString());
         await attachRefreshToken(user, rawRefresh);
+        setRefreshCookie(res, rawRefresh);
         console.log(`Google login (new): ${user.email}`);
         auditAuth(req, user, 'LOGIN_SUCCESS', { method: 'google', newUser: true });
-        return res.json({ success: true, token: accessToken, refreshToken: rawRefresh, isNewUser: true, user: buildUserResponse(user) });
+        return res.json({ success: true, token: accessToken, isNewUser: true, user: buildUserResponse(user) });
       }
     } else {
       if (user.isActive === false) {
@@ -459,10 +457,11 @@ export const googleAuth = async (req: Request, res: Response) => {
     const accessToken = generateAccessToken(user._id.toString());
     const rawRefresh = generateRefreshToken(user._id.toString());
     await attachRefreshToken(user, rawRefresh);
+    setRefreshCookie(res, rawRefresh);
     console.log(`Google login: ${user.email}`);
 
     auditAuth(req, user, 'LOGIN_SUCCESS', { method: 'google' });
-    res.json({ success: true, token: accessToken, refreshToken: rawRefresh, isNewUser: false, user: buildUserResponse(user) });
+    res.json({ success: true, token: accessToken, isNewUser: false, user: buildUserResponse(user) });
   } catch (error: any) {
     console.error('Google auth error:', error);
     if (error.code === 11000) {
@@ -504,7 +503,7 @@ async function acquireSetupLock(): Promise<boolean> {
       startedAt: { $lt: new Date(now.getTime() - SETUP_LOCK_STALE_MS) },
     },
     { $set: { startedAt: now } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   return !!takenOver;
 }
@@ -586,12 +585,12 @@ export const setupSystem = async (req: Request, res: Response) => {
     const accessToken = generateAccessToken(user._id.toString());
     const rawRefresh = generateRefreshToken(user._id.toString());
     await attachRefreshToken(user, rawRefresh);
+    setRefreshCookie(res, rawRefresh);
 
     console.log(`System setup complete. First admin: ${user.email}`);
     res.status(201).json({
       success: true,
       token: accessToken,
-      refreshToken: rawRefresh,
       user: buildUserResponse(user),
       message: 'Individual mode configured. You are the system administrator.',
     });
@@ -750,9 +749,10 @@ export const verifyOTP = async (req: Request, res: Response) => {
       const accessToken = generateAccessToken(user._id.toString());
       const rawRefresh = generateRefreshToken(user._id.toString());
       await attachRefreshToken(user, rawRefresh);
+      setRefreshCookie(res, rawRefresh);
 
       console.log(`Email verified: ${user.email}`);
-      return res.json({ success: true, token: accessToken, refreshToken: rawRefresh, user: buildUserResponse(user) });
+      return res.json({ success: true, token: accessToken, user: buildUserResponse(user) });
     }
 
     res.status(400).json({ error: 'Invalid type', message: 'Unknown OTP type' });
@@ -849,36 +849,36 @@ export const resetPassword = async (req: Request, res: Response) => {
 
 /**
  * POST /api/auth/refresh
- * Validates refresh token, issues new access + refresh tokens (rolling).
- * Returns `{ token, refreshToken, user }`: the client stores all three, so a refreshed session has
- * the same user object (role, page and module lists) as GET /api/auth/me.
+ * Reads the refresh token from the httpOnly cookie (utils/refreshSession.ts), rotates it atomically
+ * within its family (new cookie) and returns `{ token, user }`: the user object matches GET
+ * /api/auth/me. A replayed, already-rotated token revokes the whole family (REFRESH_TOKEN_REUSE).
  */
 export const refreshTokens = async (req: Request, res: Response) => {
   try {
-    const { refreshToken } = req.body;
-    if (!refreshToken) {
+    // httpOnly cookie (current clients) or JSON body (one-time migration of older sessions).
+    const presented = readRefreshToken(req);
+    if (!presented) {
       return res.status(401).json({ error: 'Missing token', message: 'Refresh token is required' });
     }
-
-    if (typeof refreshToken !== 'string') {
-      return res.status(401).json({ error: 'Invalid token', message: 'Refresh token is invalid or expired' });
-    }
+    const refreshToken = presented.token;
 
     let verified: VerifiedToken;
     try {
       verified = verifyRefreshToken(refreshToken);
     } catch (err) {
+      clearRefreshCookie(res);
       if (err instanceof TokenError && err.code === 'INVALID_TOKEN_TYPE') {
         return res.status(401).json({ error: 'Invalid token type', message: 'Not a refresh token' });
       }
       return res.status(401).json({ error: 'Invalid token', message: 'Refresh token is invalid or expired' });
     }
 
-    const user = await User.findById(verified.userId);
-    if (!user || user.isActive === false) {
+    const found = await User.findById(verified.userId);
+    if (!found || found.isActive === false) {
+      clearRefreshCookie(res);
       return res.status(401).json({ error: 'User not found', message: 'Account not found or disabled' });
     }
-    if (requiresEmailVerification(user)) {
+    if (requiresEmailVerification(found)) {
       return res.status(403).json({
         error: 'Email not verified',
         message: 'Please verify your email address before continuing.',
@@ -887,24 +887,32 @@ export const refreshTokens = async (req: Request, res: Response) => {
       });
     }
 
-    const incomingHash = hashToken(refreshToken);
-    const now = new Date();
-    const storedToken = user.refreshTokens.find(t => t.token === incomingHash && t.expiresAt > now);
-    if (!storedToken) {
+    // Atomic rotation within the token's family; a replayed (already rotated) token revokes the family.
+    const newRawRefresh = generateRefreshToken(found._id.toString());
+    const rotation = await rotateRefreshToken(found._id, refreshToken, newRawRefresh);
+    if (!rotation.ok) {
+      if (rotation.reason === 'reused') {
+        auditAuth(req, found, 'REFRESH_TOKEN_REUSE', { security: true, familyRevoked: true, source: presented.source });
+        console.warn(`[Auth] Refresh token reuse detected for user ${found._id}: session family revoked`);
+        clearRefreshCookie(res);
+        return res.status(401).json({ error: 'Token reused', message: 'This session was revoked for your security. Please sign in again.', code: 'REFRESH_REUSE_DETECTED' });
+      }
+      if (rotation.reason === 'superseded') {
+        // A parallel refresh (another tab) already rotated this token; keep the newer cookie.
+        return res.status(401).json({ error: 'Token superseded', message: 'This session was refreshed by another tab.', code: 'REFRESH_SUPERSEDED' });
+      }
+      clearRefreshCookie(res);
       return res.status(401).json({ error: 'Token revoked', message: 'Refresh token has been revoked or expired' });
     }
 
-    // Rotate: remove old, issue new
-    user.refreshTokens = user.refreshTokens.filter(t => t.token !== incomingHash);
-
+    const user = rotation.user;
     const newAccess = generateAccessToken(user._id.toString());
-    const newRawRefresh = generateRefreshToken(user._id.toString());
-    await attachRefreshToken(user, newRawRefresh);
+    setRefreshCookie(res, newRawRefresh);
     // Same normalization as GET /me, so the returned user matches what /me would return.
     await ensureUserDefaults(user);
     await enforceSuperAdminIfNeeded(user);
 
-    res.json({ success: true, token: newAccess, refreshToken: newRawRefresh, user: buildUserResponse(user) });
+    res.json({ success: true, token: newAccess, user: buildUserResponse(user) });
   } catch (error) {
     console.error('Refresh token error:', error);
     res.status(500).json({ error: 'Refresh failed', message: 'An error occurred while refreshing your session' });
@@ -1115,10 +1123,11 @@ export const login2FA = async (req: Request, res: Response) => {
     const accessToken = generateAccessToken(user._id.toString());
     const rawRefresh = generateRefreshToken(user._id.toString());
     await attachRefreshToken(user, rawRefresh);
+    setRefreshCookie(res, rawRefresh);
 
     console.log(`2FA verified, logged in: ${user.email}`);
     auditAuth(req, user, 'LOGIN_SUCCESS', { method: 'password+2fa', backupCodeUsed: !valid });
-    res.json({ success: true, token: accessToken, refreshToken: rawRefresh, user: buildUserResponse(user) });
+    res.json({ success: true, token: accessToken, user: buildUserResponse(user) });
   } catch (error) {
     console.error('Login 2FA error:', error);
     res.status(500).json({ error: 'Authentication failed', message: 'An error occurred during 2FA verification' });
@@ -1214,9 +1223,9 @@ async function accessTokenUser(req: Request): Promise<any | null> {
 }
 
 /**
- * POST /api/auth/logout   { refreshToken? }   — public route (no `auth` middleware)
+ * POST /api/auth/logout   (refresh cookie; legacy: { refreshToken })   — public route (no `auth` middleware)
  *
- * Revokes the given refresh token even when the access token has already expired or is missing:
+ * Revokes the session family of the given refresh token and clears the cookie, even when the access token has already expired or is missing:
  * an expired session must still be able to end its refresh token. Holding the raw refresh token is
  * what authorizes revoking it, so the token's own (verified) subject decides whose list it is
  * removed from. An expired / forged refresh token identifies no one and revokes nothing (a stored
@@ -1226,7 +1235,7 @@ async function accessTokenUser(req: Request): Promise<any | null> {
  */
 export const logout = async (req: Request, res: Response) => {
   try {
-    const raw = req.body?.refreshToken;
+    const raw = readRefreshToken(req)?.token;
     let user: any = null;
     let revoked = false;
     if (typeof raw === 'string' && raw.length > 0) {
@@ -1235,14 +1244,17 @@ export const logout = async (req: Request, res: Response) => {
       if (userId) {
         user = await User.findById(userId);
         if (user) {
-          const incomingHash = hashToken(raw);
-          const before = user.refreshTokens.length;
-          user.refreshTokens = user.refreshTokens.filter((t: { token: string }) => t.token !== incomingHash);
-          revoked = user.refreshTokens.length < before;
-          if (revoked) await user.save();
+          // Ends the whole session family (this sign-in), wherever its latest token is.
+          const familyId = await familyOfToken(user._id, raw);
+          if (familyId) {
+            const before = (user.refreshTokens ?? []).length;
+            const after = await revokeFamily(user._id, familyId);
+            revoked = !!after && (after.refreshTokens ?? []).length < before;
+          }
         }
       }
     }
+    clearRefreshCookie(res);
     if (!user) user = await accessTokenUser(req);
     // `sessionRevoked`, not "...Token...": the audit sanitizer redacts any key containing "token".
     if (user) auditAuth(req, user, 'LOGOUT', { sessionRevoked: revoked });

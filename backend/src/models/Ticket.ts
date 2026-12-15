@@ -182,12 +182,11 @@ const ticketSchema = new mongoose.Schema<ITicket>({
   completedAt:  { type: Date },
 }, { timestamps: true });
 
-ticketSchema.pre('save', async function (next) {
+ticketSchema.pre('save', async function () {
   if (this.isNew && !this.ticketNumber) {
     const count = await mongoose.model('Ticket').countDocuments();
     this.ticketNumber = `TKT-${String(count + 1 + ticketCounter++).padStart(4, '0')}`;
   }
-  next();
 });
 
 ticketSchema.index({ stage: 1, priority: 1 });

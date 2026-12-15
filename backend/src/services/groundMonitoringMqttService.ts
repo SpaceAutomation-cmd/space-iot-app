@@ -1,6 +1,7 @@
 import mqtt, { IClientOptions, MqttClient } from 'mqtt';
 import crypto from 'crypto';
 import { GroundTelemetry as GroundTelemetryModel, IGroundTelemetry } from '../models/GroundTelemetry';
+import { requireRegisteredGroundSites } from './groundSiteAccess';
 
 /**
  * Ground Monitoring (GLT500T groundwater controllers, firmware v2.0.1) on the private HiveMQ Cloud
@@ -27,6 +28,13 @@ import { GroundTelemetry as GroundTelemetryModel, IGroundTelemetry } from '../mo
  *
  * Credentials come only from the environment and are never logged or sent to a client.
  * Single backend instance (like the 4G controllers): the cache and pending commands live in memory.
+ *
+ * Site registry (models/GroundSite.ts, loaded by services/groundSiteAccess.ts syncGroundSiteRegistry):
+ * with GROUND_REQUIRE_REGISTERED_SITES=true (production default) messages from a site topic that is
+ * not registered and enabled are dropped before they reach the cache, Socket.IO or the historian.
+ * Registered sites are never evicted from the cache; at most MAX_UNREGISTERED_SITES unregistered
+ * sites are cached (oldest evicted first), so unknown topics cannot reset a registered site's
+ * historian throttle.
  */
 
 // ─── Protocol (pure, exported for tests) ─────────────────────────────────────
@@ -205,9 +213,24 @@ export function historySaveIntervalMs(env: NodeJS.ProcessEnv = process.env): num
   return (n >= 1 && n <= 86_400 ? n : DEFAULT_HISTORY_INTERVAL_SEC) * 1000;
 }
 
+export const DEFAULT_STATUS_SAVE_DEBOUNCE_MS = 30_000;
+
+/**
+ * GROUND_STATUS_SAVE_DEBOUNCE_MS: the least time between two status-triggered (level_status /
+ * temperature_status) immediate writes per site. Default 30 s; 0 disables the debounce; whole
+ * milliseconds up to 86400000, anything else falls back to the default.
+ */
+export function statusSaveDebounceMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = String(env.GROUND_STATUS_SAVE_DEBOUNCE_MS ?? '').trim();
+  const n = /^\d{1,8}$/.test(raw) ? Number(raw) : NaN;
+  return n >= 0 && n <= 86_400_000 ? n : DEFAULT_STATUS_SAVE_DEBOUNCE_MS;
+}
+
 /** What was stored last for a site (the throttle's memory). */
 export interface HistoryMark {
   at: number;
+  /** When the last status-triggered write happened (for the status debounce). */
+  statusSavedAt?: number;
   bgl?: number;
   levelStatus?: string;
   temperatureStatus?: string;
@@ -220,11 +243,19 @@ export type HistorySaveReason = 'first' | 'interval' | 'status' | 'calibration' 
  * Should this reading be stored? 'first' for a site with nothing stored since start-up; then a
  * status change (level_status / temperature_status), a cal_count change, a water-level move of
  * >= 0.05 m from the last STORED point, or the save interval elapsed. null = skip.
+ *
+ * A status change counts only when statusDebounceMs has passed since the last status-triggered
+ * write (a floating ADC input can flip its status many times a minute); the reading is still
+ * stored for any other reason (cal_count, level move, interval). 0 = no debounce.
  */
-export function historySaveReason(last: HistoryMark | undefined, t: GroundTelemetry, now: number, intervalMs: number): HistorySaveReason | null {
+export function historySaveReason(
+  last: HistoryMark | undefined, t: GroundTelemetry, now: number, intervalMs: number, statusDebounceMs = 0,
+): HistorySaveReason | null {
   if (!last) return 'first';
-  if ((t.level_status !== undefined && t.level_status !== last.levelStatus)
-    || (t.temperature_status !== undefined && t.temperature_status !== last.temperatureStatus)) return 'status';
+  const statusChanged = (t.level_status !== undefined && t.level_status !== last.levelStatus)
+    || (t.temperature_status !== undefined && t.temperature_status !== last.temperatureStatus);
+  const statusDue = statusDebounceMs <= 0 || last.statusSavedAt === undefined || now - last.statusSavedAt >= statusDebounceMs;
+  if (statusChanged && statusDue) return 'status';
   if (t.cal_count !== undefined && t.cal_count !== last.calCount) return 'calibration';
   const bgl = t.water_level_bgl_m;
   if (bgl !== undefined && (last.bgl === undefined || Math.abs(bgl - last.bgl) >= HISTORY_BGL_DELTA_M - 1e-9)) return 'level';
@@ -280,7 +311,8 @@ export class GroundCommandError extends Error {
   constructor(public code: 'BROKER_UNAVAILABLE' | 'PUBLISH_FAILED', message: string) { super(message); }
 }
 
-const MAX_SITES = 500;
+/** Cache bound for sites that are NOT in the registry (registered sites are bounded by the registry itself). */
+export const MAX_UNREGISTERED_SITES = 500;
 const PENDING_TTL_MS = 5 * 60_000;
 
 type ClientFactory = (url: string, options: IClientOptions) => MqttClient;
@@ -297,10 +329,42 @@ export class GroundMonitoringService {
   private deps: GroundServiceDeps = { emit: () => undefined };
   /** Historian save interval (GROUND_HISTORY_SAVE_INTERVAL_SEC). */
   readonly historyIntervalMs: number;
+  /** Least time between status-triggered writes per site (GROUND_STATUS_SAVE_DEBOUNCE_MS). */
+  readonly statusDebounceMs: number;
+  /** GROUND_REQUIRE_REGISTERED_SITES: drop messages from site topics outside the registry. */
+  readonly requireRegistered: boolean;
+  /** Enabled registered site topics; null until the registry has been loaded once. */
+  private registry: Set<string> | null = null;
+  private readonly droppedLoggedAt = new Map<string, number>();
+  /** Unregistered sites whose messages were dropped, oldest first (bounded; for the "Register" shortcut). */
+  private readonly droppedSeen = new Map<string, { siteId: string; at: number }>();
+  /** Messages dropped because their site is not registered (since start-up). */
+  droppedUnregistered = 0;
 
   constructor(private readonly env: NodeJS.ProcessEnv = process.env, private readonly factory: ClientFactory = mqtt.connect) {
     this.prefix = groundTopicPrefix(env);
     this.historyIntervalMs = historySaveIntervalMs(env);
+    this.statusDebounceMs = statusSaveDebounceMs(env);
+    this.requireRegistered = requireRegisteredGroundSites(env);
+  }
+
+  /** Replace the registry (enabled GroundSite topics). */
+  setRegisteredSites(topics: Iterable<string>): void {
+    this.registry = new Set(topics);
+    for (const k of [...this.droppedSeen.keys()]) if (this.registry.has(k)) this.droppedSeen.delete(k);
+    if (this.requireRegistered) {
+      // A site removed from the registry stops streaming at once; its cached state goes too.
+      for (const k of [...this.sites.keys()]) if (!this.registry.has(k)) { this.sites.delete(k); this.history.delete(k); }
+    }
+  }
+
+  isRegistered(siteTopic: string): boolean {
+    return !!this.registry?.has(siteTopic);
+  }
+
+  /** Is a message from this site accepted? Always when the allowlist is off. */
+  accepts(siteTopic: string): boolean {
+    return !this.requireRegistered || this.isRegistered(siteTopic);
   }
 
   private now(): number { return this.deps.now ? this.deps.now() : Date.now(); }
@@ -376,11 +440,18 @@ export class GroundMonitoringService {
   private site(siteTopic: string, siteId: string) {
     let s = this.sites.get(siteTopic);
     if (!s) {
-      if (this.sites.size >= MAX_SITES) {
+      if (!this.isRegistered(siteTopic)) {
+        // Bound the unregistered entries only: a registered site is never evicted, so its live
+        // state and historian throttle cannot be reset by a flood of unknown topics.
+        let count = 0;
         let oldest: string | null = null;
         let at = Infinity;
-        for (const [k, v] of this.sites) if (v.seenAt < at) { at = v.seenAt; oldest = k; }
-        if (oldest) { this.sites.delete(oldest); this.history.delete(oldest); }
+        for (const [k, v] of this.sites) {
+          if (this.isRegistered(k)) continue;
+          count++;
+          if (v.seenAt < at) { at = v.seenAt; oldest = k; }
+        }
+        if (count >= MAX_UNREGISTERED_SITES && oldest) { this.sites.delete(oldest); this.history.delete(oldest); }
       }
       s = { siteTopic, siteId, telemetry: null, telemetryAt: null, status: null, statusAt: null, lastAck: null, seenAt: 0 };
       this.sites.set(siteTopic, s);
@@ -394,6 +465,19 @@ export class GroundMonitoringService {
     const parsed = parseGroundTopic(topic, this.prefix);
     if (!parsed) return null;
     const { siteTopic, siteId } = parsed;
+    if (!this.accepts(siteTopic)) {
+      this.droppedUnregistered++;
+      const now = this.now();
+      this.droppedSeen.delete(siteTopic);
+      if (this.droppedSeen.size >= MAX_UNREGISTERED_SITES) this.droppedSeen.delete(this.droppedSeen.keys().next().value as string);
+      this.droppedSeen.set(siteTopic, { siteId, at: now });
+      if (now - (this.droppedLoggedAt.get(siteTopic) ?? -Infinity) >= 3_600_000) {
+        if (this.droppedLoggedAt.size >= MAX_UNREGISTERED_SITES) this.droppedLoggedAt.clear();
+        this.droppedLoggedAt.set(siteTopic, now);
+        console.warn(`[Ground MQTT] Dropping messages from unregistered site ${siteTopic} (GROUND_REQUIRE_REGISTERED_SITES=true; register it under /api/ground-monitoring/sites)`);
+      }
+      return null;
+    }
     const receivedAt = new Date(this.now()).toISOString();
     const room = groundSiteRoom(siteTopic);
 
@@ -441,9 +525,11 @@ export class GroundMonitoringService {
     if (!persist) return;
     const now = this.now();
     const last = this.history.get(siteTopic);
-    if (!historySaveReason(last, t, now, this.historyIntervalMs)) return;
+    const reason = historySaveReason(last, t, now, this.historyIntervalMs, this.statusDebounceMs);
+    if (!reason) return;
     this.history.set(siteTopic, {
       at: now,
+      statusSavedAt: reason === 'status' ? now : last?.statusSavedAt,
       bgl: t.water_level_bgl_m ?? last?.bgl,
       levelStatus: t.level_status ?? last?.levelStatus,
       temperatureStatus: t.temperature_status ?? last?.temperatureStatus,
@@ -483,6 +569,22 @@ export class GroundMonitoringService {
     return [...this.sites.values()]
       .sort((a, b) => b.seenAt - a.seenAt)
       .map((s) => ({ siteTopic: s.siteTopic, siteId: s.siteId, status: s.status, telemetryAt: s.telemetryAt }));
+  }
+
+  /**
+   * Sites heard from (streamed, or dropped by the allowlist) that are not in the enabled registry,
+   * most recent first. For the admin "Register" shortcut; never exposes telemetry.
+   */
+  unregisteredSites(limit = 100): Array<{ siteTopic: string; siteId: string; lastSeenAt: string; dropped: boolean }> {
+    const out = new Map<string, { siteTopic: string; siteId: string; at: number; dropped: boolean }>();
+    for (const s of this.sites.values()) if (!this.isRegistered(s.siteTopic)) out.set(s.siteTopic, { siteTopic: s.siteTopic, siteId: s.siteId, at: s.seenAt, dropped: false });
+    for (const [siteTopic, d] of this.droppedSeen) {
+      if (this.isRegistered(siteTopic)) continue;
+      const prev = out.get(siteTopic);
+      if (!prev || prev.at < d.at) out.set(siteTopic, { siteTopic, siteId: d.siteId, at: d.at, dropped: true });
+    }
+    return [...out.values()].sort((a, b) => b.at - a.at).slice(0, limit)
+      .map((s) => ({ siteTopic: s.siteTopic, siteId: s.siteId, lastSeenAt: new Date(s.at).toISOString(), dropped: s.dropped }));
   }
 
   /** Publish a validated command (QoS 1, not retained) to {siteTopic}/calibration/cmd. */

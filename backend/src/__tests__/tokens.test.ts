@@ -25,6 +25,7 @@ import { auth } from '../middleware/auth';
 import { socketAuth } from '../middleware/socketAuth';
 import { refreshTokens, login2FA } from '../controllers/authController';
 import { User } from '../models/User';
+import { matches, applyUpdate } from './helpers/memoryModel';
 
 const USER_ID = '507f1f77bcf86cd799439011';
 const secret = () => process.env.JWT_SECRET as string;
@@ -47,9 +48,12 @@ function expectTokenError(fn: () => unknown, code?: TokenError['code']) {
 // ─── Minimal Express req/res doubles ─────────────────────────────────────────
 
 function mockRes() {
-  const res: { statusCode: number; body: any; status(c: number): any; json(b: any): any } = {
+  const res: { statusCode: number; body: any; headers: Record<string, unknown>; status(c: number): any; json(b: any): any; setHeader(k: string, v: unknown): any; getHeader(k: string): unknown } = {
     statusCode: 200,
     body: undefined,
+    headers: {} as Record<string, unknown>,
+    setHeader(k: string, v: unknown) { this.headers[k.toLowerCase()] = v; return this; },
+    getHeader(k: string) { return this.headers[k.toLowerCase()]; },
     status(c: number) { this.statusCode = c; return this; },
     json(b: any) { this.body = b; return this; },
   };
@@ -173,7 +177,11 @@ describe('token consumers', () => {
   const originals = {
     findOne: (User as any).findOne,
     findById: (User as any).findById,
+    findOneAndUpdate: (User as any).findOneAndUpdate,
   };
+  /** Awaitable like a Mongoose query (select / lean chain). */
+  const withoutId = (filter: any) => { const rest = { ...(filter ?? {}) }; delete rest._id; return rest; };
+  const query = (v: unknown) => { const q: any = { select: () => q, lean: () => q, then: (a: any, b: any) => Promise.resolve(v).then(a, b) }; return q; };
   const fakeUser = {
     _id: USER_ID,
     isActive: true,
@@ -185,12 +193,18 @@ describe('token consumers', () => {
 
   beforeEach(() => {
     fakeUser.refreshTokens = [];
-    (User as any).findOne = async () => fakeUser;
-    (User as any).findById = async () => fakeUser;
+    (User as any).findOne = (filter: any) => query(matches(fakeUser, withoutId(filter)) ? fakeUser : null);
+    (User as any).findById = () => query(fakeUser);
+    (User as any).findOneAndUpdate = async (filter: any, update: any) => {
+      if (!matches(fakeUser, withoutId(filter))) return null;
+      applyUpdate(fakeUser, update, filter);
+      return fakeUser;
+    };
   });
   afterEach(() => {
     (User as any).findOne = originals.findOne;
     (User as any).findById = originals.findById;
+    (User as any).findOneAndUpdate = originals.findOneAndUpdate;
   });
 
   async function runAuth(token: string) {
@@ -280,7 +294,10 @@ describe('token consumers', () => {
     const res = await runRefresh(raw);
     assert.equal(res.statusCode, 200);
     assert.equal(verifyAccessToken(res.body.token).userId, USER_ID);
-    assert.equal(verifyRefreshToken(res.body.refreshToken).userId, USER_ID);
+    assert.equal(res.body.refreshToken, undefined, 'the refresh token is never in the body (M1)');
+    const cookie = String((res.headers['set-cookie'] as string[]).find((c) => c.startsWith('spaceiot_rt=')));
+    assert.match(cookie, /HttpOnly/);
+    assert.equal(verifyRefreshToken(decodeURIComponent(cookie.split(';')[0].split('=')[1])).userId, USER_ID);
     // old token was rotated out
     const reused = await runRefresh(raw);
     assert.equal(reused.statusCode, 401);

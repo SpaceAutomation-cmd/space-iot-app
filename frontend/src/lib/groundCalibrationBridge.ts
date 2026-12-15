@@ -271,6 +271,7 @@ const JOIN_ERRORS: Record<string, string> = {
   invalid_topic: 'That is not a Ground Monitoring site topic.',
   unauthorized: 'Your session is not valid for live data; sign in again.',
   forbidden: 'Ground Monitoring is not enabled for your account.',
+  not_found: 'This site is not registered to your account. Ask an administrator to assign it to you.',
   rate_limited: 'Too many site changes; wait a minute.',
   timeout: 'The SpaceIoT backend did not answer (live link down?).',
   not_connected: 'The live link to the SpaceIoT backend is down.',
@@ -306,7 +307,7 @@ export function createGroundMonitoringBridge(deps: BridgeDeps) {
     if (!deps.live) return reply(req, false, 503, { code: 'LIVE_UNAVAILABLE', error: 'Live data is not available.' });
     const topic = req.siteKey!;
     const r = await deps.live.join(topic);
-    if (!r.ok) return reply(req, false, r.error === 'forbidden' ? 403 : r.error === 'invalid_topic' ? 400 : 503, { code: r.error.toUpperCase(), error: JOIN_ERRORS[r.error] ?? 'Live data could not be opened.' });
+    if (!r.ok) return reply(req, false, r.error === 'forbidden' ? 403 : r.error === 'not_found' ? 404 : r.error === 'invalid_topic' ? 400 : 503, { code: r.error.toUpperCase(), error: JOIN_ERRORS[r.error] ?? 'Live data could not be opened.' });
     watched = r.siteTopic;
     reply(req, true, 200, joinView(r)!);
   }

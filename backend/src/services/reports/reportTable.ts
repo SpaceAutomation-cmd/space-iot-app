@@ -12,7 +12,12 @@
 import ExcelJS from 'exceljs';
 
 export type Cell = string | number | null;
-export interface ReportColumn { label: string; kind?: 'text' | 'number' }
+export interface ReportColumn {
+  label: string;
+  kind?: 'text' | 'number';
+  /** PDF only: a shorter header, wrapped to two lines ("Water Level (m BGL)"). CSV / Excel keep `label`. */
+  short?: string;
+}
 export interface ReportTable {
   title: string;
   /** File name without extension, e.g. "controller-telemetry_2026-12-05_0800". */

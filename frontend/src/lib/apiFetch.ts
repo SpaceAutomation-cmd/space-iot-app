@@ -16,6 +16,12 @@
  *                          Socket.IO reconnect in lib/socket.ts). Serialized across browser tabs
  *                          with the Web Locks API where available, so two tabs never spend the
  *                          same (rotating) refresh token.
+ *
+ * Refresh token (audit M1): it lives ONLY in the backend's httpOnly cookie (Path=/api/auth), which
+ * page JavaScript cannot read. It is never stored in localStorage; the refresh and logout calls send
+ * it with `credentials: 'include'`. A refresh token left in localStorage by an older version is
+ * removed on start-up (held in memory only) and spent once on the next refresh to obtain the
+ * cookie, so existing sessions survive the upgrade.
  *   setAuthSessionHandlers registered once by the app (components/Providers.tsx): Redux updates on
  *                          refresh and on session end.
  *   onAccessTokenChange    lets lib/socket.ts re-authenticate live sockets with a refreshed token.
@@ -30,21 +36,21 @@ export const SESSION_401_CODES: readonly string[] = ['TOKEN_EXPIRED', 'INVALID_T
 
 export interface RefreshedSession {
   token: string;
-  refreshToken: string | null;
   /** The server's user object; null when the response carried none (older backend). */
   user: Record<string, unknown> | null;
 }
 
 export type RefreshOutcome =
   | { ok: true; session: RefreshedSession }
-  /** no_refresh_token / rejected: the session was ended. unavailable: network or server problem, session kept. */
-  | { ok: false; reason: 'no_refresh_token' | 'rejected' | 'unavailable' };
+  /** rejected: the session was ended. unavailable: network or server problem, session kept. */
+  | { ok: false; reason: 'rejected' | 'unavailable' };
 
 export interface AuthSessionHandlers {
   onRefreshed?: (session: RefreshedSession) => void;
   onSessionEnded?: () => void;
 }
 
+/** `refreshToken` is the LEGACY key: read once for migration, never written. */
 const KEYS = { token: 'token', refreshToken: 'refreshToken', user: 'user' } as const;
 const LOCK_NAME = 'spaceiot-auth-refresh';
 
@@ -69,9 +75,26 @@ export function getAccessToken(): string | null {
   return usable(storage()?.getItem(KEYS.token));
 }
 
-export function getRefreshToken(): string | null {
-  return usable(storage()?.getItem(KEYS.refreshToken));
+/** Legacy refresh token taken out of localStorage (sent once in the refresh body, never stored again). */
+let legacyRefreshToken: string | null = null;
+
+/** Move a refresh token stored by an older version out of localStorage into memory. Idempotent. */
+export function adoptLegacyRefreshToken(): void {
+  const ls = storage();
+  if (!ls) return;
+  const legacy = usable(ls.getItem(KEYS.refreshToken));
+  if (legacy) legacyRefreshToken = legacy;
+  ls.removeItem(KEYS.refreshToken);
 }
+
+/** True while a legacy (pre-cookie) refresh token is waiting to be exchanged for the cookie. */
+export function hasLegacyRefreshToken(): boolean {
+  adoptLegacyRefreshToken();
+  return !!legacyRefreshToken;
+}
+
+// Boot: legacy values never stay in localStorage.
+if (typeof window !== 'undefined') adoptLegacyRefreshToken();
 
 /** The stored user object, or null when missing or not valid JSON. */
 export function getStoredUser(): Record<string, unknown> | null {
@@ -86,14 +109,15 @@ export function getStoredUser(): Record<string, unknown> | null {
 }
 
 /**
- * Persist a session. The refresh token and user are written only when present: a missing user
- * never overwrites the stored one with the string "undefined".
+ * Persist a session (access token and user). The user is written only when present: a missing user
+ * never overwrites the stored one with the string "undefined". The refresh token is never stored
+ * (httpOnly cookie).
  */
-export function storeSession(session: { token: string; refreshToken?: string | null; user?: unknown }): void {
+export function storeSession(session: { token: string; user?: unknown }): void {
   const ls = storage();
   if (!ls || !usable(session.token)) return;
   ls.setItem(KEYS.token, session.token);
-  if (typeof session.refreshToken === 'string' && usable(session.refreshToken)) ls.setItem(KEYS.refreshToken, session.refreshToken);
+  ls.removeItem(KEYS.refreshToken);
   if (session.user && typeof session.user === 'object') ls.setItem(KEYS.user, JSON.stringify(session.user));
 }
 
@@ -103,6 +127,7 @@ export function clearStoredSession(): void {
   ls.removeItem(KEYS.token);
   ls.removeItem(KEYS.user);
   ls.removeItem(KEYS.refreshToken);
+  legacyRefreshToken = null;
 }
 
 /** `{ Authorization: 'Bearer …' }` for the current token, or `{}` when there is none. */
@@ -161,37 +186,44 @@ function runExclusive(task: () => Promise<RefreshOutcome>): Promise<RefreshOutco
 async function refreshNow(failedToken: string | null): Promise<RefreshOutcome> {
   const current = getAccessToken();
   if (current && current !== failedToken) {
-    return { ok: true, session: { token: current, refreshToken: getRefreshToken(), user: getStoredUser() } };
+    return { ok: true, session: { token: current, user: getStoredUser() } };
   }
-  const refreshToken = getRefreshToken();
-  if (!refreshToken) {
-    endSession();
-    return { ok: false, reason: 'no_refresh_token' };
-  }
+  adoptLegacyRefreshToken();
+  const legacy = legacyRefreshToken;
 
   let res: Response;
   try {
+    // The httpOnly cookie carries the refresh token; a legacy token (older version) goes once in the body.
     res = await fetch(API_ENDPOINTS.AUTH_REFRESH, {
       method: 'POST',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken }),
+      body: JSON.stringify(legacy ? { refreshToken: legacy } : {}),
     });
   } catch {
     return { ok: false, reason: 'unavailable' };
   }
   if (res.status === 401 || res.status === 403) {
+    let code: unknown;
+    try { code = (await res.clone().json())?.code; } catch { /* not JSON */ }
+    if (code === 'REFRESH_SUPERSEDED') {
+      // Another tab rotated the cookie a moment ago: use its access token, keep the session.
+      const other = getAccessToken();
+      if (other && other !== failedToken) return { ok: true, session: { token: other, user: getStoredUser() } };
+      return { ok: false, reason: 'unavailable' };
+    }
     endSession();
     return { ok: false, reason: 'rejected' };
   }
   if (!res.ok) return { ok: false, reason: 'unavailable' };
+  if (legacy) legacyRefreshToken = null;   // exchanged for the cookie
 
-  let data: { token?: unknown; refreshToken?: unknown; user?: unknown } | null = null;
+  let data: { token?: unknown; user?: unknown } | null = null;
   try { data = await res.json(); } catch { /* not JSON */ }
   if (typeof data?.token !== 'string' || !usable(data.token)) return { ok: false, reason: 'unavailable' };
 
   const session: RefreshedSession = {
     token: data.token,
-    refreshToken: typeof data.refreshToken === 'string' && usable(data.refreshToken) ? data.refreshToken : null,
     user: data.user && typeof data.user === 'object' ? (data.user as Record<string, unknown>) : null,
   };
   storeSession(session);

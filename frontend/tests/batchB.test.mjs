@@ -36,16 +36,18 @@ describe('SEC-01 — 15-minute access tokens renew silently', () => {
     let accepted = 'access-0';
     let refreshCalls = 0;
     let ended = 0;
+    let cookie = 'refresh-0';   // httpOnly refresh cookie (M1): sent only with credentials: 'include'
     globalThis.fetch = async (input, init = {}) => {
       const url = String(input);
       if (url === E.AUTH_REFRESH) {
         refreshCalls += 1;
         await delay(10);
-        const { refreshToken } = JSON.parse(init.body);
-        if (refreshToken !== `refresh-${generation}`) return json(401, { error: 'revoked' });
+        const presented = init.credentials === 'include' ? cookie : null;
+        if (presented !== `refresh-${generation}`) return json(401, { error: 'revoked' });
         generation += 1;
         accepted = `access-${generation}`;
-        return json(200, { success: true, token: accepted, refreshToken: `refresh-${generation}`, user: { _id: 'u1', role: 'operator' } });
+        cookie = `refresh-${generation}`;
+        return json(200, { success: true, token: accepted, user: { _id: 'u1', role: 'operator' } });
       }
       const auth = new Headers(init.headers).get('Authorization');
       if (!accepted || auth !== `Bearer ${accepted}`) return json(401, { error: 'Token expired', code: 'TOKEN_EXPIRED' });
@@ -53,7 +55,7 @@ describe('SEC-01 — 15-minute access tokens renew silently', () => {
     };
     const expire = () => { accepted = null; };
     const unregister = api.setAuthSessionHandlers({ onSessionEnded: () => { ended += 1; } });
-    api.storeSession({ token: 'access-0', refreshToken: 'refresh-0', user: { _id: 'u1' } });
+    api.storeSession({ token: 'access-0', user: { _id: 'u1' } });
 
     try {
       assert.equal((await api.apiFetch(E.DEVICES)).status, 200, 'fresh token works');
@@ -66,7 +68,8 @@ describe('SEC-01 — 15-minute access tokens renew silently', () => {
         assert.equal(api.getAccessToken(), `access-${period}`, 'new token stored');
       }
       assert.equal(ended, 0, 'never logged out');
-      assert.equal(api.getRefreshToken(), 'refresh-3', 'rotated refresh token kept');
+      assert.equal(cookie, 'refresh-3', 'rotated refresh token kept (httpOnly cookie)');
+      assert.equal(localStorage.getItem('refreshToken'), null, 'never in localStorage');
     } finally {
       unregister();
       api.clearStoredSession();

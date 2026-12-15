@@ -127,6 +127,8 @@ export const API_ENDPOINTS = {
   // Ground Monitoring live data (private HiveMQ broker, via the backend) and WIRE / CORRECTION commands.
   GROUND_STATUS: (topic?: string) => `${API_BASE_URL}/api/ground-monitoring/status${topic ? `?topic=${encodeURIComponent(topic)}` : ''}`,
   GROUND_COMMAND: `${API_BASE_URL}/api/ground-monitoring/command`,
+  GROUND_SITES: `${API_BASE_URL}/api/ground-monitoring/sites`,
+  GROUND_SITE: (id: string) => `${API_BASE_URL}/api/ground-monitoring/sites/${encodeURIComponent(id)}`,
   // Plug & Approve inbox (engineer / admin / super_admin): devices that bootstrapped with a valid
   // batch token but are not registered yet. Approve registers + arms; reject dismisses.
   CONTROLLER_PENDING: `${API_BASE_URL}/api/controllers/pending`,

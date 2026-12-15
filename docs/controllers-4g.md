@@ -65,15 +65,17 @@ No browser ever connects to MQTT or receives broker credentials.
 
 ### Single backend instance only
 
-Live controller state, per-controller processing queues, the status/timeout tracker and
-Socket.io rooms are held **in one backend process**. Running more than one backend
-instance is **not supported**: telemetry, confirmations and room emits would split
-across instances and timeouts could fire twice. Horizontal scaling would require:
+Live controller state, per-controller processing queues and the status/timeout tracker are
+held **in one backend process**. Running more than one backend instance is **not supported
+for 4G controllers**: telemetry and confirmations would split across instances and timeouts
+could fire twice.
 
-- shared live state and command locks (e.g. Redis),
-- a Socket.io adapter (e.g. `@socket.io/redis-adapter`),
-- a single designated MQTT subscriber, or broker shared subscriptions (`$share/…`),
-- moving the in-memory `express-rate-limit` stores to a shared store.
+With `REDIS_URL` set (`backend/src/services/redis.ts`) the shared parts are already in Redis:
+rate limits, Socket.io rooms (`@socket.io/redis-adapter`), device pairing codes (with a TTL)
+and a leader lock (`SET NX PX`) so that only one instance runs the background sweeps. Still
+missing for horizontal scaling of controllers: shared live state and command locks, and a
+single designated MQTT subscriber or broker shared subscriptions (`$share/…`). Without
+`REDIS_URL` everything stays in memory (local development needs no Redis).
 
 ### Data model
 
@@ -239,6 +241,38 @@ credential on the broker. **Do not reuse the platform/shared broker credentials.
 
 Rotation (`POST /api/controllers/:id/credentials/rotate`, 5/hour/user) issues a new
 password; update it on the broker yourself — the old one remains valid there until changed.
+
+#### Provisioning interface (`backend/src/services/brokerProvisioning.ts`)
+
+External-broker credentials go through one interface, `BrokerCredentialProvisioner`
+(`provision({ username, password, rules })` / `revoke(username)`), selected by
+`BROKER_PROVISIONER`:
+
+| Value | Broker | What it does |
+|---|---|---|
+| `manual` (default) | HiveMQ Cloud, Mosquitto, anything | No network call. Returns the exact username, topics and permissions to create (steps 1–2 above). |
+| `emqx` | self-hosted EMQX 5 | Creates or rotates the user in the built-in database authenticator and writes its ACL rules through the management REST API (`EMQX_API_URL` (https), `EMQX_API_KEY`, `EMQX_API_SECRET`). `revoke` deletes both. |
+
+`controllerAclRules(controllerId)` builds the per-controller ACL from the protocol topics:
+publish `state` and `ack`, subscribe `cmd`, deny everything else. The interface is not yet
+called automatically by credential issuance and rotation; until it is, run it from an admin
+script, or apply the `manual` steps.
+
+Choosing a broker:
+
+- **HiveMQ Cloud** (managed): TLS on 8883 out of the box. Credentials and roles are managed in
+  the console (*Access Management*); larger plans also offer a management REST API, so check your
+  plan's documentation before automating it. Use `manual`.
+- **EMQX** (self-hosted): enable the built-in database authenticator and authorizer, expose the
+  dashboard API on HTTPS only (behind a firewall), create an API key with the smallest scope, and
+  serve MQTT over TLS (8883) with a CA-signed certificate. Use `emqx`.
+- **Mosquitto** (self-hosted): `listener 8883` with `cafile` / `certfile` / `keyfile` and
+  `require_certificate false`, `allow_anonymous false`, and either a `password_file` plus
+  `acl_file` (`user <controllerId>` / `topic write controllers/<id>/state` …), or the dynamic
+  security plugin. Use `manual` and apply the steps with `mosquitto_passwd` / the ACL file.
+
+Whatever the broker: TLS only, one credential per device, no wildcard permissions for devices,
+and the backend's own user is never flashed into a device.
 
 ### aws (AWS IoT Core) — certificates, not passwords
 

@@ -108,7 +108,8 @@ describe('SEC-01 — 15-minute access tokens', () => {
     assert.equal(r.status, 200);
     const body: any = await r.json();
     assert.equal(lifetime(body.token), 15 * 60, 'renewed access token is short-lived too');
-    assert.ok(body.refreshToken && body.refreshToken !== refresh, 'refresh token rotated');
+    const rotated = r.headers.getSetCookie().find((c) => c.startsWith('spaceiot_rt='));
+    assert.ok(rotated && !rotated.includes(encodeURIComponent(refresh)) && body.refreshToken === undefined, 'refresh token rotated (httpOnly cookie only)');
 
     const me2 = await fetch(`${base}/api/auth/me`, { headers: { Authorization: `Bearer ${body.token}` } });
     assert.equal(me2.status, 200);

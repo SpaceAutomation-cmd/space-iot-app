@@ -173,7 +173,7 @@ class TTNMqttService {
         const updated = await TTNDevice.findOneAndUpdate(
           { deviceId, applicationId, isOnline: true },
           { $set: { isOnline: false } },
-          { new: true }
+          { returnDocument: 'after' }
         );
 
         this.offlineTimers.delete(key);

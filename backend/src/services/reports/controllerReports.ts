@@ -6,7 +6,7 @@
  * scaling (the same formula as the dashboard and the alarm engine); unscaled channels are
  * reported in volts and labelled so. Row counts are capped; a capped report says so in its notes.
  */
-import mongoose from 'mongoose';
+import mongoose, { Types } from 'mongoose';
 import { NetworkDevice } from '../../models/NetworkDevice';
 import { ControllerTelemetry } from '../../models/ControllerTelemetry';
 import { ControllerCommand } from '../../models/ControllerCommand';
@@ -33,7 +33,7 @@ export const RANGE_RULES: Record<ReportType, { defaultMs: number; maxMs: number 
 
 export interface ReportRequest {
   type: ReportType;
-  ownerId: unknown;
+  ownerId: Types.ObjectId | string;
   /** Mongo filter on NetworkDevice from the hierarchy / controller filters. */
   deviceFilter: Record<string, unknown>;
   from: Date;

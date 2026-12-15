@@ -25,6 +25,7 @@ import reportRoutes from '../routes/reportRoutes';
 import { setGroundMonitoringService } from '../controllers/groundMonitoringController';
 import {
   DEFAULT_GROUND_TOPIC_PREFIX, GroundMonitoringService, HISTORY_BGL_DELTA_M, historySaveIntervalMs, historySaveReason, toHistoryDoc,
+  statusSaveDebounceMs, DEFAULT_STATUS_SAVE_DEBOUNCE_MS,
 } from '../services/groundMonitoringMqttService';
 import {
   GROUND_MAX_SCAN, downsample, isFaultStatus, parseReportTopic, summarizeGround, validTimeZone, zoneOffsetLabel, zonedTime,
@@ -37,6 +38,7 @@ import { canAccessSubpage, defaultSubpagesForRole, SUBPAGE_DEFINITIONS, SUBPAGE_
 import { ALL_MODULES } from '../models/Role';
 import { signAccessToken } from '../utils/tokens';
 import { memoryCollection, installStubs, seed } from './helpers/memoryModel';
+import { GroundSite } from '../models/GroundSite';
 
 const ROOT = path.resolve(__dirname, '../../..');
 const P = DEFAULT_GROUND_TOPIC_PREFIX;
@@ -75,7 +77,7 @@ describe('Ground Monitoring historian', () => {
   });
 
   test('throttle: first reading, then once per interval, at once on status / cal_count change or a 0.05 m move', async () => {
-    const h = historian();
+    const h = historian({ GROUND_STATUS_SAVE_DEBOUNCE_MS: '0' });
     h.send(base);
     assert.equal(h.saved.length, 1, 'first reading after start-up');
     h.tick(10_000); h.send({ ...base, water_level_bgl_m: 12.53 });
@@ -100,6 +102,67 @@ describe('Ground Monitoring historian', () => {
     assert.equal(h.emits.filter((e) => e[1] === 'groundTelemetry').length, 10, 'every reading still streams live');
     assert.equal(historySaveReason(undefined, base as any, T0, 60_000), 'first');
     assert.equal(HISTORY_BGL_DELTA_M, 0.05);
+  });
+
+  test('status debounce from GROUND_STATUS_SAVE_DEBOUNCE_MS: default 30 s, 0 disables, invalid values fall back', () => {
+    assert.equal(DEFAULT_STATUS_SAVE_DEBOUNCE_MS, 30_000);
+    assert.equal(statusSaveDebounceMs({}), 30_000);
+    assert.equal(statusSaveDebounceMs({ GROUND_STATUS_SAVE_DEBOUNCE_MS: '0' }), 0);
+    assert.equal(statusSaveDebounceMs({ GROUND_STATUS_SAVE_DEBOUNCE_MS: '120000' }), 120_000);
+    for (const bad of ['-1', 'abc', '1.5', '999999999', '']) assert.equal(statusSaveDebounceMs({ GROUND_STATUS_SAVE_DEBOUNCE_MS: bad }), 30_000, bad);
+    assert.equal(new GroundMonitoringService({ GROUND_STATUS_SAVE_DEBOUNCE_MS: '5000' } as any).statusDebounceMs, 5_000);
+  });
+
+  test('status debounce: rapid level_status / temperature_status flips inside the window are not saved again', () => {
+    const h = historian();
+    h.send(base);
+    assert.equal(h.saved.length, 1, 'first reading');
+    h.tick(1_000); h.send({ ...base, level_status: 'OPEN' });
+    assert.equal(h.saved.length, 2, 'first status change saves at once');
+    for (let i = 0; i < 20; i++) {
+      h.tick(1_000);
+      h.send({ ...base, level_status: i % 2 ? 'OPEN' : 'OK', temperature_status: i % 3 ? 'OK' : 'SHORT' });
+    }
+    assert.equal(h.saved.length, 2, '20 flips in 20 s: no extra rows');
+    h.tick(5_000); h.send({ ...base, level_status: 'SHORT' });
+    assert.equal(h.saved.length, 2, '26 s after the last status save: still debounced');
+  });
+
+  test('status debounce: a flip after the window saves at once', () => {
+    const h = historian({ GROUND_STATUS_SAVE_DEBOUNCE_MS: '30000' });
+    h.send(base);
+    h.tick(1_000); h.send({ ...base, level_status: 'OPEN' });
+    assert.equal(h.saved.length, 2);
+    h.tick(10_000); h.send({ ...base, level_status: 'OK' });
+    assert.equal(h.saved.length, 2, 'inside the window');
+    h.tick(20_000); h.send({ ...base, level_status: 'OK' });
+    assert.equal(h.saved.length, 3, '30 s after the last status save, status differs from the stored one: saved');
+    assert.equal(h.saved[2].levelStatus, 'OK');
+    h.tick(1_000); h.send({ ...base, level_status: 'OPEN' });
+    assert.equal(h.saved.length, 3, 'the window restarts from that save');
+    h.tick(30_000); h.send({ ...base, level_status: 'OPEN' });
+    assert.equal(h.saved.length, 4);
+  });
+
+  test('status debounce never delays cal_count changes, level moves or the interval save', () => {
+    const h = historian();
+    h.send(base);
+    h.tick(1_000); h.send({ ...base, level_status: 'OPEN' });
+    assert.equal(h.saved.length, 2);
+    h.tick(1_000); h.send({ ...base, level_status: 'OK', cal_count: 4 });
+    assert.equal(h.saved.length, 3, 'cal_count change saves immediately despite the status debounce');
+    h.tick(1_000); h.send({ ...base, level_status: 'OPEN', cal_count: 5 });
+    assert.equal(h.saved.length, 4, 'and again');
+    h.tick(1_000); h.send({ ...base, level_status: 'OK', cal_count: 5, water_level_bgl_m: 12.6 });
+    assert.equal(h.saved.length, 5, '0.05 m move still saves at once');
+    const same = { ...base, level_status: 'OK', cal_count: 5, water_level_bgl_m: 12.6 };
+    h.tick(59_000); h.send(same);
+    assert.equal(h.saved.length, 5);
+    h.tick(1_000); h.send(same);
+    assert.equal(h.saved.length, 6, 'the 60 s interval save is unchanged');
+    assert.equal(historySaveReason({ at: 0, levelStatus: 'OK', statusSavedAt: 0 }, { level_status: 'OPEN', cal_count: 2 }, 1_000, 60_000, 30_000), 'calibration');
+    assert.equal(historySaveReason({ at: 0, levelStatus: 'OK', statusSavedAt: 0 }, { level_status: 'OPEN' }, 1_000, 60_000, 30_000), null);
+    assert.equal(historySaveReason({ at: 0, levelStatus: 'OK', statusSavedAt: 0 }, { level_status: 'OPEN' }, 30_000, 60_000, 30_000), 'status');
   });
 
   test('stored document: camelCase fields, server timestamp, only the fields the reading carried', async () => {
@@ -206,6 +269,7 @@ const users = memoryCollection();
 const logs = memoryCollection();
 const sysConfigs = memoryCollection();
 const history = memoryCollection();
+const groundSites = memoryCollection([['siteTopic']]);
 const restores: Array<() => void> = [];
 const savedConsole = { log: console.log, warn: console.warn, error: console.error };
 let server: http.Server;
@@ -236,8 +300,10 @@ describe('/api/reports/ground-monitoring', () => {
 
   before(async () => {
     for (const k of ['log', 'warn', 'error'] as const) console[k] = () => {};
-    restores.push(installStubs(User, users), installStubs(ActivityLog, logs), installStubs(SystemConfig, sysConfigs), installStubs(GroundTelemetry, history));
+    restores.push(installStubs(User, users), installStubs(ActivityLog, logs), installStubs(SystemConfig, sysConfigs), installStubs(GroundTelemetry, history), installStubs(GroundSite, groundSites));
     engineer = await mkUser('engineer', ['dashboard', 'scada', 'reports']);
+    // Per-customer registry: every test site belongs to the engineer; admins see all sites.
+    for (const siteId of ['bw3', 'old-well', 'new-site', 'dense']) await seed(groundSites, { siteTopic: `${P}/${siteId}`, siteId, owner: engineer._id, enabled: true, ...(siteId === 'bw3' ? { displayName: 'Village Well 3' } : {}) });
     admin = await mkUser('admin', ['dashboard']);
     operator = await mkUser('operator', ['dashboard', 'reports']);
     legacyOperator = await seed(users, { name: 'Legacy', email: `legacy-${crypto.randomBytes(3).toString('hex')}@example.com`, role: 'operator', isActive: true, authProvider: 'google', permissions: ['dashboard', 'reports'], subpagePermissions: [] });
@@ -292,11 +358,26 @@ describe('/api/reports/ground-monitoring', () => {
     assert.equal(r.headers.get('cache-control'), 'no-store');
     const by = Object.fromEntries(r.json.sites.map((s: any) => [s.siteId, s]));
     assert.deepEqual(Object.keys(by), ['bw3', 'new-site', 'old-well'], 'sorted by site id');
-    assert.deepEqual(by['old-well'], { siteTopic: `${P}/old-well`, siteId: 'old-well', lastSeenAt: new Date(T0 - 86_400_000).toISOString(), live: false, status: null, hasHistory: true });
-    assert.deepEqual(by['new-site'], { siteTopic: `${P}/new-site`, siteId: 'new-site', lastSeenAt: new Date(T0 + 300_000).toISOString(), live: true, status: 'online', hasHistory: false });
+    assert.deepEqual(by['old-well'], { siteTopic: `${P}/old-well`, siteId: 'old-well', displayName: '', lastSeenAt: new Date(T0 - 86_400_000).toISOString(), live: false, status: null, hasHistory: true });
+    assert.deepEqual(by['new-site'], { siteTopic: `${P}/new-site`, siteId: 'new-site', displayName: '', lastSeenAt: new Date(T0 + 300_000).toISOString(), live: true, status: 'online', hasHistory: false });
+    assert.equal(by.bw3.displayName, 'Village Well 3', 'registered name shown alongside the site id');
     assert.equal(by.bw3.live, true);
     assert.equal(by.bw3.hasHistory, true);
     assert.equal(by.bw3.lastSeenAt, new Date(T0 + 300_000).toISOString(), 'the newer of stored and live');
+  });
+
+  test("isolation: another customer sees none of these sites; every format answers 404 SITE_NOT_FOUND", async () => {
+    const r = await call('/sites', granted);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json.sites, []);
+    for (const format of ['json', 'csv', 'xlsx', 'pdf']) {
+      const t = await call(`/telemetry?topic=${encodeURIComponent(SITE)}&format=${format}&${range(T0 - 60_000, T0 + 3_600_000)}`, granted);
+      assert.equal(t.status, 404, format);
+      assert.equal(t.json.code, 'SITE_NOT_FOUND');
+    }
+    assert.equal(exported().filter((l) => String(l.user) === String(granted._id)).length, 0);
+    const all = await call('/sites', admin);
+    assert.deepEqual(all.json.sites.map((s: any) => s.siteId), ['bw3', 'new-site', 'old-well']);
   });
 
   test('JSON preview: summary over the period, 13 columns, rows in Asia/Kolkata by default; not audited', async () => {

@@ -1,6 +1,6 @@
 import { createSlice, createAsyncThunk, type PayloadAction } from '@reduxjs/toolkit';
 import { API_ENDPOINTS } from '@/lib/config';
-import { apiFetch, clearStoredSession, getAccessToken, getRefreshToken, getStoredUser, storeSession } from '@/lib/apiFetch';
+import { apiFetch, clearStoredSession, getAccessToken, getStoredUser, hasLegacyRefreshToken, storeSession } from '@/lib/apiFetch';
 
 interface User {
   _id: string;
@@ -45,8 +45,9 @@ const isBrowser = typeof window !== 'undefined';
 
 const getStoredToken = (): string | null => getAccessToken();
 
-const saveAuthData = (token: string, user?: User | null, refreshToken?: string | null) => {
-  storeSession({ token, user, refreshToken });
+/** Access token and user only: the refresh token arrives as an httpOnly cookie (credentials: 'include'). */
+const saveAuthData = (token: string, user?: User | null) => {
+  storeSession({ token, user });
 };
 
 const clearAuthData = () => clearStoredSession();
@@ -76,6 +77,7 @@ export const login = createAsyncThunk(
   async (credentials: { email: string; password: string }, { rejectWithValue }) => {
     try {
       const response = await fetch(API_ENDPOINTS.LOGIN, {
+        credentials: 'include',   // receives the httpOnly refresh cookie
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -95,7 +97,7 @@ export const login = createAsyncThunk(
       // 2FA required — don't save auth yet
       if (data.require2FA) return data;
 
-      saveAuthData(data.token, data.user, data.refreshToken);
+      saveAuthData(data.token, data.user);
       return data;
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Network error';
@@ -113,6 +115,7 @@ export const setupSystem = createAsyncThunk(
   async (userData: { name: string; email: string; password: string; userType?: string; purposeType?: string; purposeDescription?: string }, { rejectWithValue }) => {
     try {
       const response = await fetch(API_ENDPOINTS.SETUP, {
+        credentials: 'include',   // receives the httpOnly refresh cookie
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(userData),
@@ -135,6 +138,7 @@ export const register = createAsyncThunk(
   async (userData: { name: string; email: string; password: string; phone?: string; userType?: string; purposeType?: string; purposeDescription?: string }, { rejectWithValue }) => {
     try {
       const response = await fetch(API_ENDPOINTS.REGISTER, {
+        credentials: 'include',   // receives the httpOnly refresh cookie
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -151,7 +155,7 @@ export const register = createAsyncThunk(
       // Email verification required — don't log in yet
       if (data.requireEmailVerification) return data;
 
-      saveAuthData(data.token, data.user, data.refreshToken);
+      saveAuthData(data.token, data.user);
       return data;
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Network error';
@@ -169,6 +173,7 @@ export const googleLogin = createAsyncThunk(
   async (googleData: { credential: string }, { rejectWithValue }) => {
     try {
       const response = await fetch(API_ENDPOINTS.GOOGLE_AUTH, {
+        credentials: 'include',   // receives the httpOnly refresh cookie
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -182,7 +187,7 @@ export const googleLogin = createAsyncThunk(
         return rejectWithValue(data.message || 'Google login failed');
       }
 
-      saveAuthData(data.token, data.user, data.refreshToken);
+      saveAuthData(data.token, data.user);
       return data;
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Network error';
@@ -207,7 +212,7 @@ export const getCurrentUser = createAsyncThunk(
   'auth/getCurrentUser',
   async (_, { getState, rejectWithValue }) => {
     const state = getState() as { auth: AuthState };
-    if (!state.auth.token && !getStoredToken() && !getRefreshToken()) {
+    if (!state.auth.token && !getStoredToken() && !hasLegacyRefreshToken()) {
       return rejectWithValue('No token found');
     }
     try {
@@ -288,6 +293,7 @@ export const verifyOTP = createAsyncThunk(
   async (payload: { identifier: string; otp: string; type: string }, { rejectWithValue }) => {
     try {
       const response = await fetch(API_ENDPOINTS.VERIFY_OTP, {
+        credentials: 'include',   // receives the httpOnly refresh cookie
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -295,7 +301,7 @@ export const verifyOTP = createAsyncThunk(
       const data = await response.json();
       if (!response.ok) return rejectWithValue(data.message || 'Verification failed');
       if (data.token && data.user) {
-        saveAuthData(data.token, data.user, data.refreshToken);
+        saveAuthData(data.token, data.user);
       }
       return data;
     } catch (error) {
@@ -354,13 +360,14 @@ export const login2FA = createAsyncThunk(
   async (payload: { tempToken: string; code: string }, { rejectWithValue }) => {
     try {
       const response = await fetch(API_ENDPOINTS.LOGIN_2FA, {
+        credentials: 'include',   // receives the httpOnly refresh cookie
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
       const data = await response.json();
       if (!response.ok) return rejectWithValue(data.message || '2FA verification failed');
-      saveAuthData(data.token, data.user, data.refreshToken);
+      saveAuthData(data.token, data.user);
       return data;
     } catch (error) {
       return rejectWithValue(error instanceof Error ? error.message : 'Network error');
@@ -458,8 +465,8 @@ export const updatePassword = createAsyncThunk(
 );
 
 /**
- * Logout — revokes the refresh token server-side, then clears local state.
- * POST /api/auth/logout needs no valid access token (the refresh token is the credential), so an
+ * Logout — revokes the refresh-token family server-side (httpOnly cookie), then clears local state.
+ * POST /api/auth/logout needs no valid access token (the cookie is the credential), so an
  * expired session still revokes its refresh token. Plain fetch: logging out never refreshes.
  */
 export const logoutUser = createAsyncThunk(
@@ -467,19 +474,18 @@ export const logoutUser = createAsyncThunk(
   async (_, { getState, dispatch }) => {
     const state = getState() as { auth: AuthState };
     const token = state.auth.token || getStoredToken();
-    const refreshToken = getRefreshToken();
-    if (token || refreshToken) {
-      try {
-        await fetch(API_ENDPOINTS.LOGOUT, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({ refreshToken }),
-        });
-      } catch { /* ignore network errors — always clear local state */ }
-    }
+    // The httpOnly refresh cookie identifies the session; the server revokes its family and clears it.
+    try {
+      await fetch(API_ENDPOINTS.LOGOUT, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({}),
+      });
+    } catch { /* ignore network errors — always clear local state */ }
     dispatch(logout());
   }
 );

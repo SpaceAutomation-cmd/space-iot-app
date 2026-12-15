@@ -3,15 +3,17 @@
  *
  *   GET /api/reports/ground-monitoring/sites
  *       Sites that have stored history (GroundTelemetry) merged with the sites the live service has
- *       heard from since start-up: { siteTopic, siteId, lastSeenAt, live, status, hasHistory }.
+ *       heard from since start-up: { siteTopic, siteId, displayName, lastSeenAt, live, status, hasHistory }
+ *       (displayName from the GroundSite registry, '' when the site is not registered or unnamed).
  *   GET /api/reports/ground-monitoring/telemetry
  *       topic (or siteTopic), from, to (ISO; default the last 24 h; at most 31 days),
  *       format = json | csv | xlsx | pdf (default json), tz = IANA zone (default Asia/Kolkata).
  *       json = on-screen preview: summary over the whole period + the first 100 rows (not audited).
  *
  * Authenticated, module-gated and rate limited in routes/reportRoutes.ts. File exports are audited
- * as REPORT_EXPORTED. Ground sites are not owner-scoped (the same as the live Ground Monitoring
- * screen): the module permission decides who may report on them.
+ * as REPORT_EXPORTED. Sites are scoped per customer (services/groundSiteAccess.ts): admin /
+ * super_admin see every site, everyone else only the sites they own in the GroundSite registry; a
+ * site outside the caller's scope answers 404 SITE_NOT_FOUND in every format.
  */
 import { Request, Response } from 'express';
 import { z } from 'zod';
@@ -23,6 +25,8 @@ import { toCsv, toXlsx } from '../services/reports/reportTable';
 import { toPdf } from '../services/reports/pdfWriter';
 import { getGroundMonitoringService } from './groundMonitoringController';
 import { logActivity } from '../utils/logActivity';
+import { accessibleGroundSiteTopics, canAccessGroundSite } from '../services/groundSiteAccess';
+import { GroundSite } from '../models/GroundSite';
 
 const CONTENT_TYPES = {
   csv: 'text/csv; charset=utf-8',
@@ -41,8 +45,9 @@ const query = z.object({
 
 const bad = (res: Response, message: string, code = 'VALIDATION_ERROR') => res.status(400).json({ error: 'Invalid request', message, code });
 
-export async function listGroundReportSites(_req: Request, res: Response) {
+export async function listGroundReportSites(req: Request, res: Response) {
   try {
+    const scope = await accessibleGroundSiteTopics(req.user);
     const merged = new Map<string, { siteTopic: string; siteId: string; lastSeenAt: string | null; live: boolean; status: 'online' | 'offline' | null; hasHistory: boolean }>();
     for (const s of await historianSites()) {
       merged.set(s.siteTopic, { siteTopic: s.siteTopic, siteId: s.siteId, lastSeenAt: s.lastSeenAt.toISOString(), live: false, status: null, hasHistory: true });
@@ -56,7 +61,14 @@ export async function listGroundReportSites(_req: Request, res: Response) {
         live: s.status !== 'offline', status: s.status, hasHistory: !!prev,
       });
     }
-    const sites = [...merged.values()].sort((a, b) => a.siteId.localeCompare(b.siteId) || a.siteTopic.localeCompare(b.siteTopic));
+    const visible = [...merged.values()].filter((s) => scope === null || scope.has(s.siteTopic)).sort((a, b) => a.siteId.localeCompare(b.siteId) || a.siteTopic.localeCompare(b.siteTopic));
+    const names = new Map<string, string>();
+    if (visible.length) {
+      const docs = await GroundSite.find({ siteTopic: { $in: visible.map((s) => s.siteTopic) } }).select({ siteTopic: 1, displayName: 1 })
+        .lean<Array<{ siteTopic: string; displayName?: string }>>();
+      for (const d of docs) if (d.displayName) names.set(d.siteTopic, d.displayName);
+    }
+    const sites = visible.map((s) => ({ ...s, displayName: names.get(s.siteTopic) ?? '' }));
     res.set('Cache-Control', 'no-store');
     return res.json({ sites });
   } catch (error) {
@@ -76,6 +88,9 @@ export async function exportGroundReport(req: Request, res: Response) {
     if (q.topic && q.siteTopic && q.topic !== q.siteTopic) return bad(res, 'Give topic or siteTopic, not two different sites.');
     const site = parseReportTopic(q.topic ?? q.siteTopic);
     if (!site) return bad(res, 'topic must be a site topic such as capuf/glt500t/<siteId>.', 'TOPIC_INVALID');
+    if (!(await canAccessGroundSite(req.user, site.siteTopic))) {
+      return res.status(404).json({ error: 'Site not found', message: 'No such Ground Monitoring site.', code: 'SITE_NOT_FOUND' });
+    }
     const tz = q.tz === undefined ? DEFAULT_REPORT_TZ : validTimeZone(q.tz);
     if (!tz) return bad(res, 'tz must be an IANA time zone such as Asia/Kolkata.');
 
@@ -99,7 +114,7 @@ export async function exportGroundReport(req: Request, res: Response) {
       });
     }
 
-    const body = format === 'csv' ? toCsv(table) : format === 'xlsx' ? await toXlsx(table, { headerBlock: true }) : toPdf(table, `generated ${zonedTime(new Date(), tz)} ${tz}`);
+    const body = format === 'csv' ? toCsv(table) : format === 'xlsx' ? await toXlsx(table, { headerBlock: true }) : toPdf(table, `${zonedTime(new Date(), tz)} ${tz}`);
     void logActivity(req.user, 'REPORT_EXPORTED', 'reports', table.title, undefined, {
       report: 'ground_monitoring', format, rows: table.rows.length, readings: report.total,
       downsampled: report.stride > 1, ...(report.stride > 1 ? { stride: report.stride } : {}),

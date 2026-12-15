@@ -8,7 +8,7 @@ import {
   setup2FA, verify2FA, disable2FA, login2FA,
 } from '../controllers/authController';
 import { auth } from '../middleware/auth';
-import { authLimiter, strictAuthLimiter, refreshLimiter, logoutLimiter } from '../middleware/rateLimiter';
+import { authLimiter, strictAuthLimiter, strictUserAuthLimiter, refreshLimiter, logoutLimiter } from '../middleware/rateLimiter';
 
 const router = express.Router();
 
@@ -40,7 +40,7 @@ router.post('/login-2fa',      authLimiter,       login2FA);
 // ── Protected ─────────────────────────────────────────────────────────────────
 router.get('/me',              auth, getMe);
 router.put('/profile',         auth, updateProfile);
-router.put('/password',        auth, updatePassword);
+router.put('/password',        auth, strictUserAuthLimiter, updatePassword);
 
 // Protected — phone OTP: disabled (501) until a real SMS provider is integrated (SEC-05)
 router.post('/send-phone-otp', auth, authLimiter, phoneOtpDisabled);
@@ -48,7 +48,7 @@ router.post('/verify-phone-otp', auth, authLimiter, phoneOtpDisabled);
 
 // Protected — 2FA management
 router.post('/setup-2fa',      auth, setup2FA);
-router.post('/verify-2fa',     auth, verify2FA);
-router.post('/disable-2fa',    auth, disable2FA);
+router.post('/verify-2fa',     auth, strictUserAuthLimiter, verify2FA);
+router.post('/disable-2fa',    auth, strictUserAuthLimiter, disable2FA);
 
 export default router;
