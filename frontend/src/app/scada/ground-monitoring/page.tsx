@@ -15,8 +15,8 @@
  * (services/groundMonitoringMqttService.ts). This wrapper owns the authenticated Socket.IO connection and
  * the API calls (apiFetch) and serves the dashboard over a schema-checked postMessage channel
  * (lib/groundCalibrationBridge.ts): live telemetry / LWT status / calibration ACKs of the watched site,
- * GET /api/ground-monitoring/status, POST /api/ground-monitoring/command (WIRE / CORRECTION) and the
- * GLT500T calibration API. Tokens and broker credentials never enter the iframe.
+ * GET /api/ground-monitoring/status, POST /api/ground-monitoring/command (AIR_CAL / WIRE / CASING /
+ * CORRECTION) and the GLT500T site calibration API. Tokens and broker credentials never enter the iframe.
  *
  * "Manage Sites" (engineer / admin / super_admin) opens the site registry dialog
  * (components/ground-monitoring). After a change the dashboard is reloaded (same sandbox) so it
@@ -57,6 +57,7 @@ function GroundMonitoringView() {
     endpoints: {
       calibration: API_ENDPOINTS.GROUND_CALIBRATION,
       restore: API_ENDPOINTS.GROUND_CALIBRATION_RESTORE,
+      airCalibration: API_ENDPOINTS.GROUND_CALIBRATION_AIR,
       status: API_ENDPOINTS.GROUND_STATUS,
       command: API_ENDPOINTS.GROUND_COMMAND,
     },
@@ -112,7 +113,7 @@ function GroundMonitoringView() {
           <h1 className="flex items-center gap-2 text-xl sm:text-2xl font-bold text-foreground">
             <Droplets className="w-5 h-5 text-brand-600 dark:text-brand-400" aria-hidden="true" /> Ground Monitoring
           </h1>
-          <p className="text-sm text-muted-foreground mt-0.5">GLT500T groundwater SCADA — live level, controller calibration and events.</p>
+          <p className="text-sm text-muted-foreground mt-0.5">GLT500T groundwater SCADA — water level, temperature, site calibration and events.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <ManageGroundSitesButton onSitesChanged={reloadDashboard} />

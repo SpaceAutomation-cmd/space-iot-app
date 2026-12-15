@@ -79,13 +79,11 @@ Every write is audited (`GROUND_SITE_CREATED`, `_UPDATED`, `_DELETED`, `_DENIED`
 ### Dashboard
 
 - **Live Data:**
-  - broker, controller and data lamps, and an active-alarms banner (offline, stale data, sensor status, negative BGL, GLT500T fault, broker or app link down);
-  - BGL, temperature, ADS1115 level voltage and GPIO25 temperature voltage;
-  - a well schematic and a 15-minute trend;
-  - the GLT500T sensor status card.
-- **Calibration:**
-  - `WIRE` and `CORRECTION` controls. Sending takes two clicks. Progress shows as Sent → ACK → Telemetry verified: the new value must appear in a reading received after the ACK.
-  - The GLT500T two-point calibration (see [glt500t-calibration.md](glt500t-calibration.md)) is a separate sub-tab.
+  - broker, controller and data lamps, and an active-alarms banner (offline, stale data, level / temperature sensor fault, negative BGL, broker or app link down);
+  - two primary cards, Water Level (m BGL) and Water Temperature (°C), with "Sensor Disconnected" fault states;
+  - a well schematic (ground level, casing, wire, water level) and a 15-minute trend;
+  - a collapsible Sensor Diagnostics strip (ADS1115 level voltage, GPIO25 temperature voltage, CSQ, air zero).
+- **Calibration:** Site Calibration (see [glt500t-calibration.md](glt500t-calibration.md)): Step 1 Air Calibration and Step 2 Site Dimensions & Correction. Each is saved through the app, then sent to the controller as `AIR_CAL` / `WIRE`, `CASING`, `CORRECTION`; progress shows as Sent → ACK → Telemetry verified.
 - **Event Log:** this session's events, with CSV export.
 
 The dashboard is sandboxed: no `allow-same-origin`, CSP `connect-src 'none'`, and only its own `glt500t-calibration.js` is loaded. It accepts messages only from its parent window, with the origin pinned. The wrapper accepts messages only from the iframe's window with origin `null`. The wrapper never forwards tokens, headers or broker credentials to the dashboard.

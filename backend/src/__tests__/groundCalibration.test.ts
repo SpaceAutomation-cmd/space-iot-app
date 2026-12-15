@@ -1,13 +1,14 @@
 /**
- * GLT500T sensor calibration (Ground Monitoring):
- *  - maths: factory vs field profile, coefficients, BGL (negative = above ground, never clamped),
- *    the 0.82 V zero-deviation warning, invalid / reversed points, fault detection;
+ * GLT500T field calibration (Ground Monitoring), simplified field workflow:
+ *  - maths: BGL = (wire − casing) − ((V − airZero) / 2.0 V × 60 m) + correction, exact for ± correction and
+ *    a non-zero casing; 0.81 V in air → 0.00 m of water; under/over range → no level (null);
  *  - single source of truth: the dashboard module (frontend/public/ground-monitoring/glt500t-calibration.js)
- *    gives the same results as services/glt500tCalibration.ts on the same vectors, and the ESP32
- *    header's constants equal the spec;
- *  - API: /api/ground-monitoring/calibration over HTTP through the real router (auth → page → module
- *    → role → limiter): defaults, strict validation, server-side coefficients, zero-deviation
- *    confirmation, audit log, owner scoping, restore-factory keeping the history, RBAC.
+ *    gives the same results as services/glt500tCalibration.ts on the same vectors, and the ESP32 header's
+ *    constants and formula equal the spec;
+ *  - API: /api/ground-monitoring/calibration over HTTP through the real router (auth → page → module →
+ *    role → limiter): defaults, Step 2 dimensions, Step 1 Air Calibration (refused on a sensor fault, by
+ *    the request or by the backend's own live cache), restore-factory, legacy two-point records,
+ *    audit log, owner scoping, RBAC, capped history.
  * In-memory models; no database or network.
  */
 import { test, describe, before, after } from 'node:test';
@@ -29,6 +30,8 @@ import { GroundSensorCalibration } from '../models/GroundSensorCalibration';
 import { signAccessToken } from '../utils/tokens';
 import * as G from '../services/glt500tCalibration';
 import { normalizeSiteKey } from '../controllers/groundCalibrationController';
+import { getGroundMonitoringService, setGroundMonitoringService } from '../controllers/groundMonitoringController';
+import { GroundMonitoringService, TELEMETRY_NUMBER_FIELDS, TELEMETRY_TEXT_FIELDS, parseAck } from '../services/groundMonitoringMqttService';
 import { memoryCollection, installStubs, seed } from './helpers/memoryModel';
 
 const ROOT = path.resolve(__dirname, '../../..');
@@ -46,209 +49,226 @@ function loadDashboardModule(): any {
 }
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
 
-const FIELD_082 = { activeProfile: 'field', actualZeroV: 0.82, actualSpanV: 1.5, spanReferenceHeadM: 20, installationDepthM: 50, cableLengthM: 55 };
+/** Air zero 0.500 V, wire 52 m, casing 0.60 m, correction +0.15 m. */
+const SITE_CAL = (o: Partial<G.Glt500tCalibration> = {}): G.Glt500tCalibration => ({
+  ...G.factoryDefaults(), airZeroVoltageV: 0.5, airCalibratedAt: '2026-12-13T10:00:00.000Z', wireLengthM: 52, casingHeightM: 0.6, correctionM: 0.15,
+  calibrationStatus: 'VALID', ...o,
+});
+const level = (v: number | null, cal: Partial<G.Glt500tCalibration>, status: unknown = 'ok') =>
+  G.evaluateLevel({ levelVoltageV: v, levelStatus: status, calibration: cal as G.Glt500tCalibration });
 
 // ─── Maths ───────────────────────────────────────────────────────────────────
 
-describe('GLT500T maths', () => {
-  test('factory profile: H = ((V − 0.501) / (2.5 − 0.501)) × 60, BGL = depth − H', () => {
-    const c = G.computeCoefficients(G.factoryDefaults())!;
-    assert.equal(c.profile, 'factory');
-    close(G.headFromVoltage(0.501, c), 0);
-    close(G.headFromVoltage(2.5, c), 60);
-    close(G.headFromVoltage(1.5005, c), 30);
-    close(G.FACTORY_GAIN_M_PER_V, 60 / 1.999);
-    // V giving 30 m of head with the sensor at 50 m → 20.00 m BGL
-    const v = 0.501 + (30 / 60) * (2.5 - 0.501);
-    const r = G.evaluateReading({ voltageV: v, calibration: { ...G.factoryDefaults(), calibrationStatus: 'VALID' }, now: 0, online: true });
-    assert.equal(r.indicator, 'GREEN');
-    close(r.headM, 30, 1e-9);
-    assert.equal(G.formatBgl(r), '20.00 m BGL');
+describe('GLT500T field formula', () => {
+  test('spec: 0.5–2.5 V output, span 2.0 V over 60 m; factory air zero 0.500 V, casing 0, correction 0', () => {
+    assert.equal(S.SPAN_V, 2);
+    assert.equal(S.SENSOR_RANGE_M, 60);
+    assert.equal(S.FACTORY_ZERO_V, 0.5);
+    const f = G.factoryDefaults();
+    assert.deepEqual([f.airZeroVoltageV, f.casingHeightM, f.correctionM, f.calibrationStatus, f.airCalibratedAt], [0.5, 0, 0, 'REQUIRED', null]);
   });
 
-  test('field two-point profile: H = ((V − V0) / (V1 − V0)) × H1; offset and gain derived', () => {
-    const res = G.validateCalibration({ ...FIELD_082, zeroDeviationAcknowledged: true }, { requireZeroDeviationAck: true });
-    assert.equal(res.ok, true, JSON.stringify(res.errors));
-    const cal = res.value!;
-    close(cal.calibrationOffsetV, 0.82 - 0.501);
-    close(cal.calibrationGain, 20 / (1.5 - 0.82));
-    const c = G.computeCoefficients(cal)!;
-    assert.equal(c.profile, 'field');
-    close(G.headFromVoltage(0.82, c), 0);
-    close(G.headFromVoltage(1.5, c), 20);
-    close(G.headFromVoltage(1.16, c), 10);
-  });
-
-  test('profiles are never mixed: factory ignores stored field points; field never uses factory zero', () => {
-    const stored = { ...FIELD_082, activeProfile: 'factory' as const, calibrationStatus: 'VALID' as const };
-    const f = G.computeCoefficients(stored)!;
-    assert.deepEqual([f.zeroV, f.spanV, f.spanHeadM, f.offsetV], [0.501, 2.5, 60, 0]);
-    const fld = G.computeCoefficients({ ...stored, activeProfile: 'field' })!;
-    assert.deepEqual([fld.zeroV, fld.spanV, fld.spanHeadM], [0.82, 1.5, 20]);
-    assert.equal(G.computeCoefficients({ activeProfile: 'field', actualZeroV: 0.82, calibrationStatus: 'VALID' }), null, 'incomplete field profile is not usable');
-  });
-
-  test('0.82 V measured zero: +0.319 V deviation warning, and saving needs explicit confirmation', () => {
-    const z = G.zeroDeviation(0.82);
-    assert.equal(z.significant, true);
-    close(z.deviationV, 0.319, 1e-12);
-    assert.match(z.message, /0\.820 V does not match factory zero 0\.501 V \(\+0\.319 V offset\)/);
-    assert.equal(G.zeroDeviation(0.53).significant, false);
-
-    const unconfirmed = G.validateCalibration(FIELD_082, { requireZeroDeviationAck: true });
-    assert.equal(unconfirmed.ok, false);
-    assert.deepEqual(unconfirmed.errors.map((e) => e.code), ['ZERO_DEVIATION_UNCONFIRMED']);
-    assert.ok(unconfirmed.warnings.some((w) => w.code === 'ZERO_DEVIATION'));
-    // The check alone (Step 8 preview) warns but does not block; a factory switch needs no confirmation.
-    assert.equal(G.validateCalibration(FIELD_082).ok, true);
-    assert.equal(G.validateCalibration({ ...FIELD_082, activeProfile: 'factory' }, { requireZeroDeviationAck: true }).ok, true);
-  });
-
-  test('invalid points are rejected: reversed, equal, tiny span, missing / zero / over-range H1, out of band', () => {
-    const codes = (o: Record<string, unknown>) => G.validateCalibration({ ...FIELD_082, zeroDeviationAcknowledged: true, ...o }).errors.map((e) => e.code);
-    assert.deepEqual(codes({ actualZeroV: 1.5, actualSpanV: 0.82 }), ['ZERO_SPAN_REVERSED']);
-    assert.deepEqual(codes({ actualZeroV: 1.0, actualSpanV: 1.0 }), ['ZERO_SPAN_REVERSED']);
-    assert.deepEqual(codes({ actualZeroV: 1.0, actualSpanV: 1.02 }), ['SPAN_TOO_SMALL']);
-    assert.deepEqual(codes({ spanReferenceHeadM: null }), ['HEAD_INVALID']);
-    assert.deepEqual(codes({ spanReferenceHeadM: 0 }), ['HEAD_INVALID']);
-    assert.deepEqual(codes({ spanReferenceHeadM: 61 }), ['HEAD_OUT_OF_RANGE']);
-    assert.deepEqual(codes({ actualZeroV: 0.1 }), ['ZERO_OUT_OF_BAND']);
-    assert.deepEqual(codes({ actualSpanV: 3.2 }), ['SPAN_OUT_OF_BAND']);
-    assert.deepEqual(codes({ actualSpanV: undefined }), ['SPAN_MISSING']);
-    assert.deepEqual(codes({ actualZeroV: '0.82' }), ['ZERO_MISSING'], 'strings are not numbers');
-    assert.deepEqual(codes({ installationDepthM: 0 }), ['DEPTH_INVALID']);
-    assert.deepEqual(codes({ cableLengthM: 40 }), ['CABLE_SHORTER_THAN_DEPTH']);
-    assert.deepEqual(codes({ sensorRangeM: 100, factoryZeroV: 0.4 }), ['FACTORY_CONSTANT_CHANGED', 'FACTORY_CONSTANT_CHANGED']);
-    assert.deepEqual(codes({ activeProfile: 'mixed' }), ['PROFILE_INVALID']);
-  });
-
-  test('water above ground: negative BGL is shown with a warning, never clamped', () => {
-    const cal = { ...G.factoryDefaults(), installationDepthM: 10, calibrationStatus: 'VALID' as const };
-    const v = 0.501 + (12 / 60) * 1.999; // 12 m head, sensor at 10 m
-    const r = G.evaluateReading({ voltageV: v, calibration: cal, now: 0, online: true });
+  test('exact BGL with a non-zero casing and a positive correction: (52 − 0.6) − 30 + 0.15 = 21.55 m', () => {
+    const r = level(1.5, SITE_CAL());
+    assert.equal(r.state, 'ok');
     assert.equal(r.valid, true);
+    close(r.sensorDepthM, 51.4);
+    close(r.waterDepthM, 30);
+    close(r.waterLevelBglM, 21.55);
+    close(G.sensorDepthBelowGround(52, 0.6), 51.4);
+    close(G.waterDepthFromVoltage(1.5, 0.5), 30);
+    close(G.waterLevelBgl({ wireLengthM: 52, casingHeightM: 0.6, correctionM: 0.15 }, 30), 21.55);
+  });
+
+  test('negative correction: (52 − 0.6) − 30 − 0.20 = 21.20 m; zero casing: 52 − 30 = 22.00 m', () => {
+    close(level(1.5, SITE_CAL({ correctionM: -0.2 })).waterLevelBglM, 21.2);
+    close(level(1.5, SITE_CAL({ casingHeightM: 0, correctionM: 0 })).waterLevelBglM, 22);
+    close(level(2.5, SITE_CAL({ casingHeightM: 0, correctionM: 0, wireLengthM: 60 })).waterLevelBglM, 0, 1e-9);
+  });
+
+  test('air zero 0.81 V: a 0.81 V reading is 0.00 m of water; below the air zero clamps to 0 (never negative)', () => {
+    const cal = SITE_CAL({ airZeroVoltageV: 0.81, correctionM: 0 });
+    const r = level(0.81, cal);
+    assert.equal(r.waterDepthM, 0);
+    close(r.waterLevelBglM, 51.4);
+    assert.equal(level(0.7, cal).waterDepthM, 0);
+    close(level(1.81, cal).waterDepthM, 30);
+  });
+
+  test('water above ground: negative BGL is returned as is (not clamped)', () => {
+    const r = level(2.5, SITE_CAL({ wireLengthM: 10, casingHeightM: 0, correctionM: 0 }));
+    close(r.waterLevelBglM, -50);
     assert.equal(r.aboveGround, true);
-    close(r.bglM, -2, 1e-9);
-    assert.equal(G.formatBgl(r), '-2.00 m BGL');
-    assert.ok(r.warnings.some((w) => w.code === 'WATER_ABOVE_GROUND'));
   });
 
-  test('fault detection: offline, electrical limits, sustained rail = disconnected, unstable, over-range, dry', () => {
-    const valid = { ...G.factoryDefaults(), calibrationStatus: 'VALID' as const };
-    const now = 100_000;
-    const series = (vs: number[]) => vs.map((v, i) => ({ t: now - (vs.length - 1 - i) * 2000, v }));
-    const ev = (v: number, extra: Partial<G.ReadingInput> = {}) => G.evaluateReading({ voltageV: v, calibration: valid, now, online: true, ...extra });
-    const codes = (r: ReturnType<typeof ev>) => r.faults.map((f) => f.code);
-
-    const off = ev(1.2, { online: false });
-    assert.deepEqual([off.indicator, codes(off)], ['GRAY', ['SENSOR_OFFLINE']]);
-    assert.equal(G.formatBgl(off), 'INVALID');
-    assert.equal(G.evaluateReading({ voltageV: null, calibration: valid, now }).indicator, 'GRAY');
-
-    // A single low reading is "below the electrical limit"; the same value held at the rail is "disconnected".
-    assert.deepEqual(codes(ev(0.01, { samples: series([0.01]) })), ['ADC_BELOW_LIMIT']);
-    assert.deepEqual(codes(ev(0.01, { samples: series([0.01, 0.0, 0.01, 0.0, 0.01]) })), ['SENSOR_DISCONNECTED']);
-    assert.deepEqual(codes(ev(3.29, { samples: series([3.29, 3.3, 3.29, 3.3, 3.29]) })), ['SENSOR_DISCONNECTED']);
-    assert.deepEqual(codes(ev(0.15)), ['ADC_BELOW_LIMIT'], '0.15 V is a fault, not a level and not "dry"');
-    assert.deepEqual(codes(ev(3.15)), ['ADC_ABOVE_LIMIT']);
-    assert.deepEqual(codes(ev(1.2, { samples: series([1.1, 1.3, 1.1, 1.3, 1.2]) })), ['OUTPUT_UNSTABLE']);
-    assert.deepEqual(codes(ev(1.2, { samples: series([1.2, 1.201, 1.199, 1.2, 1.2]) })), [], 'stable');
-
-    // Over range: a field calibration whose full scale sits inside the electrical band.
-    const field = { ...G.validateCalibration({ ...FIELD_082, zeroDeviationAcknowledged: true }).value!, calibrationStatus: 'VALID' as const };
-    const vOver = 0.82 + 62 / field.calibrationGain!;
-    assert.ok(vOver < S.ELECTRICAL_MAX_V);
-    assert.deepEqual(codes(G.evaluateReading({ voltageV: vOver, calibration: field, now, online: true })), ['OUT_OF_RANGE_PRESSURE']);
-
-    // Below the calibrated zero: within the noise margin = at zero; beyond it = dry (verified zero only).
-    const atZero = G.evaluateReading({ voltageV: 0.81, calibration: field, now, online: true });
-    assert.equal(atZero.valid, true);
-    assert.equal(atZero.headM, 0);
-    assert.ok(atZero.warnings.some((w) => w.code === 'AT_ZERO_WITHIN_NOISE'));
-    assert.deepEqual(codes(G.evaluateReading({ voltageV: 0.7, calibration: field, now, online: true })), ['HYDROSTATIC_CONTACT_LOSS']);
-    assert.deepEqual(codes(G.evaluateReading({ voltageV: 0.7, calibration: { ...field, calibrationStatus: 'REQUIRED' }, now, online: true })), ['BELOW_ZERO_UNVERIFIED']);
-    const invalid = G.evaluateReading({ voltageV: 1.2, calibration: { ...field, actualZeroV: 1.6 }, now, online: true });
-    assert.deepEqual([invalid.indicator, codes(invalid)], ['RED', ['ZERO_SPAN_REVERSED']]);
-    assert.equal(G.formatBgl(invalid), 'INVALID');
-    // Valid reading with an unverified (REQUIRED) calibration is YELLOW.
-    assert.equal(G.evaluateReading({ voltageV: 1.2, calibration: G.factoryDefaults(), now, online: true }).indicator, 'YELLOW');
+  test('under_range / over_range (by status or by voltage) → fault, null level and null depth', () => {
+    for (const [v, status] of [[0.2, 'under_range'], [2.75, 'over_range'], [1.5, 'over_range'], [1.5, 'SENSOR_FAULT'], [0.34, 'ok'], [2.61, 'ok'], [0.2, undefined]] as Array<[number, unknown]>) {
+      const r = level(v, SITE_CAL(), status);
+      assert.equal(r.state, 'fault', `${v} V ${String(status)}`);
+      assert.equal(r.valid, false);
+      assert.equal(r.waterLevelBglM, null);
+      assert.equal(r.waterDepthM, null);
+      assert.equal(r.faultLabel, G.LEVEL_FAULT_LABEL);
+    }
+    assert.equal(G.LEVEL_FAULT_LABEL, 'Sensor Disconnected / Out of Range');
+    assert.equal(level(null, SITE_CAL()).state, 'no_data');
+    for (const s of ['ok', 'OK', 'valid', 'normal', 'good', '', null, undefined]) assert.equal(G.isSensorFaultStatus(s), false, String(s));
+    assert.deepEqual([G.levelStatusFromVoltage(0.3), G.levelStatusFromVoltage(2.7), G.levelStatusFromVoltage(1), G.levelStatusFromVoltage(null)], ['under_range', 'over_range', 'ok', 'no_data']);
+    const t = G.evaluateTemperature({ temperatureC: 85, temperatureStatus: 'fault' });
+    assert.deepEqual([t.state, t.valueC, t.faultLabel], ['fault', null, 'Sensor Disconnected / Fault']);
+    assert.deepEqual(plain(G.evaluateTemperature({ temperatureC: 24.3, temperatureStatus: 'ok' })).valueC, 24.3);
   });
 
-  test('device JSON round trip (ESP32 module keys)', () => {
-    const cal = G.validateCalibration({ ...FIELD_082, zeroDeviationAcknowledged: true }).value!;
-    const dev = G.toDeviceConfig(cal);
-    assert.deepEqual(dev, { model: 'GLT500T', profile: 'field', v0: 0.82, v1: 1.5, h1: 20, depth: 50, range: 60 });
-    assert.deepEqual(G.fromDeviceConfig(dev), { activeProfile: 'field', actualZeroV: 0.82, actualSpanV: 1.5, spanReferenceHeadM: 20, installationDepthM: 50 });
-    assert.equal(G.fromDeviceConfig({ ...dev, range: 100 }), null);
-    assert.equal(G.fromDeviceConfig({ ...dev, model: 'OTHER' }), null);
+  test('Air Calibration is blocked by a fault status or an out-of-range voltage', () => {
+    for (const input of [{ airZeroVoltageV: 0.2, levelStatus: 'under_range' }, { airZeroVoltageV: 0.81, levelStatus: 'over_range' }, { airZeroVoltageV: 0.3, levelStatus: 'ok' }, { airZeroVoltageV: 2.7 }]) {
+      const r = G.validateAirCalibration(input);
+      assert.equal(r.ok, false, JSON.stringify(input));
+      assert.equal(r.errors[0].code, 'SENSOR_FAULT');
+      assert.equal(r.errors[0].message, G.AIR_CAL_SENSOR_FAULT_MESSAGE);
+    }
+    assert.equal(G.AIR_CAL_SENSOR_FAULT_MESSAGE, 'Connect sensor in open air before running Air Calibration.');
+    assert.equal(G.validateAirCalibration({ airZeroVoltageV: 2.0, levelStatus: 'ok' }).errors[0].code, 'AIR_ZERO_OUT_OF_RANGE', 'in the sensor band but not plausible in air');
+    assert.equal(G.validateAirCalibration({ airZeroVoltageV: null }).errors[0].code, 'AIR_ZERO_MISSING');
+    const ok = G.validateAirCalibration({ airZeroVoltageV: 0.81049, levelStatus: 'OK' });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.value, 0.81);
+  });
+
+  test('site dimensions: rounded to the millimetre; wire, casing (< wire) and signed correction validated', () => {
+    assert.deepEqual(plain(G.validateSiteDimensions({ wireLengthM: 52.0004, casingHeightM: 0.6, correctionM: -0.2 }).value), { wireLengthM: 52, casingHeightM: 0.6, correctionM: -0.2, notes: '' });
+    assert.deepEqual(plain(G.validateSiteDimensions({ wireLengthM: 52 }).value), { wireLengthM: 52, casingHeightM: 0, correctionM: 0, notes: '' }, 'casing and correction default to 0');
+    const codes = (o: Record<string, unknown>) => G.validateSiteDimensions(o).errors.map((e) => e.code);
+    assert.deepEqual(codes({ wireLengthM: 0 }), ['WIRE_INVALID']);
+    assert.deepEqual(codes({ wireLengthM: '52' }), ['WIRE_INVALID']);
+    assert.deepEqual(codes({ wireLengthM: 52, casingHeightM: -0.1 }), ['CASING_INVALID']);
+    assert.deepEqual(codes({ wireLengthM: 52, casingHeightM: 21 }), ['CASING_INVALID']);
+    assert.deepEqual(codes({ wireLengthM: 5, casingHeightM: 5 }), ['CASING_NOT_BELOW_WIRE']);
+    assert.deepEqual(codes({ wireLengthM: 52, correctionM: 60.5 }), ['CORRECTION_INVALID']);
+    assert.deepEqual(codes({ wireLengthM: 52, correctionM: -60.5 }), ['CORRECTION_INVALID']);
+    assert.deepEqual(codes({ wireLengthM: 52, notes: 'x'.repeat(1001) }), ['NOTES_INVALID']);
+  });
+
+  test('device commands and config: AIR_CAL / WIRE / CASING / CORRECTION with the firmware NVS keys', () => {
+    assert.deepEqual(Object.keys(G.DEVICE_COMMANDS), ['AIR_CAL', 'WIRE', 'CASING', 'CORRECTION']);
+    assert.deepEqual(plain(G.dimensionCommands(SITE_CAL({ correctionM: -0.2 }))), [{ key: 'WIRE', value: 52 }, { key: 'CASING', value: 0.6 }, { key: 'CORRECTION', value: -0.2 }]);
+    assert.deepEqual(plain(G.toDeviceConfig(SITE_CAL({ airZeroVoltageV: 0.81 }))), { air_zero_v: 0.81, wire_length_m: 52, casing_height_m: 0.6, correction_m: 0.15 });
+  });
+
+  test('legacy two-point records map onto the field model (missing casing → 0, zero point → air zero)', () => {
+    const legacy = { activeProfile: 'field', actualZeroV: 0.82, actualSpanV: 1.5, spanReferenceHeadM: 20, installationDepthM: 48, cableLengthM: 55, calibrationStatus: 'VALID', lastCalibrationDate: new Date('2026-12-01T00:00:00Z') };
+    const n = G.normalizeStoredCalibration(legacy);
+    assert.equal(n.airZeroVoltageV, 0.82);
+    assert.equal(n.airCalibratedAt, '2026-12-01T00:00:00.000Z');
+    assert.equal(n.wireLengthM, 48);
+    assert.equal(n.casingHeightM, 0);
+    assert.equal(n.correctionM, 0);
+    assert.equal(n.calibrationStatus, 'VALID');
+    const factory = G.normalizeStoredCalibration({ activeProfile: 'factory', actualZeroV: null, installationDepthM: 40 });
+    assert.deepEqual([factory.airZeroVoltageV, factory.airCalibratedAt, factory.wireLengthM, factory.calibrationStatus], [0.5, null, 40, 'REQUIRED']);
+    assert.deepEqual(plain(G.normalizeStoredCalibration(null)), plain(G.factoryDefaults()));
   });
 });
-
-// ─── Single source of truth ──────────────────────────────────────────────────
 
 describe('GLT500T rules are identical in the API, the dashboard and the ESP32 module', () => {
   const D = loadDashboardModule();
 
-  test('same constants and factory defaults', () => {
+  test('same constants, labels, commands and factory defaults', () => {
     assert.deepEqual(plain(D.SPEC), plain(S));
-    assert.equal(D.FACTORY_GAIN_M_PER_V, G.FACTORY_GAIN_M_PER_V);
     assert.deepEqual(plain(D.factoryDefaults()), plain(G.factoryDefaults()));
-    assert.deepEqual(plain(D.FAULT_LABELS), plain(G.FAULT_LABELS));
+    assert.deepEqual(plain(D.DEVICE_COMMANDS), plain(G.DEVICE_COMMANDS));
+    assert.equal(D.AIR_CAL_SENSOR_FAULT_MESSAGE, G.AIR_CAL_SENSOR_FAULT_MESSAGE);
+    assert.equal(D.LEVEL_FAULT_LABEL, G.LEVEL_FAULT_LABEL);
+    assert.equal(D.TEMPERATURE_FAULT_LABEL, G.TEMPERATURE_FAULT_LABEL);
   });
 
   test('same results on the same vectors', () => {
-    const now = 500_000;
-    const series = (vs: number[]) => vs.map((v, i) => ({ t: now - (vs.length - 1 - i) * 2000, v }));
-    const cals: Record<string, unknown>[] = [
-      { ...FIELD_082 }, { ...FIELD_082, zeroDeviationAcknowledged: true }, { ...FIELD_082, activeProfile: 'factory' },
-      { ...FIELD_082, actualZeroV: 1.5, actualSpanV: 0.8 }, { ...FIELD_082, spanReferenceHeadM: 70 }, { ...FIELD_082, cableLengthM: 10 },
-      { activeProfile: 'factory', installationDepthM: 50, cableLengthM: 50 }, { activeProfile: 'field', installationDepthM: 50, cableLengthM: 60 },
-      { ...FIELD_082, actualSpanV: 1.0, spanReferenceHeadM: 59 }, { ...FIELD_082, sensorRangeM: 61 }, {},
+    const cals = [
+      G.factoryDefaults(), SITE_CAL(), SITE_CAL({ correctionM: -0.2 }), SITE_CAL({ airZeroVoltageV: 0.81 }), SITE_CAL({ casingHeightM: 0 }),
+      SITE_CAL({ wireLengthM: 10, casingHeightM: 1.5 }), { wireLengthM: 30 } as any, {} as any, null as any,
     ];
-    for (const c of cals) {
-      for (const opts of [{}, { requireZeroDeviationAck: true }]) {
-        assert.deepEqual(plain(D.validateCalibration(c, opts)), plain(G.validateCalibration(c, opts)), JSON.stringify([c, opts]));
-      }
-    }
-    const field = { ...G.validateCalibration({ ...FIELD_082, zeroDeviationAcknowledged: true }).value!, calibrationStatus: 'VALID' };
-    const readingCals = [field, G.factoryDefaults(), { ...G.factoryDefaults(), calibrationStatus: 'VALID', installationDepthM: 10 }, { ...field, actualZeroV: 1.6 }, { ...field, calibrationStatus: 'INVALID' }];
-    const volts = [null, 0, 0.01, 0.15, 0.2, 0.5, 0.501, 0.7, 0.81, 0.82, 1.16, 1.5, 2.5, 3.1, 3.15, 3.29];
-    const sampleSets = [undefined, series([1.2, 1.2, 1.2, 1.2, 1.2]), series([1.1, 1.3, 1.1, 1.3, 1.2]), series([0.01, 0, 0.01, 0, 0.01]), series([3.29, 3.3, 3.29, 3.3, 3.29])];
+    const volts = [null, 0, 0.2, 0.34, 0.35, 0.5, 0.7, 0.81, 1.0, 1.234, 1.5, 2.5, 2.6, 2.61, 3.1];
+    const statuses = [undefined, 'ok', 'OK', 'under_range', 'over_range', 'SENSOR_FAULT', ''];
     let n = 0;
-    for (const cal of readingCals) for (const v of volts) for (const samples of sampleSets) for (const online of [true, false, null]) {
-      const input = { voltageV: v, calibration: cal, samples, online, now };
-      assert.deepEqual(plain(D.evaluateReading(input)), plain(G.evaluateReading(input as G.ReadingInput)), JSON.stringify(input));
+    for (const cal of cals) for (const v of volts) for (const status of statuses) {
+      const input = { levelVoltageV: v, levelStatus: status, calibration: cal };
+      assert.deepEqual(plain(D.evaluateLevel(input)), plain(G.evaluateLevel(input)), JSON.stringify(input));
       n++;
     }
-    assert.ok(n > 1000);
-    for (const v of [0.5, 0.501, 0.53, 0.82, 0.3]) assert.deepEqual(plain(D.zeroDeviation(v)), plain(G.zeroDeviation(v)));
-    for (const s of [undefined, null, 2.9, 3.0, 5.0, 5.1, 5.2, 12]) assert.deepEqual(plain(D.checkSupply(s)), plain(G.checkSupply(s)));
-    for (const set of sampleSets) assert.deepEqual(plain(D.captureStable(set, now)), plain(G.captureStable(set, now)));
+    assert.ok(n > 900);
+    for (const input of [{ temperatureC: 24.3, temperatureStatus: 'ok' }, { temperatureC: -127, temperatureStatus: 'fault' }, { temperatureC: null }, { temperatureC: 20 }]) {
+      assert.deepEqual(plain(D.evaluateTemperature(input)), plain(G.evaluateTemperature(input)));
+    }
+    const dims: Record<string, unknown>[] = [
+      { wireLengthM: 52, casingHeightM: 0.6, correctionM: -0.2 }, { wireLengthM: 52.0004 }, { wireLengthM: 5, casingHeightM: 5 }, { wireLengthM: 0 },
+      { wireLengthM: '52' }, { wireLengthM: 52, correctionM: 61 }, { wireLengthM: 52, casingHeightM: 21 }, { wireLengthM: 52, notes: 'n' }, {},
+    ];
+    for (const d of dims) assert.deepEqual(plain(D.validateSiteDimensions(d)), plain(G.validateSiteDimensions(d)), JSON.stringify(d));
+    for (const a of [{ airZeroVoltageV: 0.81, levelStatus: 'ok' }, { airZeroVoltageV: 0.2, levelStatus: 'under_range' }, { airZeroVoltageV: 2 }, { airZeroVoltageV: null }, { airZeroVoltageV: 0.81049 }]) {
+      assert.deepEqual(plain(D.validateAirCalibration(a)), plain(G.validateAirCalibration(a)), JSON.stringify(a));
+    }
+    for (const c of cals) {
+      assert.deepEqual(plain(D.dimensionCommands(c)), plain(G.dimensionCommands(c)));
+      assert.deepEqual(plain(D.toDeviceConfig(c)), plain(G.toDeviceConfig(c)));
+      assert.equal(D.calibrationStatusOf(c), G.calibrationStatusOf(c));
+    }
   });
 
-  test('same calibration report text', () => {
-    const before = G.factoryDefaults();
-    const after = { ...G.validateCalibration({ ...FIELD_082, zeroDeviationAcknowledged: true }).value!, lastCalibrationDate: '2026-12-13T10:00:00.000Z' };
-    const args = { siteKey: 'spaceauto/gw/bw3', before, after, at: '2026-12-13T10:00:00.000Z', by: 'Field Engineer' };
-    const r = G.buildCalibrationReport(args);
-    assert.deepEqual(plain(D.buildCalibrationReport(args)), plain(r));
-    const text = G.formatCalibrationReport(r);
-    assert.equal(D.formatCalibrationReport(D.buildCalibrationReport(args)), text);
-    assert.match(text, /GLT500T SENSOR CALIBRATION REPORT/);
-    assert.match(text, /Actual zero V0\s+—\s+0\.820 V/);
-    assert.match(text, /Calibration offset\s+\+0\.000 V\s+\+0\.319 V/);
-    assert.match(text, /\+0\.319 V offset/);
-  });
-
-  test('ESP32 header constants equal the spec', () => {
+  test('ESP32 header: constants equal the spec, the same formula, and no pin / ADC / relay code', () => {
     const h = readFileSync(path.join(ROOT, 'firmware/groundwater_glt500t/glt500t_calibration.h'), 'utf8');
     const consts = new Map([...h.matchAll(/GLT500T_([A-Z_]+)\s*=\s*([0-9.]+)f?;/g)].map((m) => [m[1], Number(m[2])]));
-    const shared = Object.entries(S).filter(([k]) => !['MAX_CABLE_LENGTH_M', 'HISTORY_LIMIT'].includes(k) && typeof (S as any)[k] === 'number');
+    const shared = Object.entries(S).filter(([k, v]) => k !== 'HISTORY_LIMIT' && typeof v === 'number');
+    assert.ok(shared.length >= 14);
     for (const [k, v] of shared) assert.equal(consts.get(k), v, `GLT500T_${k}`);
     assert.match(h, /GLT500T_SENSOR_MODEL = "GLT500T"/);
-    // The module never touches pins, the ADC or relays (code only; comments may mention them).
     const code = h.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.match(code, /\(\(v - airZeroV\) \/ GLT500T_SPAN_V\) \* GLT500T_SENSOR_RANGE_M/);
+    assert.match(code, /\(c\.wireLengthM - c\.casingHeightM\) - waterDepthM \+ c\.correctionM/);
+    for (const key of ['air_zero_v', 'wire_length_m', 'casing_height_m', 'correction_m']) assert.match(code, new RegExp(`"${key}"`));
+    for (const cmd of ['AIR_CAL', 'WIRE', 'CASING', 'CORRECTION']) assert.match(code, new RegExp(`"${cmd}`));
     assert.doesNotMatch(code, /pinMode|digitalWrite|digitalRead|analogRead|ledc|relay|gpio/i);
+  });
+});
+
+describe('ESP32 + EC200U-CN 4G sketch (firmware/groundwater_glt500t/glt500t_ec200u)', () => {
+  const dir = path.join(ROOT, 'firmware/groundwater_glt500t');
+  const ino = readFileSync(path.join(dir, 'glt500t_ec200u/glt500t_ec200u.ino'), 'utf8');
+
+  test('its copy of glt500t_calibration.h (Arduino IDE needs it in the sketch folder) is identical to the shared one', () => {
+    assert.equal(readFileSync(path.join(dir, 'glt500t_ec200u/glt500t_calibration.h'), 'utf8'), readFileSync(path.join(dir, 'glt500t_calibration.h'), 'utf8'));
+    assert.match(ino, /#include "glt500t_calibration\.h"/);
+    assert.match(ino, /glt500t::applyCommand\(msg, cal, liveV, /, 'every SCADA command (AIR_CAL / WIRE / CASING / CORRECTION / JSON) goes through the shared header');
+    assert.match(ino, /glt500t::evaluate\(levelV, cal\)/, 'BGL from the shared formula');
+  });
+
+  test('credentials are placeholders the compiler refuses; TLS on 8883; no secrets in the file', () => {
+    for (const [name, value] of [['CELL_APN', 'YOUR_SIM_APN'], ['MQTT_HOST', 'YOUR_HIVEMQ_CLUSTER_HOST'], ['MQTT_USER', 'YOUR_HIVEMQ_USERNAME'], ['MQTT_PASS', 'YOUR_HIVEMQ_PASSWORD'], ['MQTT_TOPIC_ROOT', 'capuf/glt500t/replace-with-unique-site-id']]) {
+      assert.match(ino, new RegExp(`#define ${name}\\s+"${value}"`), name);
+      assert.match(ino, new RegExp(`static_assert\\(!placeholder\\(${name}\\)`), `${name} guarded`);
+    }
+    assert.match(ino, /#define MQTT_PORT\s+8883/);
+    assert.match(ino, /AT\+QMTCFG=\\"ssl\\",%u,1,%u/);
+    assert.match(ino, /AT\+QMTCFG=\\"will\\",%u,1,1,1,\\"%s\\",\\"offline\\"/, 'retained QoS 1 Last Will "offline"');
+    assert.doesNotMatch(ino, /[0-9a-f]{32}\.s\d\.[a-z]{2}\.hivemq\.cloud/i);
+  });
+
+  test('telemetry carries every field the SCADA reads, and only those', () => {
+    const known = new Set<string>([...TELEMETRY_NUMBER_FIELDS, ...TELEMETRY_TEXT_FIELDS]);
+    const body = ino.slice(ino.indexOf('void publishTelemetry()'), ino.indexOf('// ---------------------------------------------------------------- Arduino'));
+    const keys = new Set([...body.matchAll(/\\"([a-z_]+)\\":(?:%|\\")/g)].map((m) => m[1]));
+    assert.ok(keys.size >= 16, [...keys].join(','));
+    for (const k of keys) assert.ok(known.has(k), `unknown telemetry key ${k}`);
+    for (const k of known) assert.ok(keys.has(k), `telemetry key ${k} missing`);
+  });
+
+  test('ACKs: "applied" is accepted by the backend, "rejected" is not; AIR_CAL is refused on a sensor fault', () => {
+    assert.match(ino, /\\"result\\":\\"applied\\"/);
+    const applied = parseAck('{"key":"AIR_CAL","value":0.810,"result":"applied","cal_count":1}');
+    assert.equal(applied?.accepted, true);
+    assert.equal(applied?.value, 0.81);
+    const rejected = parseAck('{"key":"AIR_CAL","value":null,"result":"rejected","reason":"sensor under_range: connect sensor in open air","cal_count":1}');
+    assert.equal(rejected?.accepted, false);
+    assert.match(ino, /isAirCalCommand\(msg\) && strcmp\(lastLevelStatus, "ok"\) != 0/);
+    for (const key of Object.keys(G.DEVICE_COMMANDS)) assert.match(readFileSync(path.join(dir, 'glt500t_calibration.h'), 'utf8'), new RegExp(`"${key}`), key);
   });
 });
 
@@ -301,6 +321,7 @@ after(async () => {
 
 describe('/api/ground-monitoring/calibration', () => {
   const SITE = 'spaceauto/gw/bw3';
+  const DIMS = { wireLengthM: 52, casingHeightM: 0.6, correctionM: 0.15 };
 
   test('site keys: topic roots only', () => {
     assert.equal(normalizeSiteKey('spaceauto/gw/bw3/'), 'spaceauto/gw/bw3');
@@ -322,101 +343,142 @@ describe('/api/ground-monitoring/calibration', () => {
     assert.equal(r.json.persisted, false);
     assert.equal(r.json.canEdit, false, 'operators cannot edit');
     assert.deepEqual(r.json.calibration, plain(G.factoryDefaults()));
-    assert.equal(r.json.spec.FACTORY_ZERO_V, 0.501);
+    assert.equal(r.json.spec.FACTORY_ZERO_V, 0.5);
+    assert.equal(r.json.spec.SPAN_V, 2);
     assert.equal((await call('GET', SITE, engineer)).json.canEdit, true);
   });
 
-  test('operators cannot save or restore (403, audited)', async () => {
-    const r = await call('PUT', SITE, operator, { ...FIELD_082, zeroDeviationAcknowledged: true });
+  test('operators cannot save, air-calibrate or restore (403, audited)', async () => {
+    const r = await call('PUT', SITE, operator, DIMS);
     assert.equal(r.status, 403);
     assert.equal(r.json.code, 'FORBIDDEN');
+    assert.equal((await call('POST', SITE, operator, { airZeroVoltageV: 0.81 }, '/air-calibration')).status, 403);
     assert.equal((await call('POST', SITE, operator, {}, '/restore-factory')).status, 403);
-    assert.ok(actions().filter((a) => a === 'GROUND_CALIBRATION_DENIED').length >= 2);
+    assert.ok(actions().filter((a) => a === 'GROUND_CALIBRATION_DENIED').length >= 3);
     assert.equal(cals.docs.length, 0);
   });
 
-  test('PUT rejects invalid calibrations with every error', async () => {
-    const reversed = await call('PUT', SITE, engineer, { ...FIELD_082, actualZeroV: 1.5, actualSpanV: 0.9, zeroDeviationAcknowledged: true });
-    assert.equal(reversed.status, 400);
-    assert.equal(reversed.json.code, 'CALIBRATION_INVALID');
-    assert.ok(reversed.json.errors.some((e: any) => e.code === 'ZERO_SPAN_REVERSED'));
-    const noHead = await call('PUT', SITE, engineer, { ...FIELD_082, spanReferenceHeadM: 0, zeroDeviationAcknowledged: true });
-    assert.deepEqual(noHead.json.errors.map((e: any) => e.code), ['HEAD_INVALID']);
-    const cable = await call('PUT', SITE, engineer, { ...FIELD_082, cableLengthM: 30, zeroDeviationAcknowledged: true });
-    assert.deepEqual(cable.json.errors.map((e: any) => e.code), ['CABLE_SHORTER_THAN_DEPTH']);
-    const fixed = await call('PUT', SITE, engineer, { ...FIELD_082, factoryFullScaleV: 5, zeroDeviationAcknowledged: true });
-    assert.deepEqual(fixed.json.errors.map((e: any) => e.code), ['FACTORY_CONSTANT_CHANGED']);
+  test('PUT rejects invalid dimensions with every error; nothing stored', async () => {
+    const both = await call('PUT', SITE, engineer, { wireLengthM: 0, correctionM: 99 });
+    assert.equal(both.status, 400);
+    assert.equal(both.json.code, 'CALIBRATION_INVALID');
+    assert.deepEqual(both.json.errors.map((e: any) => e.code).sort(), ['CORRECTION_INVALID', 'WIRE_INVALID']);
+    const casing = await call('PUT', SITE, engineer, { wireLengthM: 5, casingHeightM: 5 });
+    assert.deepEqual(casing.json.errors.map((e: any) => e.code), ['CASING_NOT_BELOW_WIRE']);
     assert.equal((await call('PUT', SITE, engineer, [1, 2])).status, 400);
     assert.equal(cals.docs.length, 0, 'nothing stored');
   });
 
-  test('0.82 V zero: 409 until the operator confirms; then saved with server-side offset and gain, audited', async () => {
-    const r1 = await call('PUT', SITE, engineer, FIELD_082);
-    assert.equal(r1.status, 409);
-    assert.equal(r1.json.code, 'ZERO_DEVIATION_UNCONFIRMED');
-    assert.ok(r1.json.warnings.some((w: any) => w.code === 'ZERO_DEVIATION' && /\+0\.319 V offset/.test(w.message)));
-
-    // Client-sent coefficients / status are ignored: the server computes them.
-    const r2 = await call('PUT', SITE, engineer, { ...FIELD_082, zeroDeviationAcknowledged: true, calibrationGain: 999, calibrationOffsetV: 5, calibrationStatus: 'INVALID', notes: 'dip meter 20.0 m' });
-    assert.equal(r2.status, 200, JSON.stringify(r2.json));
-    const c = r2.json.calibration;
-    assert.equal(c.activeProfile, 'field');
-    assert.equal(c.calibrationStatus, 'VALID');
-    close(c.calibrationOffsetV, 0.82 - 0.501);
-    close(c.calibrationGain, 20 / 0.68);
+  test('Step 2: PUT stores wire, casing and a signed correction, keeps the air zero, audited', async () => {
+    const r = await call('PUT', SITE, engineer, { ...DIMS, correctionM: -0.2, airZeroVoltageV: 9, calibrationStatus: 'VALID', notes: 'dip meter 21.2 m' });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const c = r.json.calibration;
+    assert.deepEqual([c.wireLengthM, c.casingHeightM, c.correctionM, c.notes], [52, 0.6, -0.2, 'dip meter 21.2 m']);
+    assert.equal(c.airZeroVoltageV, 0.5, 'client-sent air zero is ignored: only Air Calibration changes it');
+    assert.equal(c.calibrationStatus, 'REQUIRED', 'no Air Calibration yet');
     assert.equal(c.calibratedBy, engineer.name);
-    assert.ok(c.lastCalibrationDate);
-    assert.equal(r2.json.report.title, 'GLT500T SENSOR CALIBRATION REPORT');
-    assert.equal(r2.json.report.before.activeProfile, 'factory');
-    assert.equal(r2.json.report.after.actualZeroV, 0.82);
-    assert.match(r2.json.report.deviationNote, /\+0\.319 V offset/);
-    assert.match(r2.json.reportText, /Calibration status\s+REQUIRED\s+VALID/);
-
+    close(G.evaluateLevel({ levelVoltageV: 1.5, levelStatus: 'ok', calibration: c }).waterLevelBglM, 21.2);
     const log = logs.docs.find((l) => l.action === 'GROUND_CALIBRATION_SAVED');
     assert.ok(log, 'audited');
     assert.equal(log.module, 'ground_monitoring');
-    assert.equal(log.details.zeroDeviationAcknowledged, true);
-    assert.equal(log.after.activeProfile, 'field');
-    assert.equal(log.before.activeProfile, 'factory');
+    assert.equal(log.details.correctionM, -0.2);
+    close(log.details.sensorDepthM, 51.4);
+    assert.equal(log.before.wireLengthM, 50);
+    assert.equal(log.after.casingHeightM, 0.6);
+  });
 
+  test('Step 1: Air Calibration stores the live voltage as the zero (VALID), audited; 0.81 V → 0.00 m of water', async () => {
+    const r = await call('POST', SITE, engineer, { airZeroVoltageV: 0.8104, levelStatus: 'ok' }, '/air-calibration');
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const c = r.json.calibration;
+    assert.equal(c.airZeroVoltageV, 0.81);
+    assert.ok(c.airCalibratedAt);
+    assert.equal(c.calibrationStatus, 'VALID');
+    assert.deepEqual([c.wireLengthM, c.casingHeightM, c.correctionM], [52, 0.6, -0.2], 'site dimensions kept');
+    const at = G.evaluateLevel({ levelVoltageV: 0.81, levelStatus: 'ok', calibration: c });
+    assert.equal(at.waterDepthM, 0);
+    close(at.waterLevelBglM, 51.2);
+    const log = logs.docs.find((l) => l.action === 'GROUND_AIR_CALIBRATION');
+    assert.ok(log);
+    assert.equal(log.details.airZeroVoltageV, 0.81);
+    assert.equal(log.details.previousAirZeroVoltageV, 0.5);
     const g = await call('GET', SITE, engineer);
     assert.equal(g.json.persisted, true);
-    assert.equal(g.json.calibration.actualZeroV, 0.82);
-    assert.equal(g.json.history.length, 1);
-    assert.equal(g.json.history[0].zeroDeviationAcknowledged, true);
+    assert.deepEqual(g.json.history.map((h: any) => h.action), ['air-calibration', 'save']);
+  });
+
+  test('Air Calibration is refused (409 SENSOR_FAULT, audited) on an out-of-range sensor', async () => {
+    const before = cals.docs.find((d) => d.siteTopic === SITE).airZeroVoltageV;
+    for (const body of [{ airZeroVoltageV: 0.2, levelStatus: 'under_range' }, { airZeroVoltageV: 0.81, levelStatus: 'over_range' }, { airZeroVoltageV: 2.8 }]) {
+      const r = await call('POST', SITE, engineer, body, '/air-calibration');
+      assert.equal(r.status, 409, JSON.stringify(body));
+      assert.equal(r.json.code, 'SENSOR_FAULT');
+      assert.equal(r.json.message, 'Connect sensor in open air before running Air Calibration.');
+    }
+    assert.equal((await call('POST', SITE, engineer, { airZeroVoltageV: 2.0 }, '/air-calibration')).json.code, 'CALIBRATION_INVALID');
+    assert.equal(cals.docs.find((d) => d.siteTopic === SITE).airZeroVoltageV, before, 'unchanged');
+    assert.ok(actions().filter((a) => a === 'GROUND_AIR_CALIBRATION_REFUSED').length >= 3);
+  });
+
+  test('Air Calibration is refused when the backend\'s own live data shows a fault, whatever the request says', async () => {
+    const previous = getGroundMonitoringService();
+    const svc = new GroundMonitoringService({ GROUND_REQUIRE_REGISTERED_SITES: 'false' } as NodeJS.ProcessEnv);
+    setGroundMonitoringService(svc);
+    try {
+      svc.handleMessage('capuf/glt500t/bw9', JSON.stringify({ level_voltage_v: 0.21, level_status: 'under_range' }));
+      const r = await call('POST', 'capuf/glt500t/bw9', engineer, { airZeroVoltageV: 0.81, levelStatus: 'ok' }, '/air-calibration');
+      assert.equal(r.status, 409);
+      assert.equal(r.json.code, 'SENSOR_FAULT');
+      svc.handleMessage('capuf/glt500t/bw9', JSON.stringify({ level_voltage_v: 0.81, level_status: 'ok' }));
+      assert.equal((await call('POST', 'capuf/glt500t/bw9', engineer, { airZeroVoltageV: 0.81, levelStatus: 'ok' }, '/air-calibration')).status, 200);
+    } finally {
+      setGroundMonitoringService(previous);
+    }
   });
 
   test('owner-scoped: another engineer sees factory defaults for the same topic root', async () => {
     const r = await call('GET', SITE, engineer2);
     assert.equal(r.json.persisted, false);
-    assert.equal(r.json.calibration.activeProfile, 'factory');
+    assert.equal(r.json.calibration.airZeroVoltageV, 0.5);
   });
 
-  test('restore-factory: factory profile, field points cleared, depth kept, history preserved, audited', async () => {
+  test('restore-factory: air zero 0.500 V and correction 0 (REQUIRED), wire and casing kept, history preserved, audited', async () => {
     const r = await call('POST', SITE, engineer, {}, '/restore-factory');
     assert.equal(r.status, 200);
     const c = r.json.calibration;
-    assert.deepEqual([c.activeProfile, c.actualZeroV, c.actualSpanV, c.spanReferenceHeadM, c.calibrationStatus], ['factory', null, null, null, 'REQUIRED']);
-    assert.equal(c.calibrationOffsetV, 0);
-    close(c.calibrationGain, 60 / 1.999);
-    assert.equal(c.installationDepthM, 50);
-    assert.equal(c.cableLengthM, 55);
-    assert.equal(r.json.history.length, 2);
-    assert.deepEqual(r.json.history.map((h: any) => h.action), ['restore-factory', 'save']);
-    assert.equal(r.json.history[1].actualZeroV, 0.82, 'the field calibration stays in the audit history');
-    assert.equal(r.json.report.before.activeProfile, 'field');
-    assert.ok(actions().includes('GROUND_CALIBRATION_RESTORED'));
-    // The live reading now uses the factory curve and is YELLOW (calibration required).
-    assert.equal(G.evaluateReading({ voltageV: 1.2, calibration: c, now: 0, online: true }).indicator, 'YELLOW');
+    assert.deepEqual([c.airZeroVoltageV, c.airCalibratedAt, c.correctionM, c.calibrationStatus], [0.5, null, 0, 'REQUIRED']);
+    assert.deepEqual([c.wireLengthM, c.casingHeightM], [52, 0.6]);
+    assert.deepEqual(r.json.history.map((h: any) => h.action), ['restore-factory', 'air-calibration', 'save']);
+    assert.equal(r.json.history[1].airZeroVoltageV, 0.81, 'the air calibration stays in the audit history');
+    const log = logs.docs.find((l) => l.action === 'GROUND_CALIBRATION_RESTORED');
+    assert.ok(log);
+    assert.equal(log.details.previousAirZeroVoltageV, 0.81);
+  });
+
+  test('a legacy two-point record (no casing) is served in the field model and upgraded on save', async () => {
+    seed(cals, {
+      owner: engineer._id, siteTopic: 'legacy/site', deviceKey: 'legacy/site', sensorModel: 'GLT500T', activeProfile: 'field',
+      actualZeroV: 0.82, actualSpanV: 1.5, spanReferenceHeadM: 20, installationDepthM: 48, cableLengthM: 55,
+      calibrationStatus: 'VALID', lastCalibrationDate: new Date('2026-12-01T00:00:00Z'), calibratedBy: 'Old', notes: '',
+      history: [{ at: new Date('2026-12-01T00:00:00Z'), action: 'save', byName: 'Old', activeProfile: 'field', actualZeroV: 0.82, installationDepthM: 48, calibrationStatus: 'VALID' }],
+    });
+    const g = await call('GET', 'legacy/site', engineer);
+    assert.equal(g.status, 200);
+    const c = g.json.calibration;
+    assert.deepEqual([c.airZeroVoltageV, c.wireLengthM, c.casingHeightM, c.correctionM, c.calibrationStatus], [0.82, 48, 0, 0, 'VALID']);
+    assert.equal(g.json.history[0].airZeroVoltageV, 0.82);
+    const p = await call('PUT', 'legacy/site', engineer, { wireLengthM: 48.5, casingHeightM: 0.5 });
+    assert.equal(p.status, 200);
+    assert.deepEqual([p.json.calibration.airZeroVoltageV, p.json.calibration.wireLengthM, p.json.calibration.casingHeightM], [0.82, 48.5, 0.5]);
   });
 
   test('history is capped', async () => {
     for (let i = 0; i < S.HISTORY_LIMIT + 3; i++) {
-      const r = await call('PUT', 'site/cap', engineer, { activeProfile: 'factory', installationDepthM: 40 + i, cableLengthM: 100 });
+      const r = await call('PUT', 'site/cap', engineer, { wireLengthM: 40 + i });
       assert.equal(r.status, 200);
     }
     const doc = cals.docs.find((d) => d.siteTopic === 'site/cap');
     assert.equal(doc.history.length, S.HISTORY_LIMIT);
-    assert.equal(doc.history[doc.history.length - 1].installationDepthM, 40 + S.HISTORY_LIMIT + 2);
+    assert.equal(doc.history[doc.history.length - 1].wireLengthM, 40 + S.HISTORY_LIMIT + 2);
   });
 });

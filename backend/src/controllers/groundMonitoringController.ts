@@ -11,7 +11,7 @@ import { accessibleGroundSiteTopics, canAccessGroundSite } from '../services/gro
  * (app/scada/ground-monitoring/page.tsx), never by the sandboxed dashboard.
  *
  *   GET  /status?topic={prefix}/{siteId}   broker state, known sites, and the site's cached state
- *   POST /command { topic, command: 'WIRE' | 'CORRECTION', value }   engineer / admin / super_admin
+ *   POST /command { topic, command: 'AIR_CAL' | 'WIRE' | 'CASING' | 'CORRECTION', value }   engineer / admin / super_admin
  *
  * Both are scoped to the caller's sites (services/groundSiteAccess.ts): a site outside the caller's
  * scope answers 404 SITE_NOT_FOUND, like an unknown one.

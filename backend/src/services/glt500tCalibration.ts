@@ -1,121 +1,96 @@
 /**
- * GLT500T submersible level sensor: specification, calibration maths, BGL and fault detection.
+ * GLT500T submersible level sensor: field calibration model, water level below ground (BGL) and
+ * sensor-fault rules for Ground Monitoring.
  *
  * Canonical implementation. The same rules run in three places:
- *   - here (API validation, server-side coefficients, calibration reports);
+ *   - here (API validation, command limits, stored calibration);
  *   - frontend/public/ground-monitoring/glt500t-calibration.js (the sandboxed SCADA dashboard);
- *   - firmware/groundwater_glt500t/glt500t_calibration.h (ESP32 NVS module).
+ *   - firmware/groundwater_glt500t/glt500t_calibration.h (ESP32, NVS).
  * backend/src/__tests__/groundCalibration.test.ts runs the dashboard module next to this one on the
  * same test vectors and compares every constant with the firmware header, so the three cannot drift.
  * Change a rule here and in both of the others.
  *
- * Sensor: GLT500T, 0–60 mH2O, 0.5–2.5 V DC output, 3–5 V DC supply (yellow = signal, green = ground).
+ * Sensor: GLT500T, 0–60 mH2O, 0.5–2.5 V DC output (span 2.0 V), 3–5 V DC supply.
  *
- * Two calibration profiles, never mixed:
- *   factory:  H = ((V - 0.501) / (2.5 - 0.501)) * 60
- *   field:    H = ((V - V0) / (V1 - V0)) * H1
- *             V0 = measured zero (open air), V1 = span voltage at the known reference head H1 (m)
- *             offsetV = V0 - factoryZeroV, gainMPerV = H1 / (V1 - V0)
- * Water level below ground: BGL = installationDepthM - H (negative = water above ground level).
+ * Field geometry (one site):
+ *   airZeroVoltageV  sensor output hanging in open air (Air Calibration; factory 0.500 V until done)
+ *   wireLengthM      total wire length from the top of the casing pipe down to the sensor probe
+ *   casingHeightM    casing height above ground level
+ *   correctionM      signed fine-tuning offset (m)
+ *
+ *   sensorDepthBelowGroundM = wireLengthM − casingHeightM
+ *   waterDepthM             = max(0, ((levelVoltageV − airZeroVoltageV) / spanV) × rangeM)
+ *   waterLevelBglM          = (wireLengthM − casingHeightM) − waterDepthM + correctionM
+ *
+ * A level_status of under_range / over_range (or any other non-OK status), or a level voltage outside
+ * LEVEL_MIN_VALID_V..LEVEL_MAX_VALID_V (sensor unplugged, floating ADC pin), is a sensor fault: no
+ * water level is ever computed from it.
  */
 
 export const GLT500T_SPEC = Object.freeze({
   SENSOR_MODEL: 'GLT500T',
   SENSOR_RANGE_M: 60,
-  FACTORY_ZERO_V: 0.501,
-  FACTORY_FULL_SCALE_V: 2.5,
-  SUPPLY_MIN_V: 3.0,
-  SUPPLY_MAX_V: 5.0,
-  SUPPLY_TOLERANCE_V: 0.1,
-  DEFAULT_INSTALLATION_DEPTH_M: 50,
-  DEFAULT_CABLE_LENGTH_M: 50,
-  MAX_INSTALLATION_DEPTH_M: 1000,
-  MAX_CABLE_LENGTH_M: 1500,
-  /** Valid electrical band of the signal at the ADC. Outside it the reading is a fault, never a level. */
-  ELECTRICAL_MIN_V: 0.2,
-  ELECTRICAL_MAX_V: 3.1,
-  /** ESP32 ADC full scale (11 dB attenuation); an open or shorted input sits at a rail. */
-  ADC_FULL_SCALE_V: 3.3,
-  RAIL_MARGIN_V: 0.05,
-  /** |V0 - factoryZeroV| above this needs explicit operator verification. */
-  ZERO_DEVIATION_WARN_V: 0.05,
-  /** Below the calibrated zero by more than this = loss of hydrostatic contact (dry), not noise. */
-  DRY_NOISE_MARGIN_V: 0.02,
-  /** V1 - V0 must be at least this (guards the division and a span taken without pressure). */
-  MIN_SPAN_DELTA_V: 0.05,
-  /** Field gain outside factory gain × (1 ± this) is flagged for review. */
-  GAIN_TOLERANCE: 0.5,
-  /** Rolling window for stability and the disconnected signature. */
-  STABILITY_WINDOW_MS: 60000,
-  STABILITY_MIN_SAMPLES: 5,
-  UNSTABLE_STDDEV_V: 0.01,
-  DISCONNECT_MIN_SAMPLES: 5,
-  DISCONNECT_FLAT_STDDEV_V: 0.005,
+  FACTORY_ZERO_V: 0.5,
+  SPAN_V: 2.0,
+  /** Valid level-signal band. Outside it the sensor is disconnected / out of range: never a level. */
+  LEVEL_MIN_VALID_V: 0.35,
+  LEVEL_MAX_VALID_V: 2.6,
+  /** Air Calibration accepts an open-air zero inside this band. */
+  AIR_ZERO_MIN_V: 0.35,
+  AIR_ZERO_MAX_V: 1.5,
+  DEFAULT_WIRE_LENGTH_M: 50,
+  MIN_WIRE_LENGTH_M: 0.1,
+  MAX_WIRE_LENGTH_M: 1000,
+  DEFAULT_CASING_HEIGHT_M: 0,
+  MAX_CASING_HEIGHT_M: 20,
+  DEFAULT_CORRECTION_M: 0,
+  MAX_ABS_CORRECTION_M: 60,
   HISTORY_LIMIT: 20,
 });
 
-export type CalibrationProfile = 'factory' | 'field';
-export type CalibrationStatus = 'VALID' | 'REQUIRED' | 'INVALID';
-export const CALIBRATION_PROFILES: readonly CalibrationProfile[] = ['factory', 'field'];
-export const CALIBRATION_STATUSES: readonly CalibrationStatus[] = ['VALID', 'REQUIRED', 'INVALID'];
+export type CalibrationStatus = 'VALID' | 'REQUIRED';
+export const CALIBRATION_STATUSES: readonly CalibrationStatus[] = ['VALID', 'REQUIRED'];
 
 export interface Glt500tCalibration {
   sensorModel: string;
   sensorRangeM: number;
+  spanV: number;
   factoryZeroV: number;
-  factoryFullScaleV: number;
-  activeProfile: CalibrationProfile;
-  actualZeroV: number | null;
-  actualSpanV: number | null;
-  spanReferenceHeadM: number | null;
-  installationDepthM: number;
-  cableLengthM: number;
-  calibrationOffsetV: number | null;
-  calibrationGain: number | null;
+  airZeroVoltageV: number;
+  /** ISO time of the last Air Calibration; null = factory zero in use (calibration REQUIRED). */
+  airCalibratedAt: string | null;
+  wireLengthM: number;
+  casingHeightM: number;
+  correctionM: number;
   calibrationStatus: CalibrationStatus;
   lastCalibrationDate: string | null;
   calibratedBy: string | null;
   notes: string;
 }
 
-export interface Issue { code: string; field: string | null; message: string; value?: number }
-
-export interface Coefficients {
-  profile: CalibrationProfile;
-  zeroV: number;
-  spanV: number;
-  spanHeadM: number;
-  gainMPerV: number;
-  offsetV: number;
-}
-
-export interface Sample { t: number; v: number }
+export interface Issue { code: string; field: string | null; message: string }
 
 const S = GLT500T_SPEC;
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-/** Number or null; strings are not accepted (the API and the dashboard both send JSON numbers). */
-const numOrNull = (v: unknown): number | null => (isNum(v) ? v : null);
-const fmt = (v: number, d: number): string => v.toFixed(d);
-const signed = (v: number, d: number): string => (v >= 0 ? '+' : '') + v.toFixed(d);
+const round = (v: number, d: number): number => { const f = 10 ** d; return Math.round(v * f) / f; };
 
-/** Factory gain in m/V: 60 / (2.5 - 0.501). */
-export const FACTORY_GAIN_M_PER_V = S.SENSOR_RANGE_M / (S.FACTORY_FULL_SCALE_V - S.FACTORY_ZERO_V);
+/** Messages shown to operators (the dashboard uses the same text). */
+export const AIR_CAL_SENSOR_FAULT_MESSAGE = 'Connect sensor in open air before running Air Calibration.';
+export const LEVEL_FAULT_LABEL = 'Sensor Disconnected / Out of Range';
+export const TEMPERATURE_FAULT_LABEL = 'Sensor Disconnected / Fault';
 
 /** Factory defaults: what GET returns for a site that was never calibrated. */
 export function factoryDefaults(): Glt500tCalibration {
   return {
     sensorModel: S.SENSOR_MODEL,
     sensorRangeM: S.SENSOR_RANGE_M,
+    spanV: S.SPAN_V,
     factoryZeroV: S.FACTORY_ZERO_V,
-    factoryFullScaleV: S.FACTORY_FULL_SCALE_V,
-    activeProfile: 'factory',
-    actualZeroV: null,
-    actualSpanV: null,
-    spanReferenceHeadM: null,
-    installationDepthM: S.DEFAULT_INSTALLATION_DEPTH_M,
-    cableLengthM: S.DEFAULT_CABLE_LENGTH_M,
-    calibrationOffsetV: 0,
-    calibrationGain: FACTORY_GAIN_M_PER_V,
+    airZeroVoltageV: S.FACTORY_ZERO_V,
+    airCalibratedAt: null,
+    wireLengthM: S.DEFAULT_WIRE_LENGTH_M,
+    casingHeightM: S.DEFAULT_CASING_HEIGHT_M,
+    correctionM: S.DEFAULT_CORRECTION_M,
     calibrationStatus: 'REQUIRED',
     lastCalibrationDate: null,
     calibratedBy: null,
@@ -123,374 +98,199 @@ export function factoryDefaults(): Glt500tCalibration {
   };
 }
 
-/** Measured zero against the factory zero. 0.82 V gives +0.319 V, significant. */
-export function zeroDeviation(actualZeroV: number) {
-  const deviationV = actualZeroV - S.FACTORY_ZERO_V;
-  const significant = Math.abs(deviationV) > S.ZERO_DEVIATION_WARN_V;
+/** VALID once an Air Calibration has been captured; REQUIRED while the factory zero is in use. */
+export function calibrationStatusOf(cal: { airCalibratedAt?: string | null } | null | undefined): CalibrationStatus {
+  return cal && cal.airCalibratedAt ? 'VALID' : 'REQUIRED';
+}
+
+/** A controller status that is not OK (under_range, over_range, disconnected, …). Missing = not a fault. */
+export function isSensorFaultStatus(status: unknown): boolean {
+  return typeof status === 'string' && status.trim() !== '' && !/^(ok|valid|normal|good)$/i.test(status.trim());
+}
+
+/** The level status the voltage alone implies: ok, under_range, over_range or no_data. */
+export function levelStatusFromVoltage(v: unknown): 'ok' | 'under_range' | 'over_range' | 'no_data' {
+  if (!isNum(v)) return 'no_data';
+  if (v < S.LEVEL_MIN_VALID_V) return 'under_range';
+  if (v > S.LEVEL_MAX_VALID_V) return 'over_range';
+  return 'ok';
+}
+
+export function sensorDepthBelowGround(wireLengthM: number, casingHeightM: number): number {
+  return wireLengthM - casingHeightM;
+}
+
+/** Water column above the sensor (m), never negative. */
+export function waterDepthFromVoltage(levelVoltageV: number, airZeroVoltageV: number): number {
+  return Math.max(0, ((levelVoltageV - airZeroVoltageV) / S.SPAN_V) * S.SENSOR_RANGE_M);
+}
+
+/** (wire − casing) − waterDepth + correction. Negative = water above ground level (not clamped). */
+export function waterLevelBgl(geo: { wireLengthM: number; casingHeightM: number; correctionM: number }, waterDepthM: number): number {
+  return sensorDepthBelowGround(geo.wireLengthM, geo.casingHeightM) - waterDepthM + geo.correctionM;
+}
+
+export interface LevelInput {
+  levelVoltageV: unknown;
+  /** level_status reported by the controller (optional). */
+  levelStatus?: unknown;
+  calibration: Partial<Glt500tCalibration> | null | undefined;
+}
+
+export interface LevelReading {
+  valid: boolean;
+  /** 'ok' | 'fault' | 'no_data' */
+  state: 'ok' | 'fault' | 'no_data';
+  status: string;
+  faultLabel: string | null;
+  waterDepthM: number | null;
+  waterLevelBglM: number | null;
+  sensorDepthM: number;
+  aboveGround: boolean;
+}
+
+/** The site geometry of a (possibly partial) calibration, falling back to the factory defaults. */
+export function geometryOf(cal: Partial<Glt500tCalibration> | null | undefined) {
+  const c = cal ?? {};
   return {
-    deviationV,
-    significant,
-    message: significant
-      ? `Measured zero ${fmt(actualZeroV, 3)} V does not match factory zero ${fmt(S.FACTORY_ZERO_V, 3)} V (${signed(deviationV, 3)} V offset). Verify the sensor is in open air at atmospheric pressure before accepting it as zero.`
-      : `Measured zero is within ±${fmt(S.ZERO_DEVIATION_WARN_V, 2)} V of factory zero (${signed(deviationV, 3)} V).`,
+    airZeroVoltageV: isNum(c.airZeroVoltageV) ? c.airZeroVoltageV : S.FACTORY_ZERO_V,
+    wireLengthM: isNum(c.wireLengthM) ? c.wireLengthM : S.DEFAULT_WIRE_LENGTH_M,
+    casingHeightM: isNum(c.casingHeightM) ? c.casingHeightM : S.DEFAULT_CASING_HEIGHT_M,
+    correctionM: isNum(c.correctionM) ? c.correctionM : S.DEFAULT_CORRECTION_M,
   };
 }
 
-function inBand(v: number): boolean { return v >= S.ELECTRICAL_MIN_V && v <= S.ELECTRICAL_MAX_V; }
+/** One level reading → water depth and BGL, or a fault (never a number from a faulty sensor). */
+export function evaluateLevel(input: LevelInput): LevelReading {
+  const g = geometryOf(input.calibration);
+  const sensorDepthM = sensorDepthBelowGround(g.wireLengthM, g.casingHeightM);
+  const reported = typeof input.levelStatus === 'string' ? input.levelStatus.trim() : '';
+  const fromVoltage = levelStatusFromVoltage(input.levelVoltageV);
+  const none = { waterDepthM: null, waterLevelBglM: null, sensorDepthM, aboveGround: false };
+  if (isSensorFaultStatus(reported)) return { valid: false, state: 'fault', status: reported.toLowerCase(), faultLabel: LEVEL_FAULT_LABEL, ...none };
+  if (fromVoltage === 'no_data') return { valid: false, state: 'no_data', status: 'no_data', faultLabel: null, ...none };
+  if (fromVoltage !== 'ok') return { valid: false, state: 'fault', status: fromVoltage, faultLabel: LEVEL_FAULT_LABEL, ...none };
+  const waterDepthM = waterDepthFromVoltage(input.levelVoltageV as number, g.airZeroVoltageV);
+  const bgl = waterLevelBgl(g, waterDepthM);
+  return { valid: true, state: 'ok', status: 'ok', faultLabel: null, waterDepthM, waterLevelBglM: bgl, sensorDepthM, aboveGround: bgl < 0 };
+}
 
-export interface ValidateOptions {
-  /** Saving: a significant zero deviation must have been confirmed by the operator. */
-  requireZeroDeviationAck?: boolean;
+/** Temperature: the controller's value, or a fault when its status is not OK. */
+export function evaluateTemperature(input: { temperatureC: unknown; temperatureStatus?: unknown }) {
+  if (isSensorFaultStatus(input.temperatureStatus)) {
+    return { valid: false, state: 'fault' as const, valueC: null, faultLabel: TEMPERATURE_FAULT_LABEL };
+  }
+  if (!isNum(input.temperatureC)) return { valid: false, state: 'no_data' as const, valueC: null, faultLabel: null };
+  return { valid: true, state: 'ok' as const, valueC: input.temperatureC, faultLabel: null };
 }
 
 /**
- * Validates a calibration (API body or wizard state) and returns it normalised with the derived
- * coefficients. Factory constants cannot be changed. Field points are checked when the field profile
- * is active or any of them is given. Errors block saving; warnings are shown and kept in the report.
+ * Step 2 inputs: wire length, casing height, correction (and optional notes). Values are rounded to
+ * the millimetre, which is exactly what the controller receives (WIRE / CASING / CORRECTION).
  */
-export function validateCalibration(input: Record<string, unknown>, opts: ValidateOptions = {}) {
+export function validateSiteDimensions(input: Record<string, unknown>) {
   const errors: Issue[] = [];
-  const warnings: Issue[] = [];
-  const err = (code: string, field: string | null, message: string) => { errors.push({ code, field, message }); };
-
-  const profile = input.activeProfile;
-  if (profile !== 'factory' && profile !== 'field') err('PROFILE_INVALID', 'activeProfile', 'Active profile must be "factory" or "field".');
-
-  if (input.sensorModel != null && input.sensorModel !== S.SENSOR_MODEL) err('SENSOR_MODEL_MISMATCH', 'sensorModel', `Sensor model must be ${S.SENSOR_MODEL}.`);
-  const fixed: Array<[string, number]> = [['sensorRangeM', S.SENSOR_RANGE_M], ['factoryZeroV', S.FACTORY_ZERO_V], ['factoryFullScaleV', S.FACTORY_FULL_SCALE_V]];
-  for (const [field, value] of fixed) {
-    if (input[field] != null && input[field] !== value) err('FACTORY_CONSTANT_CHANGED', field, `${field} is a factory constant (${value}) and cannot be changed.`);
+  const err = (code: string, field: string, message: string) => { errors.push({ code, field, message }); };
+  const wire = isNum(input.wireLengthM) ? round(input.wireLengthM, 3) : null;
+  // Casing height and correction are optional: omitted (undefined / null) means the default 0 m.
+  const casing = input.casingHeightM == null ? S.DEFAULT_CASING_HEIGHT_M : isNum(input.casingHeightM) ? round(input.casingHeightM, 3) : null;
+  const corr = input.correctionM == null ? S.DEFAULT_CORRECTION_M : isNum(input.correctionM) ? round(input.correctionM, 3) : null;
+  if (wire == null || wire < S.MIN_WIRE_LENGTH_M || wire > S.MAX_WIRE_LENGTH_M) {
+    err('WIRE_INVALID', 'wireLengthM', `Total wire length must be between ${S.MIN_WIRE_LENGTH_M} and ${S.MAX_WIRE_LENGTH_M} m.`);
   }
-
-  const depth = numOrNull(input.installationDepthM);
-  const cable = numOrNull(input.cableLengthM);
-  if (depth == null || depth <= 0 || depth > S.MAX_INSTALLATION_DEPTH_M) {
-    err('DEPTH_INVALID', 'installationDepthM', `Installation depth must be greater than 0 and at most ${S.MAX_INSTALLATION_DEPTH_M} m.`);
+  if (casing == null || casing < 0 || casing > S.MAX_CASING_HEIGHT_M) {
+    err('CASING_INVALID', 'casingHeightM', `Casing height above ground must be between 0 and ${S.MAX_CASING_HEIGHT_M} m.`);
   }
-  if (cable == null || cable <= 0 || cable > S.MAX_CABLE_LENGTH_M) {
-    err('CABLE_INVALID', 'cableLengthM', `Cable length must be greater than 0 and at most ${S.MAX_CABLE_LENGTH_M} m.`);
-  } else if (depth != null && depth > 0 && cable < depth) {
-    err('CABLE_SHORTER_THAN_DEPTH', 'cableLengthM', `Cable length (${fmt(cable, 2)} m) cannot be shorter than the installation depth (${fmt(depth, 2)} m).`);
+  if (corr == null || Math.abs(corr) > S.MAX_ABS_CORRECTION_M) {
+    err('CORRECTION_INVALID', 'correctionM', `Correction factor must be between -${S.MAX_ABS_CORRECTION_M} and +${S.MAX_ABS_CORRECTION_M} m.`);
   }
-
-  const v0 = numOrNull(input.actualZeroV);
-  const v1 = numOrNull(input.actualSpanV);
-  const h1 = numOrNull(input.spanReferenceHeadM);
-  const fieldGiven = profile === 'field' || input.actualZeroV != null || input.actualSpanV != null || input.spanReferenceHeadM != null;
-  let fieldOk = false;
-  if (fieldGiven) {
-    const before = errors.length;
-    if (v0 == null) err('ZERO_MISSING', 'actualZeroV', 'Actual zero voltage (V0) is required for field calibration.');
-    else if (!inBand(v0)) err('ZERO_OUT_OF_BAND', 'actualZeroV', `Actual zero voltage must be within ${fmt(S.ELECTRICAL_MIN_V, 2)}–${fmt(S.ELECTRICAL_MAX_V, 2)} V.`);
-    if (v1 == null) err('SPAN_MISSING', 'actualSpanV', 'Actual span voltage (V1) is required for field calibration.');
-    else if (!inBand(v1)) err('SPAN_OUT_OF_BAND', 'actualSpanV', `Actual span voltage must be within ${fmt(S.ELECTRICAL_MIN_V, 2)}–${fmt(S.ELECTRICAL_MAX_V, 2)} V.`);
-    if (h1 == null || h1 <= 0) err('HEAD_INVALID', 'spanReferenceHeadM', 'Known reference head H1 must be greater than 0 m.');
-    else if (h1 > S.SENSOR_RANGE_M) err('HEAD_OUT_OF_RANGE', 'spanReferenceHeadM', `Reference head H1 cannot exceed the sensor range (${S.SENSOR_RANGE_M} m).`);
-    if (v0 != null && v1 != null) {
-      if (v0 >= v1) err('ZERO_SPAN_REVERSED', 'actualSpanV', 'Zero and span are reversed: V0 must be lower than V1.');
-      else if (v1 - v0 < S.MIN_SPAN_DELTA_V) err('SPAN_TOO_SMALL', 'actualSpanV', `Span voltage must be at least ${fmt(S.MIN_SPAN_DELTA_V, 2)} V above zero: apply the reference head before capturing V1.`);
-    }
-    fieldOk = errors.length === before;
-    if (v0 != null && inBand(v0)) {
-      const dev = zeroDeviation(v0);
-      if (dev.significant) {
-        warnings.push({ code: 'ZERO_DEVIATION', field: 'actualZeroV', message: dev.message, value: dev.deviationV });
-        if (opts.requireZeroDeviationAck && profile === 'field' && input.zeroDeviationAcknowledged !== true) {
-          err('ZERO_DEVIATION_UNCONFIRMED', 'actualZeroV', 'The measured zero deviates from factory zero. Confirm that the sensor was in open air before saving.');
-        }
-      }
-    }
-    if (fieldOk && v0 != null && v1 != null && h1 != null) {
-      const gain = h1 / (v1 - v0);
-      if (Math.abs(gain - FACTORY_GAIN_M_PER_V) > FACTORY_GAIN_M_PER_V * S.GAIN_TOLERANCE) {
-        warnings.push({ code: 'GAIN_DEVIATION', field: 'actualSpanV', value: gain, message: `Field gain ${fmt(gain, 3)} m/V differs from factory gain ${fmt(FACTORY_GAIN_M_PER_V, 3)} m/V by more than ${Math.round(S.GAIN_TOLERANCE * 100)} %. Check the reference head and span voltage.` });
-      }
-      const fullScaleV = v0 + S.SENSOR_RANGE_M / gain;
-      if (fullScaleV > S.ELECTRICAL_MAX_V) {
-        warnings.push({ code: 'FULL_SCALE_BEYOND_LIMIT', field: 'actualSpanV', value: fullScaleV, message: `At full range (${S.SENSOR_RANGE_M} m) this calibration predicts ${fmt(fullScaleV, 3)} V, above the ${fmt(S.ELECTRICAL_MAX_V, 2)} V electrical limit; deep readings will be reported as faults.` });
-      }
-      if (depth != null && depth > 0 && h1 > depth) {
-        warnings.push({ code: 'REFERENCE_HEAD_EXCEEDS_DEPTH', field: 'spanReferenceHeadM', value: h1, message: `Reference head ${fmt(h1, 2)} m is greater than the installation depth ${fmt(depth, 2)} m (bench calibration?).` });
-      }
-    }
+  if (wire != null && casing != null && !errors.length && wire - casing <= 0) {
+    err('CASING_NOT_BELOW_WIRE', 'casingHeightM', 'Casing height must be less than the total wire length (the sensor must be below ground level).');
   }
-  // A factory profile never uses field points, even valid ones kept for later (computeCoefficients).
+  if (input.notes != null && (typeof input.notes !== 'string' || input.notes.length > 1000)) {
+    err('NOTES_INVALID', 'notes', 'Notes must be text of at most 1000 characters.');
+  }
   const ok = errors.length === 0;
-  let value: Glt500tCalibration | null = null;
-  if (ok) {
-    const field = profile === 'field';
-    value = {
-      sensorModel: S.SENSOR_MODEL,
-      sensorRangeM: S.SENSOR_RANGE_M,
-      factoryZeroV: S.FACTORY_ZERO_V,
-      factoryFullScaleV: S.FACTORY_FULL_SCALE_V,
-      activeProfile: profile as CalibrationProfile,
-      actualZeroV: fieldGiven ? v0 : null,
-      actualSpanV: fieldGiven ? v1 : null,
-      spanReferenceHeadM: fieldGiven ? h1 : null,
-      installationDepthM: depth as number,
-      cableLengthM: cable as number,
-      calibrationOffsetV: field ? (v0 as number) - S.FACTORY_ZERO_V : 0,
-      calibrationGain: field ? (h1 as number) / ((v1 as number) - (v0 as number)) : FACTORY_GAIN_M_PER_V,
-      calibrationStatus: 'VALID',
-      lastCalibrationDate: typeof input.lastCalibrationDate === 'string' ? input.lastCalibrationDate : null,
-      calibratedBy: typeof input.calibratedBy === 'string' ? input.calibratedBy : null,
-      notes: typeof input.notes === 'string' ? input.notes.slice(0, 1000) : '',
-    };
-  }
-  return { ok, errors, warnings, value };
-}
-
-/** Coefficients of the ACTIVE profile only, or null if that profile is not usable. */
-export function computeCoefficients(cal: Partial<Glt500tCalibration> | null | undefined): Coefficients | null {
-  if (!cal || cal.calibrationStatus === 'INVALID') return null;
-  if (cal.activeProfile === 'factory') {
-    return { profile: 'factory', zeroV: S.FACTORY_ZERO_V, spanV: S.FACTORY_FULL_SCALE_V, spanHeadM: S.SENSOR_RANGE_M, gainMPerV: FACTORY_GAIN_M_PER_V, offsetV: 0 };
-  }
-  if (cal.activeProfile === 'field') {
-    const v0 = numOrNull(cal.actualZeroV), v1 = numOrNull(cal.actualSpanV), h1 = numOrNull(cal.spanReferenceHeadM);
-    if (v0 == null || v1 == null || h1 == null || h1 <= 0 || h1 > S.SENSOR_RANGE_M || v1 - v0 < S.MIN_SPAN_DELTA_V || !inBand(v0) || !inBand(v1)) return null;
-    return { profile: 'field', zeroV: v0, spanV: v1, spanHeadM: h1, gainMPerV: h1 / (v1 - v0), offsetV: v0 - S.FACTORY_ZERO_V };
-  }
-  return null;
-}
-
-/** H (m of water above the sensor) from the signal voltage, with the given profile's coefficients. */
-export function headFromVoltage(voltageV: number, c: Coefficients): number {
-  return ((voltageV - c.zeroV) / (c.spanV - c.zeroV)) * c.spanHeadM;
-}
-
-/** Water level below ground. Negative = water above ground level (never clamped). */
-export function bglFromHead(installationDepthM: number, headM: number): number {
-  return installationDepthM - headM;
-}
-
-export function windowStats(samples: readonly Sample[] | null | undefined, now: number) {
-  const vs = (samples ?? []).filter((s) => isNum(s.v) && isNum(s.t) && now - s.t <= S.STABILITY_WINDOW_MS && s.t <= now).map((s) => s.v);
-  const n = vs.length;
-  if (!n) return { n: 0, mean: null as number | null, stddev: null as number | null, values: vs };
-  const mean = vs.reduce((a, b) => a + b, 0) / n;
-  const stddev = Math.sqrt(vs.reduce((a, b) => a + (b - mean) * (b - mean), 0) / n);
-  return { n, mean, stddev, values: vs };
-}
-
-/** Capture for Step 4 / Step 6: the mean of a stable rolling window, or why it cannot be taken. */
-export function captureStable(samples: readonly Sample[] | null | undefined, now: number) {
-  const st = windowStats(samples, now);
-  if (st.n < S.STABILITY_MIN_SAMPLES) return { ok: false, reason: 'NOT_ENOUGH_SAMPLES', n: st.n, meanV: st.mean, stddevV: st.stddev };
-  if ((st.stddev as number) > S.UNSTABLE_STDDEV_V) return { ok: false, reason: 'UNSTABLE', n: st.n, meanV: st.mean, stddevV: st.stddev };
-  if (!inBand(st.mean as number)) return { ok: false, reason: 'OUT_OF_BAND', n: st.n, meanV: st.mean, stddevV: st.stddev };
-  return { ok: true, reason: null, n: st.n, meanV: st.mean, stddevV: st.stddev };
-}
-
-function atRail(v: number): 'low' | 'high' | null {
-  if (v <= S.RAIL_MARGIN_V) return 'low';
-  if (v >= S.ADC_FULL_SCALE_V - S.RAIL_MARGIN_V) return 'high';
-  return null;
-}
-
-/** Supply check (Step 2): 3–5 V DC, with a small measurement tolerance. */
-export function checkSupply(supplyV: unknown) {
-  if (!isNum(supplyV)) return { ok: false, code: 'SUPPLY_UNKNOWN', message: 'Supply voltage not measured.' };
-  const ok = supplyV >= S.SUPPLY_MIN_V - S.SUPPLY_TOLERANCE_V && supplyV <= S.SUPPLY_MAX_V + S.SUPPLY_TOLERANCE_V;
   return {
     ok,
-    code: ok ? 'SUPPLY_OK' : 'SUPPLY_OUT_OF_RANGE',
-    message: ok ? `Supply ${fmt(supplyV, 2)} V DC is within ${fmt(S.SUPPLY_MIN_V, 0)}–${fmt(S.SUPPLY_MAX_V, 0)} V DC.` : `Supply ${fmt(supplyV, 2)} V DC is outside ${fmt(S.SUPPLY_MIN_V, 0)}–${fmt(S.SUPPLY_MAX_V, 0)} V DC.`,
+    errors,
+    value: ok ? { wireLengthM: wire as number, casingHeightM: casing as number, correctionM: corr as number, notes: typeof input.notes === 'string' ? input.notes : '' } : null,
   };
 }
 
-export const FAULT_LABELS: Readonly<Record<string, string>> = Object.freeze({
-  SENSOR_OFFLINE: 'Sensor offline (no heartbeat / last will)',
-  NO_DATA: 'No sensor voltage received',
-  INVALID_CALIBRATION: 'Invalid calibration points',
-  ZERO_SPAN_REVERSED: 'Zero and span reversed',
-  SENSOR_DISCONNECTED: 'Sensor disconnected (signal held at an ADC rail)',
-  ADC_BELOW_LIMIT: 'ADC below electrical limit',
-  ADC_ABOVE_LIMIT: 'ADC above electrical limit',
-  OUTPUT_UNSTABLE: 'Output unstable',
-  OUT_OF_RANGE_PRESSURE: 'Out-of-range pressure (above sensor range)',
-  HYDROSTATIC_CONTACT_LOSS: 'Hydrostatic contact loss / dry warning',
-  BELOW_ZERO_UNVERIFIED: 'Below calibrated zero (calibration not verified)',
+/**
+ * Air Calibration: the live level voltage with the sensor hanging in open air becomes the zero.
+ * Refused while the sensor reports a fault or its voltage is outside the valid band.
+ */
+export function validateAirCalibration(input: { airZeroVoltageV: unknown; levelStatus?: unknown }) {
+  const errors: Issue[] = [];
+  const v = input.airZeroVoltageV;
+  if (isSensorFaultStatus(input.levelStatus) || (isNum(v) && levelStatusFromVoltage(v) !== 'ok')) {
+    errors.push({ code: 'SENSOR_FAULT', field: 'airZeroVoltageV', message: AIR_CAL_SENSOR_FAULT_MESSAGE });
+  } else if (!isNum(v)) {
+    errors.push({ code: 'AIR_ZERO_MISSING', field: 'airZeroVoltageV', message: 'No live sensor voltage to capture: wait for the next reading.' });
+  } else if (v < S.AIR_ZERO_MIN_V || v > S.AIR_ZERO_MAX_V) {
+    errors.push({ code: 'AIR_ZERO_OUT_OF_RANGE', field: 'airZeroVoltageV', message: `An open-air zero must be between ${S.AIR_ZERO_MIN_V.toFixed(2)} and ${S.AIR_ZERO_MAX_V.toFixed(2)} V: is the sensor out of the water?` });
+  }
+  const ok = errors.length === 0;
+  return { ok, errors, value: ok ? round(v as number, 3) : null };
+}
+
+/** The controller commands that carry this calibration (published to …/calibration/cmd). */
+export const DEVICE_COMMANDS = Object.freeze({
+  AIR_CAL: Object.freeze({ min: S.AIR_ZERO_MIN_V, max: S.AIR_ZERO_MAX_V, unit: 'V', label: 'Air zero voltage', field: 'air_zero_v' }),
+  WIRE: Object.freeze({ min: S.MIN_WIRE_LENGTH_M, max: S.MAX_WIRE_LENGTH_M, unit: 'm', label: 'Wire length', field: 'wire_length_m' }),
+  CASING: Object.freeze({ min: 0, max: S.MAX_CASING_HEIGHT_M, unit: 'm', label: 'Casing height', field: 'casing_height_m' }),
+  CORRECTION: Object.freeze({ min: -S.MAX_ABS_CORRECTION_M, max: S.MAX_ABS_CORRECTION_M, unit: 'm', label: 'Correction', field: 'correction_m' }),
 });
 
-export interface ReadingInput {
-  voltageV: unknown;
-  calibration: Partial<Glt500tCalibration> | null | undefined;
-  /** Recent live samples (ms timestamps), newest last; the current one included. */
-  samples?: readonly Sample[];
-  /** false = offline (stale heartbeat or last will), true = online, null = unknown. */
-  online?: boolean | null;
-  now: number;
+/** Step 2 "Save & Send": the three dimension commands, in order. */
+export function dimensionCommands(cal: Partial<Glt500tCalibration>): Array<{ key: 'WIRE' | 'CASING' | 'CORRECTION'; value: number }> {
+  const g = geometryOf(cal);
+  return [
+    { key: 'WIRE', value: g.wireLengthM },
+    { key: 'CASING', value: g.casingHeightM },
+    { key: 'CORRECTION', value: g.correctionM },
+  ];
+}
+
+/** The combined JSON the ESP32 module accepts on …/calibration/cmd (keys = its NVS / telemetry keys). */
+export function toDeviceConfig(cal: Partial<Glt500tCalibration>) {
+  const g = geometryOf(cal);
+  return { air_zero_v: g.airZeroVoltageV, wire_length_m: g.wireLengthM, casing_height_m: g.casingHeightM, correction_m: g.correctionM };
 }
 
 /**
- * One reading → head, BGL, faults and the status-card indicator.
- *   GRAY   offline / no data
- *   RED    any fault: the reading is INVALID and has no level
- *   YELLOW valid reading, calibration REQUIRED (factory curve not verified in the field)
- *   GREEN  valid reading, calibration VALID
+ * A stored record (current or pre-2026-12 two-point schema) → the calibration view.
+ * Legacy mapping: a field-profile actualZeroV becomes airZeroVoltageV (air-calibrated at the old
+ * calibration date); installationDepthM (sensor depth below ground) becomes wireLengthM with a 0 m
+ * casing; missing casingHeightM / correctionM default to 0.
  */
-export function evaluateReading(input: ReadingInput) {
-  const cal = input.calibration;
-  const faults: Issue[] = [];
-  const warnings: Issue[] = [];
-  const fault = (code: string) => { faults.push({ code, field: null, message: FAULT_LABELS[code] }); };
-  const result = (indicator: 'GREEN' | 'YELLOW' | 'RED' | 'GRAY', health: string, headM: number | null, bglM: number | null) => ({
-    valid: indicator === 'GREEN' || indicator === 'YELLOW',
-    indicator,
-    health,
-    headM,
-    bglM,
-    aboveGround: bglM != null && bglM < 0,
-    faults,
-    warnings,
-    coefficients: computeCoefficients(cal),
-  });
-
-  if (input.online === false) { fault('SENSOR_OFFLINE'); return result('GRAY', 'OFFLINE', null, null); }
-  const v = input.voltageV;
-  if (!isNum(v)) { fault('NO_DATA'); return result('GRAY', 'NO_DATA', null, null); }
-
-  const c = computeCoefficients(cal);
-  if (!c) {
-    const reversed = cal && cal.activeProfile === 'field' && isNum(cal.actualZeroV) && isNum(cal.actualSpanV) && cal.actualZeroV >= cal.actualSpanV;
-    fault(reversed ? 'ZERO_SPAN_REVERSED' : 'INVALID_CALIBRATION');
-    return result('RED', 'FAULT', null, null);
-  }
-
-  const recent = (input.samples ?? []).filter((s) => isNum(s.v) && isNum(s.t) && input.now - s.t <= S.STABILITY_WINDOW_MS && s.t <= input.now);
-  const tail = recent.slice(-S.DISCONNECT_MIN_SAMPLES);
-  const rail = atRail(v);
-  const sustainedRail = rail != null && tail.length >= S.DISCONNECT_MIN_SAMPLES && tail.every((s) => atRail(s.v) === rail)
-    && (windowStats(tail, input.now).stddev as number) <= S.DISCONNECT_FLAT_STDDEV_V;
-  if (sustainedRail) fault('SENSOR_DISCONNECTED');
-  else if (v < S.ELECTRICAL_MIN_V) fault('ADC_BELOW_LIMIT');
-  else if (v > S.ELECTRICAL_MAX_V) fault('ADC_ABOVE_LIMIT');
-
-  const st = windowStats(recent, input.now);
-  if (!sustainedRail && st.n >= S.STABILITY_MIN_SAMPLES && (st.stddev as number) > S.UNSTABLE_STDDEV_V) fault('OUTPUT_UNSTABLE');
-
-  let headM: number | null = null;
-  let bglM: number | null = null;
-  if (!faults.some((f) => ['SENSOR_DISCONNECTED', 'ADC_BELOW_LIMIT', 'ADC_ABOVE_LIMIT'].includes(f.code))) {
-    const h = headFromVoltage(v, c);
-    if (h > S.SENSOR_RANGE_M) fault('OUT_OF_RANGE_PRESSURE');
-    else if (v < c.zeroV - S.DRY_NOISE_MARGIN_V) fault(cal?.calibrationStatus === 'VALID' ? 'HYDROSTATIC_CONTACT_LOSS' : 'BELOW_ZERO_UNVERIFIED');
-    else {
-      headM = h < 0 ? 0 : h;
-      if (h < 0) warnings.push({ code: 'AT_ZERO_WITHIN_NOISE', field: null, value: h, message: 'At the calibrated zero (within the noise margin): sensor just submerged or water at the sensor.' });
-      const depth = isNum(cal?.installationDepthM) ? (cal?.installationDepthM as number) : S.DEFAULT_INSTALLATION_DEPTH_M;
-      bglM = bglFromHead(depth, headM);
-      if (bglM < 0) warnings.push({ code: 'WATER_ABOVE_GROUND', field: null, value: bglM, message: `Water head ${fmt(headM, 2)} m exceeds the installation depth ${fmt(depth, 2)} m: water is ${fmt(-bglM, 2)} m above ground level (artesian / flooded) or the depth is wrong.` });
-    }
-  }
-
-  if (faults.length) return result('RED', 'FAULT', null, null);
-  if (cal?.calibrationStatus === 'VALID') return result('GREEN', 'OK', headM, bglM);
-  return result('YELLOW', 'CALIBRATION_REQUIRED', headM, bglM);
-}
-
-/** "20.00 m BGL"; "INVALID" for a reading that is not valid; an above-ground level keeps its sign. */
-export function formatBgl(reading: { valid: boolean; bglM: number | null }): string {
-  return reading.valid && reading.bglM != null ? `${fmt(reading.bglM, 2)} m BGL` : 'INVALID';
-}
-
-type ReportSide = Partial<Glt500tCalibration> | null | undefined;
-
-/** The calibration report (Step 10 and the PUT response): before/after, coefficients, deviation. */
-export function buildCalibrationReport(args: { siteKey: string; before: ReportSide; after: ReportSide; at: string; by: string | null; action?: string }) {
-  const side = (c: ReportSide) => (c ? {
-    activeProfile: c.activeProfile ?? null,
-    actualZeroV: c.actualZeroV ?? null,
-    actualSpanV: c.actualSpanV ?? null,
-    spanReferenceHeadM: c.spanReferenceHeadM ?? null,
-    installationDepthM: c.installationDepthM ?? null,
-    cableLengthM: c.cableLengthM ?? null,
-    calibrationOffsetV: c.calibrationOffsetV ?? null,
-    calibrationGain: c.calibrationGain ?? null,
-    calibrationStatus: c.calibrationStatus ?? null,
-    lastCalibrationDate: c.lastCalibrationDate ?? null,
-  } : null);
-  const after = args.after;
-  const zero = after && after.activeProfile === 'field' && isNum(after.actualZeroV) ? zeroDeviation(after.actualZeroV) : null;
-  return {
-    title: `${S.SENSOR_MODEL} SENSOR CALIBRATION REPORT`,
+export function normalizeStoredCalibration(doc: Record<string, any> | null | undefined): Glt500tCalibration {
+  if (!doc) return factoryDefaults();
+  const iso = (d: unknown): string | null => (d instanceof Date ? d.toISOString() : typeof d === 'string' ? d : null);
+  const legacyZero = doc.activeProfile === 'field' && isNum(doc.actualZeroV) && doc.actualZeroV >= S.AIR_ZERO_MIN_V && doc.actualZeroV <= S.AIR_ZERO_MAX_V
+    ? doc.actualZeroV : null;
+  const airZeroVoltageV = isNum(doc.airZeroVoltageV) ? doc.airZeroVoltageV : legacyZero ?? S.FACTORY_ZERO_V;
+  const airCalibratedAt = iso(doc.airCalibratedAt) ?? (!isNum(doc.airZeroVoltageV) && legacyZero != null ? iso(doc.lastCalibrationDate) : null);
+  const wireLengthM = isNum(doc.wireLengthM) ? doc.wireLengthM
+    : isNum(doc.installationDepthM) && doc.installationDepthM >= S.MIN_WIRE_LENGTH_M ? doc.installationDepthM
+      : S.DEFAULT_WIRE_LENGTH_M;
+  const view: Glt500tCalibration = {
     sensorModel: S.SENSOR_MODEL,
     sensorRangeM: S.SENSOR_RANGE_M,
+    spanV: S.SPAN_V,
     factoryZeroV: S.FACTORY_ZERO_V,
-    factoryFullScaleV: S.FACTORY_FULL_SCALE_V,
-    siteKey: args.siteKey,
-    action: args.action ?? 'save',
-    date: args.at,
-    calibratedBy: args.by,
-    before: side(args.before),
-    after: side(after),
-    status: after?.calibrationStatus ?? null,
-    zeroDeviationV: zero ? zero.deviationV : null,
-    deviationNote: zero ? zero.message : 'Factory profile: factory zero and span are used.',
+    airZeroVoltageV,
+    airCalibratedAt,
+    wireLengthM,
+    casingHeightM: isNum(doc.casingHeightM) ? doc.casingHeightM : S.DEFAULT_CASING_HEIGHT_M,
+    correctionM: isNum(doc.correctionM) ? doc.correctionM : S.DEFAULT_CORRECTION_M,
+    calibrationStatus: 'REQUIRED',
+    lastCalibrationDate: iso(doc.lastCalibrationDate),
+    calibratedBy: typeof doc.calibratedBy === 'string' ? doc.calibratedBy : null,
+    notes: typeof doc.notes === 'string' ? doc.notes : '',
   };
-}
-
-const cell = (v: unknown, d: number, unit: string) => (isNum(v) ? `${fmt(v, d)} ${unit}` : '—');
-
-/** Plain-text report (copy / print). Identical output in the dashboard module. */
-export function formatCalibrationReport(r: ReturnType<typeof buildCalibrationReport>): string {
-  const rows: Array<[string, (c: NonNullable<typeof r.after>) => string]> = [
-    ['Active profile', (c) => String(c.activeProfile ?? '—')],
-    ['Actual zero V0', (c) => cell(c.actualZeroV, 3, 'V')],
-    ['Actual span V1', (c) => cell(c.actualSpanV, 3, 'V')],
-    ['Reference head H1', (c) => cell(c.spanReferenceHeadM, 2, 'm')],
-    ['Installation depth', (c) => cell(c.installationDepthM, 2, 'm')],
-    ['Cable length', (c) => cell(c.cableLengthM, 2, 'm')],
-    ['Calibration offset', (c) => (isNum(c.calibrationOffsetV) ? `${signed(c.calibrationOffsetV, 3)} V` : '—')],
-    ['Calibration gain', (c) => cell(c.calibrationGain, 4, 'm/V')],
-    ['Calibration status', (c) => String(c.calibrationStatus ?? '—')],
-  ];
-  const pad = (s: string, n: number) => (s.length >= n ? s : s + ' '.repeat(n - s.length));
-  const lines = [
-    r.title,
-    `Site: ${r.siteKey}`,
-    `Date: ${r.date}`,
-    `Calibrated by: ${r.calibratedBy ?? '—'}`,
-    `Action: ${r.action}`,
-    `Sensor: ${r.sensorModel} 0–${r.sensorRangeM} mH2O, factory ${fmt(r.factoryZeroV, 3)}–${fmt(r.factoryFullScaleV, 3)} V`,
-    '',
-    `${pad('Parameter', 22)}${pad('Before', 18)}After`,
-  ];
-  for (const [label, get] of rows) {
-    lines.push(`${pad(label, 22)}${pad(r.before ? get(r.before) : '—', 18)}${r.after ? get(r.after) : '—'}`);
-  }
-  lines.push('', `Deviation note: ${r.deviationNote}`);
-  return lines.join('\n');
-}
-
-/**
- * Compact JSON shared with the ESP32 module (glt500t_calibration.h): profile, V0, V1, H1, depth, range.
- * Keys match the firmware's NVS keys.
- */
-export function toDeviceConfig(cal: Partial<Glt500tCalibration>) {
-  return {
-    model: S.SENSOR_MODEL,
-    profile: cal.activeProfile === 'field' ? 'field' : 'factory',
-    v0: numOrNull(cal.actualZeroV),
-    v1: numOrNull(cal.actualSpanV),
-    h1: numOrNull(cal.spanReferenceHeadM),
-    depth: numOrNull(cal.installationDepthM),
-    range: S.SENSOR_RANGE_M,
-  };
-}
-
-/** Device JSON → calibration input (then validateCalibration). Unknown models are refused. */
-export function fromDeviceConfig(json: unknown): Record<string, unknown> | null {
-  if (!json || typeof json !== 'object') return null;
-  const d = json as Record<string, unknown>;
-  if (d.model !== S.SENSOR_MODEL || d.range !== S.SENSOR_RANGE_M) return null;
-  return {
-    activeProfile: d.profile,
-    actualZeroV: numOrNull(d.v0),
-    actualSpanV: numOrNull(d.v1),
-    spanReferenceHeadM: numOrNull(d.h1),
-    installationDepthM: numOrNull(d.depth),
-  };
+  view.calibrationStatus = calibrationStatusOf(view);
+  return view;
 }

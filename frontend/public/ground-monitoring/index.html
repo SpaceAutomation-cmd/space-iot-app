@@ -193,82 +193,55 @@ td[colspan]{text-align:center;color:var(--text-3);padding:28px 14px;white-space:
 .log li{font-size:12.5px;color:var(--text-2);padding:6px 0;border-bottom:1px dashed var(--line);font-family:var(--mono);overflow-wrap:anywhere}
 .log li:last-child{border-bottom:0}
 
-/* ============ Calibration steps ============ */
+/* ============ Site calibration steps ============ */
 .step{padding:0;overflow:hidden}
 .step-head{display:flex;gap:14px;align-items:flex-start;padding:18px 20px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,#fbfcfe,#f6f8fb)}
 .step-num{width:34px;height:34px;border-radius:50%;background:var(--navy-800);color:#fff;font-weight:750;font-size:15px;display:flex;align-items:center;justify-content:center;flex:none;box-shadow:0 0 0 4px var(--blue-50)}
 .step-head h3{margin:0;font-size:16.5px;font-weight:720}
 .step-head .note{margin:4px 0 0}
 .step-body{padding:20px}
-ol.steps{margin:0 0 18px;padding:0;list-style:none;counter-reset:s;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
-ol.steps li{counter-increment:s;position:relative;padding:12px 12px 12px 44px;background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-sm);font-size:13.5px;line-height:1.5;color:var(--text-2)}
-ol.steps li::before{content:counter(s);position:absolute;left:12px;top:11px;width:22px;height:22px;border-radius:50%;background:var(--blue-50);color:var(--blue);font-weight:750;font-size:12px;display:flex;align-items:center;justify-content:center}
-.cal-run{display:flex;align-items:center;gap:20px;flex-wrap:wrap}
-.timer{width:92px;height:92px;border-radius:50%;border:5px solid var(--blue-100);display:flex;align-items:center;justify-content:center;flex:none;background:#fff}
-.count{font-size:24px;font-weight:780;font-variant-numeric:tabular-nums;color:var(--navy-800)}
-.cal-state-box{flex:1;min-width:220px;background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-sm);padding:12px 14px}
-.cal-state-box .k{margin-bottom:4px}
-#calState{font-size:14px;color:var(--text);font-weight:600}
-.progress{height:12px;background:#e7edf5;border-radius:999px;overflow:hidden;margin:18px 0 0;display:block}
-.progress>div{height:100%;width:0;background:linear-gradient(90deg,var(--blue),#4f86ff);border-radius:999px;transition:width .18s linear}
-.cal-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
-.cal-box{border:1px solid var(--line);border-radius:var(--radius);padding:18px;background:#fff;min-width:0;display:flex;flex-direction:column;gap:8px;transition:box-shadow .2s}
-.cal-box:hover{box-shadow:var(--shadow)}
-.cal-box h4{margin:0 0 4px;font-size:15px;display:flex;align-items:center;gap:8px}
-.cal-box h4 svg.i{color:var(--blue)}
-.cal-box .apply-row{display:flex;gap:10px;align-items:stretch;flex-wrap:wrap}
-.cal-box .apply-row input{flex:1;min-width:140px}
 .readout{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-sm);padding:10px 12px;margin:4px 0 0;font-size:13px;color:var(--text-2)}
 .readout strong{font-family:var(--mono);color:var(--navy-800);font-size:14px}
-.cal-box p.note{margin:0}
 .apply-status{font-size:13px;color:var(--text-2);padding-left:10px;border-left:3px solid var(--blue-100)}
-.compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
-.cmp{border-radius:var(--radius);padding:18px;min-width:0}
-.cmp .tag{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:750;text-transform:uppercase;letter-spacing:.07em;padding:4px 9px;border-radius:6px}
-.cmp .value{font-size:34px}
-.cmp.preview{border:2px dashed #c7d2e0;background:repeating-linear-gradient(135deg,#fbfcfe 0 12px,#f6f8fb 12px 24px)}
-.cmp.preview .tag{background:var(--warn-bg);color:var(--warn)}
-.cmp.preview .value{color:var(--navy-600)}
-.cmp.confirmed{border:2px solid rgba(21,128,61,.35);background:linear-gradient(180deg,#f3fcf6,#fff)}
-.cmp.confirmed .tag{background:var(--ok-bg);color:var(--ok)}
-.cmp.confirmed .value{color:var(--navy-900)}
-.live-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
-.live{background:var(--navy-800);color:#fff;border-radius:var(--radius-sm);padding:16px;min-width:0}
-.live .k{color:#8fa8c8}
-.live .value{font-family:var(--mono);font-size:24px;color:#e8f1ff;font-weight:650}
-.validity{display:flex;align-items:center;gap:10px;margin-top:14px;padding:11px 14px;border-radius:var(--radius-sm);background:var(--surface-2);border:1px solid var(--line);font-size:13.5px;color:var(--text-2)}
-.validity svg.i{color:var(--blue)}
+.apply-status.bad{color:var(--err);border-left-color:#f3b4b4}
+.apply-status.good{color:var(--ok);border-left-color:rgba(21,128,61,.35)}
 .inline-status{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px}
-.control-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
-.ctrl{border:1px solid var(--line);border-radius:var(--radius);padding:16px;display:flex;flex-direction:column;gap:10px;background:#fff}
-.ctrl h4{margin:0;font-size:15px;display:flex;align-items:center;gap:8px}
-.ctrl h4 svg.i{color:var(--blue)}
-.ctrl.danger-zone h4 svg.i{color:var(--err)}
-.ctrl p{margin:0}
-.ctrl button{margin-top:auto}
+.cal-readouts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.cal-progress{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;counter-reset:p}
+.cal-progress li{counter-increment:p;display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:var(--radius-sm);background:var(--surface-2);border:1px solid var(--line);font-size:13px;font-weight:650;color:var(--text-2)}
+.cal-progress li::before{content:counter(p);width:22px;height:22px;border-radius:50%;background:#e2e8f0;color:var(--text-2);font-size:12px;font-weight:750;display:flex;align-items:center;justify-content:center;flex:none}
+.cal-progress li.done{border-color:rgba(21,128,61,.3);background:var(--ok-bg);color:var(--ok)}
+.cal-progress li.done::before{content:"✓";background:var(--ok);color:#fff}
+.dim-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.dim-grid .field{min-width:0}
+.dim-grid .hint{font-size:12px;color:var(--text-3)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px;vertical-align:-1px}
+.dot.yellow{background:#facc15;box-shadow:0 0 0 2px #fef9c3}.dot.green{background:#16a34a;box-shadow:0 0 0 2px #dcfce7}.dot.orange{background:#f97316;box-shadow:0 0 0 2px #ffedd5}
+.formula{margin-top:14px;padding:11px 14px;border-radius:var(--radius-sm);background:var(--blue-50);color:var(--navy-800);font-size:13.5px}
+.formula b{font-family:var(--mono)}
+.preview-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}
+button.subtle{min-height:36px;padding:6px 12px;font-size:12.5px;font-weight:600;color:var(--text-3);background:transparent;border-color:var(--line)}
+button.subtle:hover{color:var(--err);border-color:#f3b4b4;background:#fff}
 .print-only{display:none}
-
 /* ============ Responsive ============ */
-@media(max-width:1000px){.grid.four{grid-template-columns:repeat(2,minmax(0,1fr))}.control-grid{grid-template-columns:1fr 1fr}}
-@media(max-width:860px){.live-grid{grid-template-columns:1fr 1fr}}
+@media(max-width:1000px){.grid.four{grid-template-columns:repeat(2,minmax(0,1fr))}.cal-progress{grid-template-columns:1fr 1fr}}
+@media(max-width:860px){.dim-grid{grid-template-columns:1fr}}
 @media(max-width:700px){
   .wrap{padding:0 14px}
-  .cal-grid,.compare,.control-grid{grid-template-columns:1fr}
+  .cal-readouts,.preview-row,.primary-grid{grid-template-columns:1fr}
   .brand h1{font-size:19px}.logo-tile{width:50px;height:50px}
   .header-right{width:100%}
   .hdr-site{flex:1;min-width:0}.hdr-site select{max-width:none;width:100%}
   .tabs{width:100%}.tab{flex:1}
   .card{padding:16px}.step-head,.step-body{padding:16px}
-  .value{font-size:26px}.kpi.primary-kpi .value{font-size:30px}.cmp .value{font-size:28px}.stat .value{font-size:22px}
+  .value{font-size:26px}.kpi.primary-kpi .value,.kpi.big .value{font-size:34px}
   .card-head .btn-group{width:100%}.card-head .btn-group button{flex:1}
-  .row>button,.inline-status>button{width:100%}
+  .inline-status>button{width:100%}
   .field.narrow{flex:1 1 100%}
-  .chart-box{height:280px}
   td,th{padding:10px 12px}
 }
 @media(max-width:480px){
-  .live-grid,.grid,.grid.four{grid-template-columns:1fr}
-  .chip{flex:1 1 calc(33% - 8px);padding:8px 8px}
+  .grid,.grid.four,.cal-progress{grid-template-columns:1fr}
   .btn-group button{padding:10px}
   .alarm button{width:100%}
 }
@@ -304,57 +277,34 @@ button.armed{background:#b45309;border-color:#b45309;color:#fff}
 .log-type{font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em}
 .log-type.alarm{color:var(--err)}.log-type.command,.log-type.ack{color:var(--blue)}.log-type.status{color:var(--ok)}
 @media(max-width:860px){.live-layout{grid-template-columns:1fr}}
-/* ============ GLT500T sensor status & calibration ============ */
-.sensor-ind{display:inline-flex;align-items:center;gap:8px;padding:6px 12px 6px 10px;border-radius:999px;font-size:12.5px;font-weight:700;letter-spacing:.02em;white-space:nowrap;border:1px solid transparent}
-.sensor-ind::before{content:"";width:10px;height:10px;border-radius:50%;background:currentColor;flex:none}
-.sensor-ind.green{background:var(--ok-bg);color:var(--ok);border-color:rgba(21,128,61,.25)}
-.sensor-ind.yellow{background:var(--warn-bg);color:var(--warn);border-color:rgba(161,98,7,.25)}
-.sensor-ind.red{background:var(--err-bg);color:var(--err);border-color:rgba(185,28,28,.25)}
-.sensor-ind.gray{background:#eef2f6;color:#64748b;border-color:#dbe2ea}
-.sensor-card.ind-red{box-shadow:0 0 0 2px rgba(220,38,38,.35),var(--shadow)}
-.sensor-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+/* ============ Primary operator cards & sensor diagnostics ============ */
+.primary-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:16px}
+.kpi.big .value{font-size:44px;margin-top:10px}
+.kpi.big .unit{font-size:18px;font-weight:650;margin-left:6px;opacity:.75}
+.kpi.temp-card{background:linear-gradient(160deg,#7c2d12,#c2410c);border-color:#9a3412;color:#fff}
+.kpi.temp-card .k{color:#fed7aa}.kpi.temp-card .muted{color:#ffedd5}
+.kpi.temp-card .ico{background:rgba(255,255,255,.14);color:#fff}
+.kpi.faulted{background:linear-gradient(160deg,#3f1d1d,#7f1d1d)!important;border-color:#991b1b!important}
+.fault-badge{display:inline-flex;align-items:center;gap:8px;margin-top:10px;padding:6px 12px;border-radius:999px;background:#fee2e2;color:#991b1b;font-size:13px;font-weight:750;width:max-content;max-width:100%}
+.fault-badge::before{content:"";width:9px;height:9px;border-radius:50%;background:#dc2626;animation:pulse 1.6s ease-in-out infinite;flex:none}
+.cal-pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.12);color:#e2e8f0;border:1px solid rgba(255,255,255,.2)}
+.cal-pill.good{background:rgba(34,197,94,.18);color:#bbf7d0;border-color:rgba(74,222,128,.4)}
+.cal-pill.warn{background:rgba(245,158,11,.18);color:#fde68a;border-color:rgba(251,191,36,.4)}
 .sensor-cell{background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-sm);padding:10px 12px;min-width:0}
 .sensor-cell .k{margin-bottom:4px}
 .sensor-cell b{display:block;font-family:var(--mono);font-size:15px;font-weight:650;color:var(--navy-800);overflow-wrap:anywhere}
 .sensor-cell.lead{background:var(--navy-800);border-color:var(--navy-700)}
 .sensor-cell.lead .k{color:#a9bfdc}
 .sensor-cell.lead b{color:#fff;font-size:20px}
-.sensor-cell.lead b.invalid{color:#fca5a5}
-.glt-badge{display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:11.5px;font-weight:700;padding:3px 8px;border-radius:999px;background:#fef3c7;color:#92400e}
-.glt-list{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
-.glt-list li{font-size:13px;line-height:1.45;padding:8px 10px;border-radius:8px;background:var(--err-bg);color:var(--err)}
-.glt-list li.warn{background:var(--warn-bg);color:#854d0e}
-.glt-list li.ok{background:var(--ok-bg);color:var(--ok)}
-.glt-legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:12px;font-size:12px;color:var(--text-3)}
-.glt-legend span::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:currentColor}
-.glt-legend .g{color:var(--ok)}.glt-legend .y{color:var(--warn)}.glt-legend .r{color:var(--err)}.glt-legend .n{color:#64748b}
-.seg{display:inline-flex;border:1px solid var(--line-2);border-radius:var(--radius-sm);overflow:hidden}
-.seg button{border:0;border-radius:0;min-height:40px}
-.seg button+button{border-left:1px solid var(--line-2)}
-.seg button.active{background:var(--navy-800);color:#fff}
-.wz-nav{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px}
-.wz-nav button{min-height:36px;padding:6px 12px;border-radius:999px;font-size:12.5px}
-.wz-nav button.active{background:var(--navy-800);border-color:var(--navy-800);color:#fff}
-.wz-nav button.done{border-color:rgba(21,128,61,.45);color:var(--ok)}
-.wz-nav button.active.done{color:#fff}
-.wz-panel h4{margin:0 0 8px;font-size:15.5px}
-.wz-panel .row{margin-top:12px}
-.wz-foot{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:18px;padding-top:14px;border-top:1px dashed var(--line)}
-.zero-alert{display:flex;gap:10px;align-items:flex-start;margin-top:12px;padding:12px 14px;border-radius:var(--radius-sm);background:#fff7ed;border:2px solid #f59e0b;color:#7c2d12;font-size:13.5px;line-height:1.5}
-.zero-alert b{color:#9a3412}
-.check{display:flex;gap:10px;align-items:flex-start;margin-top:12px;font-size:13.5px;font-weight:600;color:var(--text);cursor:pointer}
-.check input{width:20px;height:20px;min-height:0;padding:0;flex:none;margin:1px 0 0}
-pre.glt-report{margin:0;padding:14px;background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-sm);font:12.5px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}
-@media print{
-  body.print-cal-report .topbar,body.print-cal-report .standalone,body.print-cal-report #alarmBanner,body.print-cal-report .tabs,body.print-cal-report #live,body.print-cal-report #log{display:none!important}
-  body.print-cal-report #cal{display:block!important}
-  body.print-cal-report #cal>*,body.print-cal-report #calGlt>*{display:none!important}
-  body.print-cal-report #cal>#calGlt,body.print-cal-report #calGlt>#gltWizardCard{display:block!important;border:0!important;box-shadow:none!important}
-  body.print-cal-report #gltWizardCard>*:not(.step-body),body.print-cal-report #gltWizardCard .step-body>*:not(#gltWz10){display:none!important}
-  body.print-cal-report #gltWz10{display:block!important}
-  body.print-cal-report #gltWz10>*:not(#gltReport){display:none!important}
-  body.print-cal-report pre.glt-report{border:1px solid #94a3b8;background:#fff!important;font-size:9pt}
-}
+details.diag{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);margin:0 0 16px}
+details.diag>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 18px;font-size:13px;color:var(--text-2)}
+details.diag>summary::-webkit-details-marker{display:none}
+details.diag>summary::before{content:"▸";color:var(--text-3);font-size:12px;transition:transform .15s}
+details.diag[open]>summary::before{transform:rotate(90deg)}
+details.diag>summary b{color:var(--text);font-size:13.5px}
+.diag-mini{font-family:var(--mono);font-size:12.5px;color:var(--text-3)}
+.diag-body{padding:0 18px 16px}
+.diag-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}
 </style></head><body>
 
 <!-- SVG icon sprite -->
@@ -430,28 +380,60 @@ pre.glt-report{margin:0;padding:14px;background:var(--surface-2);border:1px soli
 </nav>
 
 <section id="live">
-  <div class="grid four" style="margin-bottom:16px">
-    <div class="card kpi primary-kpi" id="kpiBgl"><div class="kpi-head"><div class="k">Water level (BGL)</div><span class="ico"><svg class="i"><use href="#i-drop"/></svg></span></div><div class="value" id="kBgl">—</div><div class="muted" id="kBglSub">Controller reading · metres below ground level</div></div>
-    <div class="card kpi temp"><div class="kpi-head"><div class="k">Water temperature</div><span class="ico"><svg class="i"><use href="#i-temp"/></svg></span></div><div class="value" id="kTemp">—</div><div class="muted" id="kTempSub">—</div></div>
-    <div class="card kpi volt"><div class="kpi-head"><div class="k">Level voltage · ADS1115</div><span class="ico"><svg class="i"><use href="#i-bolt"/></svg></span></div><div class="value" id="kLevelV">—</div><div class="muted" id="kLevelVSub">GLT500T signal (yellow wire)</div></div>
-    <div class="card kpi volt"><div class="kpi-head"><div class="k">Temperature voltage · GPIO25</div><span class="ico"><svg class="i"><use href="#i-bolt"/></svg></span></div><div class="value" id="kTempV">—</div><div class="muted" id="kTempVSub">Temperature sensor input</div></div>
+  <div class="primary-grid">
+    <div class="card kpi primary-kpi big" id="kpiBgl">
+      <div class="kpi-head"><div class="k">Water Level (m BGL)</div><span class="cal-pill" id="kBglCal">—</span><span class="ico"><svg class="i"><use href="#i-drop"/></svg></span></div>
+      <div class="value" id="kBgl">—</div>
+      <div class="fault-badge hidden" id="kBglFault" role="alert">Sensor Disconnected / Out of Range</div>
+      <div class="muted" id="kBglSub">Distance from ground level down to the water surface</div>
+    </div>
+    <div class="card kpi temp-card big" id="kpiTemp">
+      <div class="kpi-head"><div class="k">Water Temperature (°C)</div><span class="ico"><svg class="i"><use href="#i-temp"/></svg></span></div>
+      <div class="value" id="kTemp">—</div>
+      <div class="fault-badge hidden" id="kTempFault" role="alert">Sensor Disconnected / Fault</div>
+      <div class="muted" id="kTempSub">—</div>
+    </div>
   </div>
+
+  <details class="diag" id="diag">
+    <summary><b>Sensor Diagnostics</b><span class="diag-mini" id="diagSummary">No telemetry yet</span><span class="muted" id="fUpdated" style="margin-left:auto">No telemetry yet</span></summary>
+    <div class="diag-body">
+      <div class="diag-grid">
+        <div class="sensor-cell"><div class="k">Level Voltage · ADS1115</div><b id="dLevelV">—</b></div>
+        <div class="sensor-cell"><div class="k">Temperature Voltage · GPIO25</div><b id="dTempV">—</b></div>
+        <div class="sensor-cell"><div class="k">Signal CSQ</div><b id="dCsq">—</b></div>
+        <div class="sensor-cell"><div class="k">Air Zero V</div><b id="dAirZero">—</b></div>
+        <div class="sensor-cell"><div class="k">Level status</div><b id="dLevelStatus">—</b></div>
+        <div class="sensor-cell"><div class="k">Temperature status</div><b id="dTempStatus">—</b></div>
+        <div class="sensor-cell"><div class="k">Controller BGL</div><b id="dCtrlBgl">—</b></div>
+        <div class="sensor-cell"><div class="k">Controller wire · casing · correction</div><b id="dCtrlGeo">—</b></div>
+        <div class="sensor-cell"><div class="k">Calibration count</div><b id="dCalCount">—</b></div>
+        <div class="sensor-cell"><div class="k">Uptime · sequence</div><b id="dUptime">—</b></div>
+        <div class="sensor-cell"><div class="k">Firmware</div><b id="dFw">—</b></div>
+      </div>
+    </div>
+  </details>
 
   <div class="live-layout">
     <div class="card">
       <div class="card-head"><h2 class="card-title"><span class="ico"><svg class="i"><use href="#i-ruler"/></svg></span>Well</h2></div>
-      <svg id="well" viewBox="0 0 220 320" role="img" aria-label="Well schematic: water level and sensor position">
-        <rect x="0" y="0" width="220" height="40" fill="#e0f2fe"/>
-        <rect x="0" y="40" width="220" height="280" fill="#d6c3a5"/>
-        <line x1="0" y1="40" x2="220" y2="40" stroke="#78350f" stroke-width="3"/>
-        <text x="6" y="34" font-size="11" fill="#0f1b2d">Ground level</text>
-        <rect x="80" y="30" width="60" height="285" fill="#f8fafc" stroke="#475569" stroke-width="3"/>
-        <rect id="wellWater" x="83" y="300" width="54" height="13" fill="#3b82f6" opacity=".75"/>
-        <line id="wellLevelLine" x1="60" y1="300" x2="160" y2="300" stroke="#1d4ed8" stroke-width="2" stroke-dasharray="4 3"/>
-        <line id="wellWire" x1="110" y1="30" x2="110" y2="290" stroke="#facc15" stroke-width="2"/>
-        <rect id="wellSensor" x="102" y="290" width="16" height="22" rx="4" fill="#0B1F3A"/>
-        <text id="wellBglLabel" x="164" y="296" font-size="11" font-weight="700" fill="#1d4ed8">—</text>
-        <text id="wellDepthLabel" x="164" y="306" font-size="10" fill="#0f1b2d">—</text>
+      <svg id="well" viewBox="0 0 260 340" role="img" aria-label="Well schematic: ground level, casing above ground, wire to the sensor and water level below ground">
+        <defs><marker id="wellArrowHead" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 8 4 0 8z" fill="#f97316"/></marker></defs>
+        <rect x="0" y="0" width="260" height="80" fill="#e0f2fe"/>
+        <rect x="0" y="80" width="260" height="260" fill="#d6c3a5"/>
+        <rect id="wellBore" x="110" y="80" width="40" height="255" fill="#f8fafc" stroke="#475569" stroke-width="2"/>
+        <rect id="wellWater" x="112" y="335" width="36" height="0" fill="#3b82f6" opacity=".75"/>
+        <line id="wellWaterLine" x1="104" y1="335" x2="156" y2="335" stroke="#1d4ed8" stroke-width="2" stroke-dasharray="4 3"/>
+        <rect id="wellCasing" x="108" y="80" width="44" height="0" fill="#16a34a" stroke="#14532d" stroke-width="1.5"/>
+        <line x1="0" y1="80" x2="260" y2="80" stroke="#78350f" stroke-width="3"/>
+        <text x="6" y="74" font-size="11" fill="#0f1b2d">Ground level</text>
+        <line id="wellWire" x1="130" y1="80" x2="130" y2="300" stroke="#facc15" stroke-width="3"/>
+        <rect id="wellSensor" x="122" y="300" width="16" height="22" rx="4" fill="#0B1F3A"/>
+        <line id="wellBglArrow" x1="96" y1="80" x2="96" y2="80" stroke="#f97316" stroke-width="3" marker-end="url(#wellArrowHead)"/>
+        <text id="wellBglLabel" x="92" y="120" font-size="11" font-weight="700" fill="#c2410c" text-anchor="end">—</text>
+        <text id="wellCasingLabel" x="158" y="74" font-size="10" fill="#14532d">—</text>
+        <text id="wellWireLabel" x="158" y="190" font-size="10" fill="#854d0e">—</text>
+        <text id="wellSensorLabel" x="158" y="314" font-size="10" fill="#0f1b2d">—</text>
       </svg>
       <p class="muted" id="wellNote" style="margin:8px 0 0">Waiting for telemetry.</p>
     </div>
@@ -460,207 +442,56 @@ pre.glt-report{margin:0;padding:14px;background:var(--surface-2);border:1px soli
       <div class="trend-box"><canvas id="trend" width="800" height="300" aria-label="Water level trend, last 15 minutes"></canvas><div class="trend-empty" id="trendEmpty">The trend fills in as live readings arrive (kept for 15 minutes in this view).</div></div>
     </div>
   </div>
-
-  <div class="card">
-    <div class="card-head"><h2 class="card-title"><span class="ico"><svg class="i"><use href="#i-chip"/></svg></span>Controller</h2><span class="muted" id="fUpdated">No telemetry yet</span></div>
-    <div class="facts">
-      <div class="sensor-cell"><div class="k">Level status</div><b id="fLevelStatus">—</b></div>
-      <div class="sensor-cell"><div class="k">Temperature status</div><b id="fTempStatus">—</b></div>
-      <div class="sensor-cell"><div class="k">Sensor depth</div><b id="fDepth">—</b></div>
-      <div class="sensor-cell"><div class="k">Wire length</div><b id="fWire">—</b></div>
-      <div class="sensor-cell"><div class="k">Correction</div><b id="fCorr">—</b></div>
-      <div class="sensor-cell"><div class="k">Calibration count</div><b id="fCalCount">—</b></div>
-      <div class="sensor-cell"><div class="k">Signal (CSQ)</div><b id="fCsq">—</b></div>
-      <div class="sensor-cell"><div class="k">Uptime</div><b id="fUptime">—</b></div>
-      <div class="sensor-cell"><div class="k">Sequence</div><b id="fSeq">—</b></div>
-      <div class="sensor-cell"><div class="k">Firmware</div><b id="fFw">—</b></div>
-    </div>
-  </div>
-
-  <div class="card sensor-card" id="gltSensorCard">
-      <div class="card-head">
-        <div>
-          <h2 class="card-title"><span class="ico"><svg class="i"><use href="#i-pulse"/></svg></span>Sensor status — GLT500T</h2>
-          <div class="muted" style="margin-top:6px" id="gltProfileNote">Live calibrated reading from the probe voltage (0–60 mH2O, 0.5–2.5 V).</div>
-        </div>
-        <span class="sensor-ind gray" id="gltIndicator" role="status" aria-live="polite">Sensor offline</span>
-      </div>
-      <div class="sensor-grid">
-        <div class="sensor-cell lead"><div class="k">Water Level</div><b id="gltBgl">—</b><span class="glt-badge hidden" id="gltBglBadge">Water above ground level</span></div>
-        <div class="sensor-cell"><div class="k">Live sensor voltage</div><b id="gltLiveV">—</b></div>
-        <div class="sensor-cell"><div class="k">Raw ADC voltage</div><b id="gltRawAdcV">—</b></div>
-        <div class="sensor-cell"><div class="k">Calibrated water head</div><b id="gltHead">—</b></div>
-        <div class="sensor-cell"><div class="k">Sensor installation depth</div><b id="gltDepth">—</b></div>
-        <div class="sensor-cell"><div class="k">Sensor range</div><b id="gltRange">—</b></div>
-        <div class="sensor-cell"><div class="k">Calibration status</div><b id="gltCalStatus">—</b></div>
-        <div class="sensor-cell"><div class="k">Sensor health</div><b id="gltHealth">—</b></div>
-        <div class="sensor-cell"><div class="k">Last calibration date</div><b id="gltLastCal">—</b></div>
-      </div>
-      <ul class="glt-list" id="gltFaults" aria-label="Sensor faults and warnings"></ul>
-      <div class="glt-legend" aria-hidden="true"><span class="g">Green · calibration valid</span><span class="y">Yellow · calibration required</span><span class="r">Red · sensor fault</span><span class="n">Gray · sensor offline</span></div>
-    </div>
 </section>
 
 <section id="cal" class="hidden">
-  <div class="seg sub-tabs" role="group" aria-label="Calibration">
-    <button id="calTabFw" class="active">Firmware calibration · WIRE &amp; CORRECTION</button><button id="calTabGlt">GLT500T two-point calibration</button>
+  <div class="card" id="calHead">
+    <div class="card-head"><h2 class="card-title"><span class="ico"><svg class="i"><use href="#i-sliders"/></svg></span>Site Calibration</h2><span id="calBridgeState" class="status idle">Connecting to the SpaceIoT app…</span></div>
+    <ol class="cal-progress" aria-label="Field calibration steps">
+      <li id="calProg1">Air Calibration</li><li id="calProg2">Total Wire Length</li><li id="calProg3">Casing Height</li><li id="calProg4">Correction Factor</li>
+    </ol>
+    <p class="muted" id="calMeta" style="margin:12px 0 0">—</p>
   </div>
 
-  <div id="calFw">
-    <div class="card step">
-      <div class="step-head"><span class="step-num"><svg class="i" style="width:18px;height:18px"><use href="#i-sliders"/></svg></span><div><h3>Controller calibration (firmware v2.0.1)</h3><p class="note">Sets the controller's own wire length and correction. Each change takes two clicks, is sent by the SpaceIoT backend (audited), and counts as done only when the controller acknowledges it and its next telemetry reports the new value.</p></div></div>
-      <div class="step-body">
-        <p class="note apply-status" id="cmdAccess" style="margin:0 0 14px">Connecting to the SpaceIoT app…</p>
-        <div class="cal-grid">
-          <div class="cal-box">
-            <h4><svg class="i"><use href="#i-ruler"/></svg>Wire length · WIRE</h4>
-            <p class="note">Cable length from the reference point to the sensor, 0.1–1000 m.</p>
-            <div class="readout"><span>Current (telemetry)</span><strong id="curWire">—</strong></div>
-            <div class="apply-row"><input id="wireInput" type="number" inputmode="decimal" min="0.1" max="1000" step="0.001" placeholder="e.g. 52.000" aria-label="New wire length in metres"><button id="wireSend" class="primary"><svg class="i"><use href="#i-send"/></svg>Send WIRE</button></div>
-            <div class="cmd-track" aria-label="WIRE command progress"><span id="wireStepSent">Sent</span><span id="wireStepAck">ACK</span><span id="wireStepVerify">Telemetry verified</span></div>
-            <p class="note apply-status" id="wireState">—</p>
-          </div>
-          <div class="cal-box">
-            <h4><svg class="i"><use href="#i-plusminus"/></svg>Correction · CORRECTION</h4>
-            <p class="note">Offset added to the computed level, 0–60 m.</p>
-            <div class="readout"><span>Current (telemetry)</span><strong id="curCorr">—</strong></div>
-            <div class="apply-row"><input id="corrInput" type="number" inputmode="decimal" min="0" max="60" step="0.001" placeholder="e.g. 0.150" aria-label="New correction in metres"><button id="corrSend" class="primary"><svg class="i"><use href="#i-send"/></svg>Send CORRECTION</button></div>
-            <div class="cmd-track" aria-label="CORRECTION command progress"><span id="corrStepSent">Sent</span><span id="corrStepAck">ACK</span><span id="corrStepVerify">Telemetry verified</span></div>
-            <p class="note apply-status" id="corrState">—</p>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <div id="calGlt" class="hidden">
-  <div class="card step" id="gltSettingsCard">
-    <div class="step-head"><span class="step-num"><svg class="i" style="width:18px;height:18px"><use href="#i-sliders"/></svg></span><div><h3>GLT500T SENSOR CALIBRATION</h3><p class="note">Calibration used by this dashboard to turn the probe voltage into water head and BGL. Stored by the SpaceIoT app for this site (topic root), not in this browser. Factory constants are fixed; field calibration is set with the wizard below.</p></div></div>
+  <div class="card step" id="calStep1">
+    <div class="step-head"><span class="step-num">1</span><div><h3>Step 1 — Air Calibration</h3><p class="note">Hang the sensor in open air, out of the water, and wait for a fresh reading. Its live voltage becomes the zero (0 m of water), saved in SpaceIoT and sent to the controller.</p></div></div>
     <div class="step-body">
-      <div class="inline-status" style="margin-top:0"><span class="muted">Calibration storage:</span><span id="gltBridgeState" class="status idle">Connecting to the SpaceIoT app…</span><span class="muted" id="gltSiteKey"></span></div>
-      <div class="sensor-grid" style="margin-top:14px">
-        <div class="sensor-cell"><div class="k">Sensor model</div><b id="gltpModel">GLT500T</b></div>
-        <div class="sensor-cell"><div class="k">Sensor range</div><b id="gltpRange">—</b></div>
-        <div class="sensor-cell"><div class="k">Factory zero voltage</div><b id="gltpFactoryZero">—</b></div>
-        <div class="sensor-cell"><div class="k">Factory full-scale voltage</div><b id="gltpFactoryFs">—</b></div>
-        <div class="sensor-cell"><div class="k">Actual zero voltage</div><b id="gltpZero">—</b></div>
-        <div class="sensor-cell"><div class="k">Actual span voltage</div><b id="gltpSpan">—</b></div>
-        <div class="sensor-cell"><div class="k">Reference head H1</div><b id="gltpHead">—</b></div>
-        <div class="sensor-cell"><div class="k">Sensor installation depth</div><b id="gltpDepth">—</b></div>
-        <div class="sensor-cell"><div class="k">Cable length</div><b id="gltpCable">—</b></div>
-        <div class="sensor-cell"><div class="k">Calibration offset</div><b id="gltpOffset">—</b></div>
-        <div class="sensor-cell"><div class="k">Calibration gain</div><b id="gltpGain">—</b></div>
-        <div class="sensor-cell"><div class="k">Calibration status</div><b id="gltpStatus">—</b></div>
-        <div class="sensor-cell"><div class="k">Last calibration date</div><b id="gltpDate">—</b></div>
+      <div class="cal-readouts">
+        <div class="readout"><span>Live sensor voltage</span><strong id="calLiveV">—</strong></div>
+        <div class="readout"><span>Saved Air Zero Voltage (V)</span><strong id="calAirZero">—</strong></div>
       </div>
       <div class="inline-status">
-        <span class="muted">Active profile:</span>
-        <div class="seg" role="group" aria-label="Active calibration profile"><button id="gltProfileFactory">Factory</button><button id="gltProfileField">Field</button></div>
-        <span class="muted" id="gltProfileState">—</span>
-        <span style="flex:1"></span>
-        <button id="gltReload"><svg class="i"><use href="#i-refresh"/></svg>Reload</button>
-        <button id="gltRestore" class="danger"><svg class="i"><use href="#i-refresh"/></svg>Restore Factory Calibration</button>
+        <button id="calAirRun" class="primary"><svg class="i"><use href="#i-wind"/></svg>Run Air Calibration</button>
+        <span class="cmd-track" aria-label="Air Calibration progress"><span id="calAirSaved">Saved</span><span id="calCmdAIR_CAL">Controller</span></span>
       </div>
-      <p class="note apply-status" id="gltSettingsState" style="margin:12px 0 0">Loading the calibration formulas…</p>
+      <p class="note apply-status" id="calAirState" style="margin:12px 0 0">—</p>
     </div>
   </div>
 
-  <div class="card step" id="gltWizardCard">
-    <div class="step-head"><span class="step-num"><svg class="i" style="width:18px;height:18px"><use href="#i-target"/></svg></span><div><h3>Calibration wizard — GLT500T field calibration</h3><p class="note">Ten steps; move between them freely. Nothing changes until Step 9 saves a calibration that passes every check. Live values come from the controller's level voltage (ADS1115).</p></div></div>
+  <div class="card step" id="calStep2">
+    <div class="step-head"><span class="step-num">2</span><div><h3>Step 2 — Site Dimensions &amp; Correction</h3><p class="note">Measure at the well head. Saved in SpaceIoT (audited) and sent to the controller as WIRE, CASING and CORRECTION.</p></div></div>
     <div class="step-body">
-      <nav class="wz-nav" aria-label="Calibration wizard steps">
-        <button id="gltWzNav1">1 Connection</button><button id="gltWzNav2">2 Supply</button><button id="gltWzNav3">3 Open air</button><button id="gltWzNav4">4 Zero V0</button><button id="gltWzNav5">5 Reference H1</button><button id="gltWzNav6">6 Span V1</button><button id="gltWzNav7">7 Coefficients</button><button id="gltWzNav8">8 Validate</button><button id="gltWzNav9">9 Save</button><button id="gltWzNav10">10 Report</button>
-      </nav>
-
-      <div class="wz-panel" id="gltWz1">
-        <h4>Step 1 · Verify sensor connection</h4>
-        <ol class="steps"><li>Yellow wire = pressure signal → controller analog input.</li><li>Green wire = power ground → controller GND.</li><li>Supply 3–5 V DC to the sensor's power input.</li><li>The live voltage must be steady inside the 0.20–3.10 V electrical band.</li></ol>
-        <div class="readout"><span>Live sensor voltage · health</span><strong id="gltW1Live">Waiting for telemetry</strong></div>
-        <label class="check"><input type="checkbox" id="gltW1Ok">Wiring checked: signal (yellow) and ground (green) are connected and the live voltage is in range.</label>
+      <div class="dim-grid">
+        <div class="field"><label for="calWire"><i class="dot yellow"></i>Total Wire Length (m)</label><input id="calWire" type="number" inputmode="decimal" min="0.1" max="1000" step="0.01" placeholder="e.g. 52.00"><span class="hint">Top of the casing pipe down to the sensor probe</span></div>
+        <div class="field"><label for="calCasing"><i class="dot green"></i>Casing Height Above Ground (m)</label><input id="calCasing" type="number" inputmode="decimal" min="0" max="20" step="0.01" placeholder="0.00"><span class="hint">Pipe above ground level (0 if flush)</span></div>
+        <div class="field"><label for="calCorr"><i class="dot orange"></i>Correction Factor (m)</label><input id="calCorr" type="number" inputmode="decimal" min="-60" max="60" step="0.01" placeholder="+0.15 or -0.20"><span class="hint">Signed fine-tuning after a dip-meter check</span></div>
       </div>
-
-      <div class="wz-panel hidden" id="gltWz2">
-        <h4>Step 2 · Verify supply voltage (3–5 V DC)</h4>
-        <p class="note">Measure the supply at the sensor terminals with a multimeter (for example 5.00 V DC), or use the controller's reported value when it sends one.</p>
-        <div class="row"><div class="field narrow"><label for="gltW2Supply">Measured supply (V DC)</label><input id="gltW2Supply" type="number" inputmode="decimal" min="0" max="30" step="0.01" placeholder="e.g. 5.00"></div></div>
-        <p class="note apply-status" id="gltW2Result" style="margin-top:10px">Enter the measured supply voltage.</p>
+      <div class="formula" id="calFormula">Sensor depth below ground = Wire Length − Casing Height = <b id="calSensorDepth">—</b></div>
+      <div class="preview-row">
+        <div class="sensor-cell lead"><div class="k">Water Level (m BGL) · live preview</div><b id="calPreviewBgl">—</b></div>
+        <div class="sensor-cell"><div class="k">Water above the sensor</div><b id="calPreviewDepth">—</b></div>
       </div>
-
-      <div class="wz-panel hidden" id="gltWz3">
-        <h4>Step 3 · Verify open-air (atmospheric) zero-pressure condition</h4>
-        <ol class="steps"><li>Lift the sensor fully out of the water.</li><li>Keep the sensing face dry, still and in open air.</li><li>Make sure the vented cable is not pinched or blocked.</li><li>Wait until the live voltage stops drifting.</li></ol>
-        <label class="check"><input type="checkbox" id="gltW3Ok">The sensor is out of the water, in open air at atmospheric pressure.</label>
+      <p class="note apply-status bad hidden" id="calDimErrors" style="margin:12px 0 0"></p>
+      <div class="inline-status">
+        <button id="calSave" class="primary"><svg class="i"><use href="#i-send"/></svg>Save &amp; Send to Controller</button>
+        <span class="cmd-track" aria-label="Save and send progress"><span id="calDimSaved">Saved</span><span id="calCmdWIRE">WIRE</span><span id="calCmdCASING">CASING</span><span id="calCmdCORRECTION">CORRECTION</span></span>
+        <span style="flex:1"></span>
+        <button id="calReset" class="subtle">Reset to Factory</button>
       </div>
-
-      <div class="wz-panel hidden" id="gltWz4">
-        <h4>Step 4 · Capture or enter Actual Zero Voltage (V0)</h4>
-        <div class="readout"><span>Live voltage · stability (last 60 s)</span><strong id="gltW4Live">Waiting for telemetry</strong></div>
-        <div class="row"><div class="field narrow"><label for="gltW4Zero">Actual zero voltage V0 (V)</label><input id="gltW4Zero" type="number" inputmode="decimal" min="0" max="3.3" step="0.001" placeholder="e.g. 0.501"></div><button id="gltW4Capture" class="primary"><svg class="i"><use href="#i-target"/></svg>Capture stable zero</button></div>
-        <p class="note apply-status" id="gltW4State" style="margin-top:10px">Capture takes the mean of a stable 60-second window, or type the value measured with a meter.</p>
-        <div class="zero-alert hidden" id="gltW4Deviation" role="alert"><svg class="i"><use href="#i-alert"/></svg><div><b>Measured zero does not match factory zero.</b> <span id="gltW4DeviationText"></span>
-          <label class="check"><input type="checkbox" id="gltW4Ack">I verified the sensor is in open air at atmospheric pressure and accept this voltage as zero.</label></div></div>
-      </div>
-
-      <div class="wz-panel hidden" id="gltWz5">
-        <h4>Step 5 · Apply a known reference hydrostatic pressure / head (H1)</h4>
-        <p class="note">Lower the sensor to a known head below the water surface (measured independently, for example with a dip meter), or use a calibrated water column or pressure calibrator. H1 must be greater than 0 and at most 60 m; span calibration is blocked without it.</p>
-        <div class="row"><div class="field narrow"><label for="gltW5Head">Known reference head H1 (m of water)</label><input id="gltW5Head" type="number" inputmode="decimal" min="0" max="60" step="0.01" placeholder="e.g. 30.00"></div></div>
-        <p class="note apply-status" id="gltW5State" style="margin-top:10px">Enter H1.</p>
-      </div>
-
-      <div class="wz-panel hidden" id="gltWz6">
-        <h4>Step 6 · Capture or enter Span Voltage (V1)</h4>
-        <div class="readout"><span>Live voltage · stability (last 60 s)</span><strong id="gltW6Live">Waiting for telemetry</strong></div>
-        <div class="row"><div class="field narrow"><label for="gltW6Span">Actual span voltage V1 (V)</label><input id="gltW6Span" type="number" inputmode="decimal" min="0" max="3.3" step="0.001" placeholder="e.g. 1.500"></div><button id="gltW6Capture" class="primary"><svg class="i"><use href="#i-target"/></svg>Capture stable span</button></div>
-        <p class="note apply-status" id="gltW6State" style="margin-top:10px">Apply H1 first (Step 5).</p>
-      </div>
-
-      <div class="wz-panel hidden" id="gltWz7">
-        <h4>Step 7 · Calculate calibration coefficients</h4>
-        <div class="row">
-          <div class="field narrow"><label for="gltW7Depth">Sensor installation depth (m)</label><input id="gltW7Depth" type="number" inputmode="decimal" min="0.1" max="1000" step="0.01" value="50"></div>
-          <div class="field narrow"><label for="gltW7Cable">Cable length (m)</label><input id="gltW7Cable" type="number" inputmode="decimal" min="0.1" max="1500" step="0.01" value="50"></div>
-          <div class="field"><label for="gltW7Notes">Notes (optional)</label><input id="gltW7Notes" maxlength="1000" placeholder="e.g. dip meter 20.15 m, technician name"></div>
-        </div>
-        <div class="sensor-grid" style="margin-top:14px">
-          <div class="sensor-cell"><div class="k">Calibration offset (V0 − 0.501)</div><b id="gltW7Offset">—</b></div>
-          <div class="sensor-cell"><div class="k">Calibration gain (H1 / (V1 − V0))</div><b id="gltW7Gain">—</b></div>
-          <div class="sensor-cell"><div class="k">Live head with new calibration</div><b id="gltW7Head">—</b></div>
-          <div class="sensor-cell lead"><div class="k">Predicted water level</div><b id="gltW7Preview">—</b></div>
-        </div>
-        <p class="note apply-status" id="gltW7State" style="margin-top:10px">Coefficients appear when V0, V1 and H1 are valid.</p>
-      </div>
-
-      <div class="wz-panel hidden" id="gltWz8">
-        <h4>Step 8 · Validate calibration points</h4>
-        <p class="note">Electrical band, zero/span order, minimum span, H1 within the sensor range, cable longer than the installation depth, gain against the factory gain, and the zero deviation.</p>
-        <button id="gltW8Validate"><svg class="i"><use href="#i-check"/></svg>Run checks</button>
-        <ul class="glt-list" id="gltW8Results"></ul>
-      </div>
-
-      <div class="wz-panel hidden" id="gltWz9">
-        <h4>Step 9 · Operator confirmation &amp; save</h4>
-        <p class="note">Saving stores the field calibration in the SpaceIoT app for this site and makes it the active profile. The server checks everything again and records who saved it.</p>
-        <label class="check"><input type="checkbox" id="gltW9Confirm">I performed this calibration on site and confirm the zero, span and reference head are correct.</label>
-        <div class="inline-status">
-          <button id="gltW9Save" class="primary"><svg class="i"><use href="#i-save"/></svg>Save field calibration</button>
-          <span id="gltW9State" class="status idle">Not saved</span>
-        </div>
-        <ul class="glt-list" id="gltW9Errors"></ul>
-      </div>
-
-      <div class="wz-panel hidden" id="gltWz10">
-        <h4>Step 10 · Calibration report</h4>
-        <pre class="glt-report" id="gltReport">No calibration saved in this session yet.</pre>
-        <div class="inline-status"><button id="gltReportCopy"><svg class="i"><use href="#i-file"/></svg>Copy report</button><button id="gltReportPrint"><svg class="i"><use href="#i-file"/></svg>Print report</button><span class="muted" id="gltReportState"></span></div>
-      </div>
-
-      <div class="wz-foot"><button id="gltWzBack">Back</button><button id="gltWzNext" class="primary">Next</button><span class="muted" id="gltWzState">Step 1 of 10</span></div>
+      <p class="note apply-status" id="calSaveState" style="margin:12px 0 0">—</p>
     </div>
-  </div>
   </div>
 </section>
-
 <section id="log" class="hidden">
   <div class="card">
     <div class="card-head"><h2 class="card-title"><span class="ico"><svg class="i"><use href="#i-file"/></svg></span>Event log</h2>
@@ -676,24 +507,22 @@ pre.glt-report{margin:0;padding:14px;background:var(--surface-2);border:1px soli
 const $=id=>document.getElementById(id);
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 const fmtNum=(v,d)=>Number.isFinite(Number(v))&&v!==null&&v!==''?Number(v).toFixed(d):null;
+const signedM=(v,d)=>(v>0?'+':v<0?'−':'')+Math.abs(v).toFixed(d);
 function fmtAge(ms){ms=Math.max(0,Number(ms)||0);if(ms<60e3)return Math.round(ms/1000)+' s';const m=Math.round(ms/60e3);return m<120?m+' min':Math.floor(m/60)+' h '+(m%60)+' min';}
 function fmtUptime(s){s=Number(s);if(!Number.isFinite(s))return '—';const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?`${d}d ${h}h ${m}m`:h?`${h}h ${m}m`:`${m}m ${Math.floor(s%60)}s`;}
 function fmtTime(t){return new Date(t).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});}
+function fmtDate(s){if(!s)return 'never';const t=Date.parse(s);return Number.isFinite(t)?new Date(t).toLocaleString('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):String(s);}
 
-/* ---------- Constants (firmware v2.0.1 protocol) ---------- */
+/* ---------- Constants ---------- */
 const STALE_MIN_MS=120000,STALE_DEFAULT_MS=15*60000,TREND_WINDOW_MS=15*60000;
-const CONFIRM_MS=10000,ACK_TIMEOUT_MS=60000,VERIFY_TIMEOUT_MS=10*60000,VALUE_TOLERANCE_M=0.0005;
-/* Same limits as the backend (services/groundMonitoringMqttService.ts GROUND_COMMANDS); the API re-checks. */
-const CMD={
-  WIRE:{min:0.1,max:1000,field:'wire_length_m',label:'Wire length',ids:{input:'wireInput',send:'wireSend',state:'wireState',cur:'curWire',sent:'wireStepSent',ack:'wireStepAck',verify:'wireStepVerify'}},
-  CORRECTION:{min:0,max:60,field:'correction_m',label:'Correction',ids:{input:'corrInput',send:'corrSend',state:'corrState',cur:'curCorr',sent:'corrStepSent',ack:'corrStepAck',verify:'corrStepVerify'}},
-};
+const ACK_TIMEOUT_MS=60000,VERIFY_TIMEOUT_MS=10*60000,VALUE_TOLERANCE=0.0005;
 const OK_STATUS=/^(ok|valid|normal|good)$/i;
+/* GLT500T maths, limits and fault rules: glt500t-calibration.js (mirror of the backend's). */
+const GLT=typeof GLT500T!=='undefined'?GLT500T:null;
 
 /* ---------- Event log ---------- */
 const LOG_MAX=500;let logRows=[];
 function logEvent(type,text){logRows.unshift({t:Date.now(),type,text:String(text)});if(logRows.length>LOG_MAX)logRows.length=LOG_MAX;renderLog();}
-function eventStatus(text){logEvent('info',text);}
 function renderLog(){
   $('logCount').textContent=logRows.length+' event'+(logRows.length===1?'':'s');
   $('logBody').innerHTML=logRows.length?logRows.map(r=>`<tr><td>${esc(fmtTime(r.t))}</td><td><span class="log-type ${esc(r.type)}">${esc(r.type)}</span></td><td style="white-space:normal">${esc(r.text)}</td></tr>`).join(''):'<tr><td colspan="3">No events yet.</td></tr>';
@@ -710,8 +539,6 @@ $('logExport').onclick=()=>{
 const TABS={live:'tabLive',cal:'tabCal',log:'tabLog'};
 function showTab(name){for(const [sec,btn] of Object.entries(TABS)){$(sec).classList.toggle('hidden',sec!==name);$(btn).classList.toggle('active',sec===name);}if(name==='live')drawTrend();}
 $('tabLive').onclick=()=>showTab('live');$('tabCal').onclick=()=>showTab('cal');$('tabLog').onclick=()=>showTab('log');
-function showCalTab(name){$('calFw').classList.toggle('hidden',name!=='fw');$('calGlt').classList.toggle('hidden',name!=='glt');$('calTabFw').classList.toggle('active',name==='fw');$('calTabGlt').classList.toggle('active',name==='glt');}
-$('calTabFw').onclick=()=>showCalTab('fw');$('calTabGlt').onclick=()=>showCalTab('glt');
 
 /* ---------- App bridge (dashboard side) ----------
    The SpaceIoT app (lib/groundCalibrationBridge.ts) is the only way out of this sandbox: it answers
@@ -771,6 +598,8 @@ function gmErrorText(r){const d=r.data||{};const list=Array.isArray(d.errors)?d.
 
 /* ---------- Live state ---------- */
 const gm={topic:'',siteId:'',prefix:'',sites:[],broker:null,link:null,status:null,statusAt:null,telemetry:null,telemetryAt:null,lastSeq:null,gaps:[],trend:[],alarms:new Map(),watchSeq:0};
+/* Site calibration of the active site (GET /api/ground-monitoring/calibration through the app). */
+const cal={data:GLT?GLT.factoryDefaults():null,persisted:false,dimsSaved:false,siteKey:'',loadSeq:0,state:'waiting',touched:false};
 
 /* Site list and broker state from GET /api/ground-monitoring/status, then watch a site. */
 async function gmDiscover(){
@@ -801,11 +630,11 @@ async function gmSelectSite(topic){
   const changed=topic!==gm.topic;
   if(changed){
     gm.topic=topic;gm.siteId=topic.split('/').pop();gm.status=null;gm.statusAt=null;gm.telemetry=null;gm.telemetryAt=null;gm.lastSeq=null;gm.gaps=[];gm.trend=[];
-    cmdResetAll();['wireInput','corrInput'].forEach(id=>{$(id).value='';});
+    cmdClearAll();
     logEvent('link','Site '+gm.siteId+' selected ('+topic+').');
   }
   renderSites();renderAll();
-  if(typeof gltFollowSite==='function')gltFollowSite();
+  calFollowSite();
   const seq=++gm.watchSeq;
   const r=await gmBridgeRequest('watch',topic);
   if(seq!==gm.watchSeq)return;
@@ -849,10 +678,9 @@ function gmOnTelemetry(t,retained,at){
   if(Number.isFinite(t.seq)&&Number.isFinite(gm.lastSeq)&&!retained&&t.seq<gm.lastSeq)logEvent('status','Controller sequence restarted ('+gm.lastSeq+' → '+t.seq+'): the controller rebooted.');
   if(Number.isFinite(t.seq))gm.lastSeq=t.seq;
   gm.telemetry=t;gm.telemetryAt=at;
-  if(Number.isFinite(t.water_level_bgl_m)){gm.trend.push({t:at,v:t.water_level_bgl_m});gm.trend=gm.trend.filter(p=>p.t>=Date.now()-TREND_WINDOW_MS).slice(-900);}
-  for(const k of Object.keys(CMD)){const c=CMD[k];if(String($(c.ids.input).value).trim()===''&&Number.isFinite(t[c.field]))$(c.ids.input).value=Number(t[c.field]).toFixed(3);}
+  const lv=levelView(t);
+  if(lv.state==='ok'){gm.trend.push({t:at,v:lv.bgl});gm.trend=gm.trend.filter(p=>p.t>=Date.now()-TREND_WINDOW_MS).slice(-900);}
   cmdVerify(t);
-  if(typeof gltOnLive==='function')gltOnLive(t,retained);
 }
 function gmStaleAfter(){
   if(!gm.gaps.length)return STALE_DEFAULT_MS;
@@ -860,6 +688,36 @@ function gmStaleAfter(){
   return Math.max(STALE_MIN_MS,3*g);
 }
 function gmDataFresh(){return gm.telemetryAt!=null&&Date.now()-gm.telemetryAt<=gmStaleAfter();}
+
+/* ---------- Water level & temperature (formula and fault rules from glt500t-calibration.js) ----------
+   With a saved site calibration the level is calculated here from the live level voltage:
+     BGL = (wire − casing) − ((V − airZero) / span × range) + correction.
+   Without one, the controller's own reported level is shown. A non-OK level_status (under_range /
+   over_range) or a voltage outside the valid band is a sensor fault: no number is ever shown. */
+function activeCalibration(){
+  if(!GLT)return null;
+  if(cal.persisted||!gm.telemetry)return cal.data;
+  const t=gm.telemetry,c={...cal.data};
+  if(Number.isFinite(t.air_zero_v))c.airZeroVoltageV=t.air_zero_v;
+  if(Number.isFinite(t.wire_length_m))c.wireLengthM=t.wire_length_m;
+  if(Number.isFinite(t.casing_height_m))c.casingHeightM=t.casing_height_m;
+  if(Number.isFinite(t.correction_m))c.correctionM=t.correction_m;
+  return c;
+}
+function levelView(t){
+  const base={state:'no_data',bgl:null,depth:null,source:null,label:null,status:''};
+  if(!GLT||!t)return base;
+  const hasV=Number.isFinite(t.level_voltage_v);
+  const r=GLT.evaluateLevel({levelVoltageV:hasV?t.level_voltage_v:null,levelStatus:t.level_status,calibration:activeCalibration()});
+  if(r.state==='fault')return {...base,state:'fault',label:r.faultLabel,status:r.status};
+  if(r.state==='ok'&&(cal.persisted||!Number.isFinite(t.water_level_bgl_m)))return {...base,state:'ok',bgl:r.waterLevelBglM,depth:r.waterDepthM,source:cal.persisted?'scada':'controller-config',status:'ok'};
+  if(Number.isFinite(t.water_level_bgl_m))return {...base,state:'ok',bgl:t.water_level_bgl_m,depth:Number.isFinite(t.depth_m)?t.depth_m:null,source:'controller',status:String(t.level_status||'ok')};
+  return base;
+}
+function tempView(t){
+  if(!GLT||!t)return {state:'no_data',valueC:null,faultLabel:null};
+  return GLT.evaluateTemperature({temperatureC:t.temperature_c,temperatureStatus:t.temperature_status});
+}
 
 /* ---------- Lamps & alarms ---------- */
 function setLamp(id,cls,text){$(id).className='lamp'+(cls?' '+cls:'');$(id+'Text').textContent=text;}
@@ -885,11 +743,11 @@ function gmAlarms(){
   else if(gm.broker&&!gm.broker.connected)a.push(['broker','SpaceIoT backend is disconnected from the Ground Monitoring broker.']);
   if(gm.status==='offline')a.push(['offline','Controller '+gm.siteId+' is OFFLINE (last will).']);
   if(gm.telemetryAt&&!gmDataFresh())a.push(['stale','No telemetry for '+fmtAge(Date.now()-gm.telemetryAt)+' — data is stale.']);
-  const t=gm.telemetry||{};
-  if(t.level_status&&!OK_STATUS.test(t.level_status))a.push(['level','Level sensor status: '+t.level_status+'.']);
-  if(t.temperature_status&&!OK_STATUS.test(t.temperature_status))a.push(['temp','Temperature sensor status: '+t.temperature_status+'.']);
-  if(Number.isFinite(t.water_level_bgl_m)&&t.water_level_bgl_m<0)a.push(['above','Water above ground level by '+(-t.water_level_bgl_m).toFixed(2)+' m (negative BGL) — check the installation.']);
-  if(typeof gltReading==='function'&&GLT&&gm.telemetry){const r=gltReading();if(r&&r.indicator==='RED')a.push(['glt','GLT500T sensor fault: '+(r.faults[0]?r.faults[0].message:'invalid reading')+'.']);}
+  if(!gm.telemetry)return a;
+  const lv=levelView(gm.telemetry),tv=tempView(gm.telemetry);
+  if(lv.state==='fault')a.push(['level','Level sensor: '+lv.label+' ('+lv.status+').']);
+  if(tv.state==='fault')a.push(['temp','Temperature sensor: '+tv.faultLabel+' ('+String(gm.telemetry.temperature_status).toLowerCase()+').']);
+  if(lv.state==='ok'&&lv.bgl<0)a.push(['above','Water above ground level by '+(-lv.bgl).toFixed(2)+' m (negative BGL) — check the installation.']);
   return a;
 }
 function renderAlarms(){
@@ -904,39 +762,74 @@ function renderAlarms(){
 
 /* ---------- Live Data tab ---------- */
 function setText(id,v){$(id).textContent=v;}
+const SOURCE_TEXT={scada:'Calculated from the saved site calibration',controller:'Reported by the controller · no saved site calibration yet','controller-config':'Calculated with the controller\'s settings · no saved site calibration yet'};
 function renderLive(){
   const t=gm.telemetry||{},has=!!gm.telemetry,stale=has&&!gmDataFresh();
   $('siteNameHdr').textContent=gm.topic?gm.siteId+' · '+gm.topic:'No site selected';
-  const bgl=fmtNum(t.water_level_bgl_m,2);
-  setText('kBgl',bgl==null?'—':bgl+' m');
-  setText('kBglSub',!has?'Waiting for telemetry':(Number(t.water_level_bgl_m)<0?'⚠ Water above ground level · ':'')+'Level '+(t.level_status||'—')+(stale?' · STALE':''));
-  $('kpiBgl').classList.toggle('alarming',has&&(!OK_STATUS.test(String(t.level_status||'ok'))||Number(t.water_level_bgl_m)<0));
-  const tc=fmtNum(t.temperature_c,1);setText('kTemp',tc==null?'—':tc+' °C');setText('kTempSub',has?'Status '+(t.temperature_status||'—'):'—');
-  const lv=fmtNum(t.level_voltage_v,3);setText('kLevelV',lv==null?'—':lv+' V');
-  const tv=fmtNum(t.temperature_voltage_v,3);setText('kTempV',tv==null?'—':tv+' V');
-  setText('fLevelStatus',t.level_status||'—');setText('fTempStatus',t.temperature_status||'—');
-  setText('fDepth',fmtNum(t.depth_m,2)!=null?fmtNum(t.depth_m,2)+' m':'—');
-  setText('fWire',fmtNum(t.wire_length_m,3)!=null?fmtNum(t.wire_length_m,3)+' m':'—');
-  setText('fCorr',fmtNum(t.correction_m,3)!=null?fmtNum(t.correction_m,3)+' m':'—');
-  setText('fCalCount',Number.isFinite(t.cal_count)?String(t.cal_count):'—');
-  setText('fCsq',Number.isFinite(t.signal_csq)?t.signal_csq+(t.signal_csq===99?' (unknown)':' ('+(-113+2*t.signal_csq)+' dBm)'):'—');
-  setText('fUptime',fmtUptime(t.uptime_s));setText('fSeq',Number.isFinite(t.seq)?String(t.seq):'—');setText('fFw',t.fw||'—');
+  const lv=levelView(gm.telemetry),tv=tempView(gm.telemetry);
+  // Water level (m BGL)
+  setText('kBgl',lv.state==='ok'?lv.bgl.toFixed(2)+' m':'—');
+  $('kBglFault').classList.toggle('hidden',lv.state!=='fault');
+  if(lv.state==='fault')setText('kBglFault',lv.label);
+  setText('kBglSub',!has?'Waiting for telemetry':lv.state==='fault'?'Level status: '+lv.status+' — no water level is shown until the sensor reads in range.':lv.state==='ok'?((lv.bgl<0?'⚠ Water above ground level · ':'')+SOURCE_TEXT[lv.source]+(stale?' · STALE':'')):'The controller did not report a level.');
+  $('kpiBgl').classList.toggle('faulted',lv.state==='fault');
+  $('kpiBgl').classList.toggle('alarming',lv.state==='fault'||(lv.state==='ok'&&lv.bgl<0));
+  const valid=cal.data&&cal.data.calibrationStatus==='VALID';
+  $('kBglCal').className='cal-pill'+(cal.persisted?(valid?' good':' warn'):'');
+  setText('kBglCal',!gmBridge.available||!gm.topic?'—':cal.persisted?(valid?'Air calibrated':'Air calibration required'):'Not calibrated in SCADA');
+  // Water temperature (°C)
+  setText('kTemp',tv.state==='ok'?tv.valueC.toFixed(1)+' °C':'—');
+  $('kTempFault').classList.toggle('hidden',tv.state!=='fault');
+  if(tv.state==='fault')setText('kTempFault',tv.faultLabel);
+  $('kpiTemp').classList.toggle('faulted',tv.state==='fault');
+  setText('kTempSub',!has?'Waiting for telemetry':tv.state==='fault'?'Temperature status: '+String(t.temperature_status).toLowerCase():tv.state==='ok'?'Water temperature at the sensor'+(stale?' · STALE':''):'Not reported by this controller');
+  // Sensor diagnostics (collapsed by default)
+  const lvV=fmtNum(t.level_voltage_v,3),tvV=fmtNum(t.temperature_voltage_v,3);
+  const air=cal.data?cal.data.airZeroVoltageV:null;
+  setText('dLevelV',lvV==null?'—':lvV+' V');
+  setText('dTempV',tvV==null?'—':tvV+' V');
+  setText('dCsq',Number.isFinite(t.signal_csq)?t.signal_csq+(t.signal_csq===99?' (unknown)':' ('+(-113+2*t.signal_csq)+' dBm)'):'—');
+  setText('dAirZero',(Number.isFinite(air)?air.toFixed(3)+' V saved':'—')+(Number.isFinite(t.air_zero_v)?' · controller '+t.air_zero_v.toFixed(3)+' V':''));
+  setText('dLevelStatus',t.level_status||'—');setText('dTempStatus',t.temperature_status||'—');
+  setText('dCtrlBgl',fmtNum(t.water_level_bgl_m,2)!=null?fmtNum(t.water_level_bgl_m,2)+' m':'—');
+  const geo=['wire_length_m','casing_height_m','correction_m'].map(k=>Number.isFinite(t[k])?(k==='correction_m'?signedM(t[k],3):t[k].toFixed(3)):'—');
+  setText('dCtrlGeo',has?geo.join(' · ')+' m':'—');
+  setText('dCalCount',Number.isFinite(t.cal_count)?String(t.cal_count):'—');
+  setText('dUptime',fmtUptime(t.uptime_s)+(Number.isFinite(t.seq)?' · #'+t.seq:''));setText('dFw',t.fw||'—');
+  setText('diagSummary',has?'Level '+(lvV==null?'—':lvV+' V')+' · Temp '+(tvV==null?'—':tvV+' V')+' · CSQ '+(Number.isFinite(t.signal_csq)?t.signal_csq:'—')+' · Air zero '+(Number.isFinite(air)?air.toFixed(3)+' V':'—'):'No telemetry yet');
   setText('fUpdated',gm.telemetryAt?'Updated '+fmtAge(Date.now()-gm.telemetryAt)+' ago'+(stale?' · stale':''):'No telemetry yet');
-  renderWell(t,has);drawTrend();
+  renderWell(lv,has);drawTrend();
 }
-function renderWell(t,has){
-  const TOP=40,H=270;
-  const depth=Number.isFinite(t.depth_m)&&t.depth_m>0?t.depth_m:null,bgl=Number.isFinite(t.water_level_bgl_m)?t.water_level_bgl_m:null;
-  if(!has||bgl==null){$('wellNote').textContent=has?'The controller did not report a water level.':'Waiting for telemetry.';setText('wellBglLabel','—');setText('wellDepthLabel','—');return;}
-  const span=Math.max(depth||0,Math.abs(bgl)+5,10);
-  const y=v=>TOP+Math.max(0,Math.min(1,v/span))*H;
-  const wy=y(Math.max(0,bgl)),sy=depth!=null?y(depth):TOP+H-22;
-  $('wellWater').setAttribute('y',String(wy));$('wellWater').setAttribute('height',String(Math.max(0,TOP+H+3-wy)));
-  $('wellLevelLine').setAttribute('y1',String(wy));$('wellLevelLine').setAttribute('y2',String(wy));
-  $('wellSensor').setAttribute('y',String(Math.min(sy,TOP+H-22)));$('wellWire').setAttribute('y2',String(Math.min(sy,TOP+H-22)));
-  $('wellBglLabel').setAttribute('y',String(Math.max(TOP+10,wy-4)));$('wellDepthLabel').setAttribute('y',String(Math.max(TOP+22,Math.min(sy,TOP+H-22)+12)));
-  setText('wellBglLabel',bgl.toFixed(2)+' m BGL');setText('wellDepthLabel',depth!=null?'Sensor '+depth.toFixed(1)+' m':'Sensor depth —');
-  $('wellNote').textContent=bgl<0?'⚠ Water above ground level by '+(-bgl).toFixed(2)+' m (shown at the surface; the value is not clamped).':'Water '+bgl.toFixed(2)+' m below ground'+(depth!=null?'; sensor at '+depth.toFixed(2)+' m, '+(depth-bgl).toFixed(2)+' m of water above it.':'.');
+/* Well schematic: ground level, casing above ground (green), wire from the top of the casing to the
+   sensor (yellow) and the water level below ground (orange arrow from ground level to the surface). */
+function renderWell(lv,has){
+  const GL=80,H=240,BOTTOM=GL+H+15;
+  const c=GLT?GLT.geometryOf(activeCalibration()):{wireLengthM:50,casingHeightM:0,correctionM:0};
+  const sensorDepth=c.wireLengthM-c.casingHeightM;
+  const bgl=lv.state==='ok'?lv.bgl:null;
+  const span=Math.max(sensorDepth,bgl!=null&&bgl>0?bgl:0,1)*1.08;
+  const y=d=>GL+Math.max(0,Math.min(1,d/span))*H;
+  const casingPx=c.casingHeightM>0?Math.max(8,Math.min(56,c.casingHeightM/span*H)):0;
+  const yTop=GL-casingPx,yS=Math.min(y(sensorDepth),GL+H-22);
+  $('wellCasing').setAttribute('y',String(yTop));$('wellCasing').setAttribute('height',String(casingPx));
+  $('wellWire').setAttribute('y1',String(yTop));$('wellWire').setAttribute('y2',String(yS));
+  $('wellSensor').setAttribute('y',String(yS));
+  setText('wellCasingLabel','Casing '+c.casingHeightM.toFixed(2)+' m');$('wellCasingLabel').setAttribute('y',String(Math.max(12,yTop-4)));
+  setText('wellWireLabel','Wire '+c.wireLengthM.toFixed(2)+' m');$('wellWireLabel').setAttribute('y',String((yTop+yS)/2));
+  setText('wellSensorLabel','Sensor '+sensorDepth.toFixed(2)+' m BGL');$('wellSensorLabel').setAttribute('y',String(yS+14));
+  if(bgl==null){
+    $('wellWater').setAttribute('y',String(BOTTOM));$('wellWater').setAttribute('height','0');
+    $('wellWaterLine').setAttribute('y1',String(BOTTOM));$('wellWaterLine').setAttribute('y2',String(BOTTOM));
+    $('wellBglArrow').setAttribute('y2',String(GL));setText('wellBglLabel','—');
+    $('wellNote').textContent=!has?'Waiting for telemetry.':lv.state==='fault'?'Sensor Disconnected / Out of Range: the water level is not drawn.':'The controller did not report a water level.';
+    return;
+  }
+  const wy=y(Math.max(0,bgl));
+  $('wellWater').setAttribute('y',String(wy));$('wellWater').setAttribute('height',String(Math.max(0,BOTTOM-wy)));
+  $('wellWaterLine').setAttribute('y1',String(wy));$('wellWaterLine').setAttribute('y2',String(wy));
+  $('wellBglArrow').setAttribute('y2',String(Math.max(GL,wy-2)));
+  setText('wellBglLabel',bgl.toFixed(2)+' m BGL');$('wellBglLabel').setAttribute('y',String(Math.max(GL+14,(GL+wy)/2+4)));
+  $('wellNote').textContent=bgl<0?'⚠ Water above ground level by '+(-bgl).toFixed(2)+' m (drawn at the surface; the value is not clamped).':'Water '+bgl.toFixed(2)+' m below ground; sensor '+sensorDepth.toFixed(2)+' m below ground'+(lv.depth!=null?' with '+lv.depth.toFixed(2)+' m of water above it.':'.');
 }
 function drawTrend(){
   const pts=gm.trend.filter(p=>p.t>=Date.now()-TREND_WINDOW_MS);
@@ -960,12 +853,14 @@ function drawTrend(){
   ctx.fillStyle='#155EEF';pts.forEach(p=>{ctx.beginPath();ctx.arc(x(p.t),y(p.v),2.5,0,Math.PI*2);ctx.fill();});
 }
 
-/* ---------- WIRE / CORRECTION commands: two-click confirm → API → ACK → telemetry ---------- */
-const cmdState={};
-function cmdReset(key){const s=cmdState[key];if(s){clearTimeout(s.armTimer);clearTimeout(s.ackTimer);clearTimeout(s.verifyTimer);}cmdState[key]={armed:null,armTimer:null,pending:null,ackTimer:null,verifyTimer:null,note:null};}
-function cmdResetAll(){Object.keys(CMD).forEach(k=>{cmdReset(k);cmdRender(k);});}
-function cmdTrack(key,step,cls){$(CMD[key].ids[step]).className=cls||'';}
-function cmdSetState(key,text){$(CMD[key].ids.state).textContent=text;if(cmdState[key])cmdState[key].note=text;}
+/* ---------- Controller commands: AIR_CAL / WIRE / CASING / CORRECTION → API → ACK → telemetry ----------
+   Sent through the SpaceIoT backend (POST /api/ground-monitoring/command: role check, rate limit,
+   activity log) to {site}/calibration/cmd. A command is done when the controller ACKs it; when its
+   telemetry reports the value back it is also marked verified. */
+const CMD_FIELD={AIR_CAL:'air_zero_v',WIRE:'wire_length_m',CASING:'casing_height_m',CORRECTION:'correction_m'};
+const CMD_STATE_TEXT={sending:'sending…',sent:'awaiting ACK',acked:'ACK ✓',verified:'ACK ✓ · verified',rejected:'rejected',failed:'not sent',no_ack:'no ACK'};
+let cmds={};
+function cmdClearAll(){for(const c of Object.values(cmds)){clearTimeout(c.ackTimer);clearTimeout(c.verifyTimer);}cmds={};}
 function cmdReady(){
   if(!gmBridge.available)return 'Only available inside the SpaceIoT app.';
   if(!gmBridge.canCommand)return 'Only engineers and administrators can send calibration commands.';
@@ -974,375 +869,209 @@ function cmdReady(){
   if(!gm.broker||!gm.broker.connected)return 'The SpaceIoT backend is not connected to the Ground Monitoring broker.';
   return null;
 }
-function cmdRender(key){
-  const c=CMD[key],s=cmdState[key],why=cmdReady(),b=$(c.ids.send);
-  b.disabled=!!why||!!(s.pending&&!s.pending.done);b.title=why||'';
-  b.classList.toggle('armed',!!s.armed);
-  b.innerHTML=s.armed?'<svg class="i"><use href="#i-check"/></svg>Confirm '+key+'='+s.armed.value.toFixed(3):'<svg class="i"><use href="#i-send"/></svg>Send '+key;
-  const t=gm.telemetry||{};$(c.ids.cur).textContent=Number.isFinite(t[c.field])?Number(t[c.field]).toFixed(3)+' m':'—';
-  if(!s.pending){['sent','ack','verify'].forEach(st=>cmdTrack(key,st,''));if(!s.armed)$(c.ids.state).textContent=why||s.note||'Enter a value and press Send, then Confirm within 10 s.';}
-}
-function cmdParse(key){
-  const c=CMD[key],raw=String($(c.ids.input).value??'').trim(),v=Number(raw);
-  if(raw===''||!Number.isFinite(v))return {error:c.label+' must be a number (metres).'};
-  const r=Math.round(v*1000)/1000;
-  if(r<c.min||r>c.max)return {error:c.label+' must be between '+c.min+' and '+c.max+' m.'};
-  return {value:r};
-}
-async function cmdClick(key){
-  const c=CMD[key],s=cmdState[key];
-  const why=cmdReady();if(why){cmdSetState(key,why);return;}
-  if(s.pending&&!s.pending.done)return;
-  const p=cmdParse(key);
-  if(p.error){s.armed=null;cmdRender(key);cmdSetState(key,p.error);return;}
-  if(!s.armed||s.armed.value!==p.value){
-    clearTimeout(s.armTimer);
-    s.armed={value:p.value};
-    s.armTimer=setTimeout(()=>{s.armed=null;s.note='Not sent: not confirmed within 10 s.';cmdRender(key);},CONFIRM_MS);
-    cmdRender(key);cmdSetState(key,'Click "Confirm" within 10 s to send '+key+'='+p.value.toFixed(3)+' to '+gm.siteId+'.');
-    return;
-  }
-  clearTimeout(s.armTimer);s.armed=null;
-  const t=gm.telemetry||{};
-  s.pending={value:p.value,commandId:null,sentAt:Date.now(),calBefore:Number.isFinite(t.cal_count)?t.cal_count:null,acked:false,accepted:null,verified:false,done:false};
-  cmdRender(key);cmdTrack(key,'sent','on');cmdSetState(key,'Sending '+key+'='+p.value.toFixed(3)+'…');
-  const topic=gm.topic;
-  const r=await gmBridgeRequest('command',topic,{command:{key,value:p.value}});
-  if(topic!==gm.topic||cmdState[key]!==s)return;
-  if(!r.ok){s.pending.done=true;cmdTrack(key,'sent','bad');cmdSetState(key,'Not sent: '+gmErrorText(r));logEvent('command',key+'='+p.value.toFixed(3)+' NOT sent to '+gm.siteId+': '+gmErrorText(r));cmdRender(key);return;}
-  s.pending.commandId=typeof r.data.commandId==='string'?r.data.commandId:null;
-  cmdTrack(key,'sent','good');cmdTrack(key,'ack','on');
-  cmdSetState(key,'Sent '+(r.data.payload||key+'='+p.value.toFixed(3))+'. Waiting for the controller\'s ACK…');
-  logEvent('command','Sent '+(r.data.payload||key+'='+p.value.toFixed(3))+' to '+gm.siteId+' (QoS 1).');
-  s.ackTimer=setTimeout(()=>{if(!s.pending||s.pending.acked)return;cmdTrack(key,'ack','bad');s.pending.done=true;cmdSetState(key,'No ACK within 60 s. The controller may be offline; check the value in its next telemetry before sending again.');logEvent('ack','No ACK for '+key+' from '+gm.siteId+' within 60 s.');cmdRender(key);},ACK_TIMEOUT_MS);
-  cmdRender(key);
+async function cmdSend(key,value){
+  const prev=cmds[key];if(prev){clearTimeout(prev.ackTimer);clearTimeout(prev.verifyTimer);}
+  const c={key,value,commandId:null,state:'sending',reason:'',ackTimer:null,verifyTimer:null,topic:gm.topic};
+  cmds[key]=c;renderCal();
+  const r=await gmBridgeRequest('command',c.topic,{command:{key,value}});
+  if(cmds[key]!==c||c.topic!==gm.topic)return c;
+  if(!r.ok){c.state='failed';c.reason=gmErrorText(r);logEvent('command',key+'='+value.toFixed(3)+' NOT sent to '+gm.siteId+': '+c.reason);renderCal();return c;}
+  c.commandId=typeof r.data.commandId==='string'?r.data.commandId:null;c.state='sent';
+  logEvent('command','Sent '+(r.data.payload||key+'='+value.toFixed(3))+' to '+gm.siteId+' (QoS 1).');
+  c.ackTimer=setTimeout(()=>{if(cmds[key]!==c||c.state!=='sent')return;c.state='no_ack';c.reason='No ACK within 60 s: the controller may be offline or run firmware without this command.';logEvent('ack','No ACK for '+key+' from '+gm.siteId+' within 60 s.');renderCal();},ACK_TIMEOUT_MS);
+  renderCal();return c;
 }
 function cmdOnAck(a,commandId){
   const key=String(a.key||'').toUpperCase(),val=Number(a.value);
   logEvent('ack','ACK '+key+'='+(Number.isFinite(val)?val.toFixed(3):a.value)+' · '+a.result+(a.reason?' ('+a.reason+')':'')+(Number.isFinite(a.cal_count)?' · cal_count '+a.cal_count:'')+'.');
-  const s=cmdState[key];if(!CMD[key]||!s||!s.pending||s.pending.acked||!s.pending.commandId)return;
-  const matches=commandId?commandId===s.pending.commandId:(Number.isFinite(val)&&Math.abs(val-s.pending.value)<=VALUE_TOLERANCE_M);
+  const c=cmds[key];if(!c||c.state!=='sent')return;
+  const matches=commandId&&c.commandId?commandId===c.commandId:(Number.isFinite(val)&&Math.abs(val-c.value)<=VALUE_TOLERANCE);
   if(!matches)return;
-  clearTimeout(s.ackTimer);s.pending.acked=true;s.pending.accepted=a.accepted===true;
-  if(!s.pending.accepted){s.pending.done=true;cmdTrack(key,'ack','bad');cmdSetState(key,'Rejected by the controller: '+(a.reason||a.result)+'.');cmdRender(key);return;}
-  cmdTrack(key,'ack','good');cmdTrack(key,'verify','on');
-  cmdSetState(key,'Controller accepted '+key+'='+s.pending.value.toFixed(3)+'. Waiting for telemetry to report it…');
-  s.verifyTimer=setTimeout(()=>{if(!s.pending||s.pending.verified)return;s.pending.done=true;cmdTrack(key,'verify','bad');cmdSetState(key,'Accepted, but no telemetry has confirmed the new value yet (10 min).');cmdRender(key);},VERIFY_TIMEOUT_MS);
-  if(gm.telemetry)cmdVerify(gm.telemetry,true);
-  cmdRender(key);
+  clearTimeout(c.ackTimer);
+  if(a.accepted!==true){c.state='rejected';c.reason='Rejected by the controller: '+(a.reason||a.result)+'.';renderCal();return;}
+  c.state='acked';
+  c.verifyTimer=setTimeout(()=>{c.verifyTimer=null;},VERIFY_TIMEOUT_MS);
+  renderCal();
 }
-function cmdVerify(t,fromAck){
-  for(const key of Object.keys(CMD)){
-    const s=cmdState[key],c=CMD[key];
-    if(!s||!s.pending||!s.pending.acked||!s.pending.accepted||s.pending.verified)continue;
-    if(fromAck)continue; // the reading must arrive after the ACK
-    if(Number.isFinite(t[c.field])&&Math.abs(t[c.field]-s.pending.value)<=VALUE_TOLERANCE_M){
-      clearTimeout(s.verifyTimer);s.pending.verified=true;s.pending.done=true;cmdTrack(key,'verify','good');
-      const cal=Number.isFinite(t.cal_count)&&s.pending.calBefore!=null?' · cal_count '+s.pending.calBefore+' → '+t.cal_count:'';
-      cmdSetState(key,'Verified: telemetry reports '+c.field+' = '+Number(t[c.field]).toFixed(3)+' m'+cal+'.');
-      logEvent('command',key+'='+s.pending.value.toFixed(3)+' verified by telemetry from '+gm.siteId+cal+'.');
-      cmdRender(key);
-    }
+function cmdVerify(t){
+  for(const c of Object.values(cmds)){
+    if(c.state!=='acked'||!c.verifyTimer)continue;
+    const f=CMD_FIELD[c.key];
+    if(Number.isFinite(t[f])&&Math.abs(t[f]-c.value)<=VALUE_TOLERANCE){clearTimeout(c.verifyTimer);c.verifyTimer=null;c.state='verified';logEvent('command',c.key+'='+c.value.toFixed(3)+' verified by telemetry from '+gm.siteId+'.');}
   }
 }
-$('wireSend').onclick=()=>cmdClick('WIRE');
-$('corrSend').onclick=()=>cmdClick('CORRECTION');
-['wireInput','corrInput'].forEach((id,i)=>$(id).addEventListener('input',()=>{const k=i?'CORRECTION':'WIRE',s=cmdState[k];if(s.armed){clearTimeout(s.armTimer);s.armed=null;s.note='Value changed: press Send again.';cmdRender(k);}}));
-function renderCmdAccess(){
-  const why=cmdReady();
-  $('cmdAccess').textContent=why||('Commands go to '+gm.topic+'/calibration/cmd through the SpaceIoT backend (QoS 1, not retained; recorded in the activity log).');
+function cmdChip(id,key){
+  const c=cmds[key],el=$(id);
+  el.className=!c?'':c.state==='acked'||c.state==='verified'?'good':c.state==='sending'||c.state==='sent'?'on':'bad';
+  el.textContent=(key==='AIR_CAL'?'Controller':key)+(c?' · '+CMD_STATE_TEXT[c.state]:'');
 }
+const cmdDone=keys=>keys.every(k=>cmds[k]&&(cmds[k].state==='acked'||cmds[k].state==='verified'));
+const cmdProblem=keys=>keys.map(k=>cmds[k]).find(c=>c&&(c.state==='failed'||c.state==='rejected'||c.state==='no_ack'));
 
-function renderAll(){renderLamps();renderLive();renderAlarms();renderCmdAccess();Object.keys(CMD).forEach(cmdRender);if(typeof gltRender==='function')gltRender();}
-
-/* ---------- GLT500T two-point calibration (stored through /api/ground-monitoring/calibration) ---------- */
-const GLT=typeof GLT500T!=='undefined'?GLT500T:null;
-let gltCal=GLT?GLT.factoryDefaults():null,gltPersisted=false,gltSiteKey='',gltLoadSeq=0,gltLastReport=null,gltSamples=[],gltLast=null,gltWzStep=1;
-const GLT_WZ_STEPS=10;
-const f2=(v,d)=>Number.isFinite(Number(v))&&v!==null&&v!==''?Number(v).toFixed(d):null;
-function gltFmt(v,d,unit){const s=f2(v,d);return s==null?'—':s+' '+unit;}
-function gltDate(s){if(!s)return 'Never';const t=Date.parse(s);return Number.isFinite(t)?new Date(t).toLocaleString('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):String(s);}
-function gltCurrentSiteKey(){return gm.topic||'';}
-function gltNum(id){const raw=String($(id).value??'').trim();if(raw==='')return null;const n=Number(raw);return Number.isFinite(n)?n:NaN;}
-function gltOnline(){
-  if(!gmBridge.available||gm.link===false||!gm.broker||!gm.broker.connected||gm.status==='offline')return false;
-  const fresh=gmDataFresh();
-  return fresh?(gm.status==='online'?true:null):false;
+/* ---------- Site Calibration tab: Step 1 Air Calibration, Step 2 dimensions & correction ---------- */
+const DIM_KEYS=['WIRE','CASING','CORRECTION'];
+const calUi={air:{saved:null,note:''},dims:{saved:null,note:''},busy:false};
+function calEditBlocked(){
+  if(!GLT)return 'The calibration module (glt500t-calibration.js) did not load: reload the dashboard.';
+  if(!gmBridge.available)return 'Calibration is only available inside the SpaceIoT app (SCADA › Ground Monitoring).';
+  if(!gmBridge.canEdit)return 'Only engineers and administrators can change calibration.';
+  if(!gm.topic||!cal.siteKey)return 'Select a site first.';
+  if(cal.state!=='loaded')return cal.state==='error'?'The calibration of this site could not be loaded: reload the dashboard.':'Loading the calibration of this site…';
+  return null;
 }
-function gltReading(cal){
-  if(!GLT)return null;
-  return GLT.evaluateReading({voltageV:gltLast?gltLast.v:null,calibration:cal||gltCal,samples:gltSamples,online:gltLast?gltOnline():false,now:Date.now()});
-}
-function gltOnLive(d,retained){
-  const v=Number(d.level_voltage_v),now=Date.now();
-  const rawSrc=d.adc_voltage_v??d.raw_adc_voltage_v??d.level_adc_voltage_v;
-  const raw=rawSrc==null||rawSrc===''?null:Number(rawSrc);
-  const supplySrc=d.supply_voltage_v??d.sensor_supply_v;
-  const supply=supplySrc==null||supplySrc===''?null:Number(supplySrc);
-  if(Number.isFinite(v)){
-    gltLast={v,raw:Number.isFinite(raw)?raw:null,supply:Number.isFinite(supply)?supply:null,retained:!!retained,at:now};
-    if(!retained){gltSamples.push({t:now,v});const cut=now-(GLT?GLT.SPEC.STABILITY_WINDOW_MS:60000);gltSamples=gltSamples.filter(s=>s.t>=cut).slice(-120);}
-  }
-  if(gltLast&&gltLast.supply!=null&&String($('gltW2Supply').value).trim()===''){$('gltW2Supply').value=gltLast.supply.toFixed(2);gltWzUpdate();}
-  gltRender();
-}
-const GLT_IND={GREEN:['green','Calibration valid'],YELLOW:['yellow','Calibration required'],RED:['red','Sensor fault'],GRAY:['gray','Sensor offline']};
-function gltHealthText(r){
-  if(!r)return '—';
-  if(r.health==='OK')return 'Healthy';
-  if(r.health==='CALIBRATION_REQUIRED')return 'Healthy · calibration required';
-  if(r.health==='OFFLINE')return 'Offline';
-  if(r.health==='NO_DATA')return 'No data';
-  return r.faults.length?r.faults[0].message:'Fault';
-}
-function gltRenderStatus(){
-  const r=gltReading();
-  if(!r){$('gltIndicator').className='sensor-ind gray';$('gltIndicator').textContent='Calibration module not loaded';return;}
-  const [cls,label]=GLT_IND[r.indicator];
-  $('gltIndicator').className='sensor-ind '+cls;$('gltIndicator').textContent=label;
-  $('gltSensorCard').className='card sensor-card'+(r.indicator==='RED'?' ind-red':'');
-  $('gltLiveV').textContent=gltLast?gltLast.v.toFixed(3)+' V'+(gltLast.retained?' (retained)':''):'—';
-  $('gltRawAdcV').textContent=gltLast?(gltLast.raw!=null?gltLast.raw.toFixed(3)+' V':'Not reported (= sensor V)'):'—';
-  $('gltHead').textContent=r.valid&&r.headM!=null?r.headM.toFixed(2)+' m':(r.indicator==='GRAY'?'—':'INVALID');
-  $('gltBgl').textContent=r.indicator==='GRAY'?'—':GLT.formatBgl(r);
-  $('gltBgl').className=r.valid?'':'invalid';
-  const above=r.valid&&r.aboveGround;
-  $('gltBglBadge').classList.toggle('hidden',!above);
-  if(above)$('gltBglBadge').textContent='⚠ Water above ground level by '+(-r.bglM).toFixed(2)+' m';
-  $('gltDepth').textContent=gltFmt(gltCal.installationDepthM,2,'m');
-  $('gltRange').textContent='0–'+GLT.SPEC.SENSOR_RANGE_M+' m ('+GLT.SPEC.SENSOR_MODEL+')';
-  $('gltCalStatus').textContent=gltCal.calibrationStatus+' · '+(gltCal.activeProfile==='field'?'Field':'Factory')+' profile';
-  $('gltHealth').textContent=gltHealthText(r);
-  $('gltLastCal').textContent=gltDate(gltCal.lastCalibrationDate);
-  const items=[...r.faults.map(f=>({cls:'',text:f.message})),...r.warnings.map(w=>({cls:'warn',text:w.message}))];
-  if(gltCal.activeProfile==='field'&&gltCal.actualZeroV!=null){const z=GLT.zeroDeviation(gltCal.actualZeroV);if(z.significant)items.push({cls:'warn',text:'Field zero '+gltCal.actualZeroV.toFixed(3)+' V differs from factory zero ('+(z.deviationV>=0?'+':'')+z.deviationV.toFixed(3)+' V offset); accepted by the operator at calibration.'});}
-  if(!gltPersisted&&gmBridge.available)items.push({cls:'warn',text:'This site has no saved calibration: factory defaults are used until a calibration is saved.'});
-  $('gltFaults').innerHTML=items.map(i=>`<li class="${i.cls}">${esc(i.text)}</li>`).join('');
-  $('gltProfileNote').textContent=(gltCal.activeProfile==='field'?'Field two-point calibration':'Factory calibration')+' · computed here from the controller\'s live level voltage (ADS1115).';
-}
-function gltRenderSettings(){
-  if(!GLT)return;
-  const c=gltCal,S=GLT.SPEC;
-  $('gltpModel').textContent=c.sensorModel;
-  $('gltpRange').textContent='0–'+S.SENSOR_RANGE_M+' m';
-  $('gltpFactoryZero').textContent=S.FACTORY_ZERO_V.toFixed(3)+' V';
-  $('gltpFactoryFs').textContent=S.FACTORY_FULL_SCALE_V.toFixed(3)+' V';
-  $('gltpZero').textContent=gltFmt(c.actualZeroV,3,'V');
-  $('gltpSpan').textContent=gltFmt(c.actualSpanV,3,'V');
-  $('gltpHead').textContent=gltFmt(c.spanReferenceHeadM,2,'m');
-  $('gltpDepth').textContent=gltFmt(c.installationDepthM,2,'m');
-  $('gltpCable').textContent=gltFmt(c.cableLengthM,2,'m');
-  $('gltpOffset').textContent=c.calibrationOffsetV==null?'—':(c.calibrationOffsetV>=0?'+':'')+c.calibrationOffsetV.toFixed(3)+' V';
-  $('gltpGain').textContent=gltFmt(c.calibrationGain,4,'m/V');
-  $('gltpStatus').textContent=c.calibrationStatus;
-  $('gltpDate').textContent=gltDate(c.lastCalibrationDate)+(c.calibratedBy?' · '+c.calibratedBy:'');
-  $('gltProfileFactory').className=c.activeProfile==='factory'?'active':'';
-  $('gltProfileField').className=c.activeProfile==='field'?'active':'';
-  $('gltProfileState').textContent=c.activeProfile==='field'?'Field two-point calibration in use':'Factory calibration in use';
-  const st=$('gltBridgeState'),bs=gmBridge.state;
-  st.textContent=gmBridge.available&&!gltSiteKey?'Select a site':bs==='connected'?(gltPersisted?'Saved calibration loaded':'No saved calibration — factory defaults'):bs==='loading'?'Loading…':bs==='error'?'Could not load calibration':bs==='standalone'?'Not available (open inside the SpaceIoT app)':'Connecting to the SpaceIoT app…';
-  st.className='status '+(bs==='connected'?(gltPersisted?'good':'connecting'):bs==='error'?'bad':'idle');
-  $('gltSiteKey').textContent=gltSiteKey?'Site key: '+gltSiteKey:'';
-  const canEdit=gmBridge.available&&gmBridge.canEdit,why=!gmBridge.available?'Calibration storage is only available inside the SpaceIoT app':'Only engineers and administrators can change calibration';
-  ['gltProfileFactory','gltProfileField','gltRestore','gltW9Save'].forEach(id=>{const b=$(id);b.disabled=!canEdit;b.title=canEdit?'':why;});
-}
-/* Formula text for operators, from the spec (no coefficients typed into this page). */
-function gltFormulaText(){
-  const S=GLT.SPEC;
-  return {
-    factory:'H = ((V − '+S.FACTORY_ZERO_V+') / ('+S.FACTORY_FULL_SCALE_V+' − '+S.FACTORY_ZERO_V+')) × '+S.SENSOR_RANGE_M,
-    field:'H = ((V − V0) / (V1 − V0)) × H1',
-  };
-}
-function gltRender(){if(!GLT)return;gltRenderStatus();gltRenderSettings();gltWzLive();}
-
-/* Load the calibration of the active site (topic root) through the app. */
-async function gltLoad(){
-  const key=gltCurrentSiteKey();
-  gltSiteKey=key;gltPersisted=false;gltCal=GLT.factoryDefaults();
-  if(!gmBridge.available||!key){gltRender();return;}
-  if(!GM_SITE_KEY_RE.test(key)||key.length>128){gmBridge.state='error';gltRender();$('gltSettingsState').textContent='This site\'s topic root cannot be used as a calibration key (letters, digits, ".", "_", "-" and "/" only).';return;}
-  const seq=++gltLoadSeq;gmBridge.state='loading';gltRender();
-  const r=await gmBridgeRequest('load',key);
-  if(seq!==gltLoadSeq)return; // the site changed meanwhile
-  if(r.ok&&r.data.calibration){gltApply(r.data);gmBridge.state='connected';eventStatus('GLT500T calibration loaded for '+key+' ('+(gltPersisted?gltCal.activeProfile+' profile, '+gltCal.calibrationStatus:'factory defaults')+').');}
-  else{gmBridge.state='error';$('gltSettingsState').textContent='Calibration could not be loaded: '+gmErrorText(r);}
-  gltWzPrefill();gltRender();
-}
-function gltApply(data){
-  gltCal={...GLT.factoryDefaults(),...data.calibration};gltPersisted=data.persisted===true;
+function calApply(data){
+  cal.data={...GLT.factoryDefaults(),...(data.calibration||{})};cal.persisted=data.persisted===true;
+  cal.dimsSaved=Array.isArray(data.history)&&data.history.some(h=>h&&h.action==='save');
   if(typeof data.canEdit==='boolean')gmBridge.canEdit=data.canEdit;
 }
-function gltFollowSite(){if(GLT&&gltCurrentSiteKey()!==gltSiteKey){gltSamples=[];gltLast=null;gltLoad();}}
-
-async function gltSave(input,label){
-  const key=gltSiteKey;
-  const r=await gmBridgeRequest('save',key,{calibration:input});
-  if(r.ok&&r.data.calibration){
-    gltApply(r.data);gltLastReport=r.data.reportText||null;
-    if(gltLastReport)$('gltReport').textContent=gltLastReport;
-    eventStatus(label+' saved for '+key+'.');gltRender();
-  }
-  return r;
+function calPrefill(force){
+  if(!cal.data||(cal.touched&&!force))return;
+  $('calWire').value=cal.data.wireLengthM.toFixed(2);
+  $('calCasing').value=cal.data.casingHeightM.toFixed(2);
+  $('calCorr').value=cal.data.correctionM.toFixed(2);
+  cal.touched=false;
 }
-async function gltSwitchProfile(profile){
-  if(!GLT)return;
-  // Pressing the active profile again only makes sense to verify an unverified factory curve.
-  const verifyFactory=profile==='factory'&&gltCal.activeProfile==='factory'&&gltCal.calibrationStatus!=='VALID';
-  if(gltCal.activeProfile===profile&&!verifyFactory)return;
-  const c=gltCal,points={actualZeroV:c.actualZeroV,actualSpanV:c.actualSpanV,spanReferenceHeadM:c.spanReferenceHeadM};
-  const hasPoints=c.actualZeroV!=null||c.actualSpanV!=null||c.spanReferenceHeadM!=null;
-  const input={activeProfile:profile,installationDepthM:c.installationDepthM,cableLengthM:c.cableLengthM,notes:c.notes||'',...(hasPoints?points:{})};
-  if(profile==='field'){
-    if(!GLT.computeCoefficients({...c,activeProfile:'field',calibrationStatus:'VALID'}))return alert('There is no valid field calibration for this site. Use the calibration wizard to capture V0, V1 and H1 first.');
-    const z=GLT.zeroDeviation(c.actualZeroV);
-    if(!confirm('Switch this site to the FIELD calibration profile?'+(z.significant?'\n\n'+z.message:'')))return;
-    input.zeroDeviationAcknowledged=true;
-  }else if(verifyFactory){
-    if(!confirm('Mark the FACTORY calibration as verified for this site?\n\n'+gltFormulaText().factory+'.\nConfirm only after checking the reading against an independent dip-meter measurement.'))return;
-  }else if(!confirm('Switch this site to the FACTORY calibration profile?\n\n'+gltFormulaText().factory+'. Field points are kept but not used.'))return;
-  const r=await gltSave(input,'Calibration profile ('+profile+')');
-  $('gltSettingsState').textContent=r.ok?'Active profile is now '+profile+'.':'Profile not changed: '+gmErrorText(r);
+async function calLoad(){
+  const key=gm.topic||'';
+  cal.siteKey=key;cal.persisted=false;cal.dimsSaved=false;cal.data=GLT?GLT.factoryDefaults():null;cal.touched=false;
+  calUi.air={saved:null,note:''};calUi.dims={saved:null,note:''};
+  if(!GLT||!gmBridge.available||!key){cal.state='waiting';renderCal();return;}
+  const seq=++cal.loadSeq;cal.state='loading';renderCal();
+  const r=await gmBridgeRequest('load',key);
+  if(seq!==cal.loadSeq)return; // the site changed meanwhile
+  if(r.ok&&r.data.calibration){calApply(r.data);cal.state='loaded';calPrefill(true);logEvent('info','Site calibration loaded for '+key+' ('+(cal.persisted?'air zero '+cal.data.airZeroVoltageV.toFixed(3)+' V, wire '+cal.data.wireLengthM.toFixed(2)+' m':'factory defaults')+').');}
+  else{cal.state='error';calUi.dims.note='Calibration could not be loaded: '+gmErrorText(r);}
+  renderAll();
 }
-$('gltProfileFactory').onclick=()=>gltSwitchProfile('factory');
-$('gltProfileField').onclick=()=>gltSwitchProfile('field');
-$('gltReload').onclick=()=>{if(gmBridge.available)gltLoad();else alert('Calibration storage is only available inside the SpaceIoT app (SCADA › Ground Monitoring).');};
-$('gltRestore').onclick=async()=>{
-  if(!GLT)return;
-  if(!confirm('Restore the FACTORY calibration for '+gltSiteKey+'?\n\nThe field calibration (V0, V1, H1) is removed from use and kept only in the audit history. Installation depth and cable length are kept. The status becomes "Calibration Required" until the factory curve is verified.'))return;
-  const r=await gmBridgeRequest('restore',gltSiteKey);
-  if(r.ok&&r.data.calibration){gltApply(r.data);gltLastReport=r.data.reportText||null;if(gltLastReport)$('gltReport').textContent=gltLastReport;$('gltSettingsState').textContent='Factory calibration restored.';eventStatus('GLT500T factory calibration restored for '+gltSiteKey+'.');gltWzPrefill();gltRender();}
-  else $('gltSettingsState').textContent='Restore failed: '+gmErrorText(r);
-};
-
-/* ---------- Wizard (non-blocking: every step can be opened; Save re-checks everything) ---------- */
-function gltWzInput(){
-  return {
-    activeProfile:'field',
-    actualZeroV:gltNum('gltW4Zero'),actualSpanV:gltNum('gltW6Span'),spanReferenceHeadM:gltNum('gltW5Head'),
-    installationDepthM:gltNum('gltW7Depth'),cableLengthM:gltNum('gltW7Cable'),
-    notes:String($('gltW7Notes').value||'').slice(0,1000),
-    zeroDeviationAcknowledged:!!$('gltW4Ack').checked,
-  };
+function calFollowSite(){if(GLT&&gmBridge.available&&(gm.topic||'')!==cal.siteKey)calLoad();}
+function calDimInput(){
+  const num=(id,empty)=>{const raw=String($(id).value??'').trim();if(raw==='')return empty;const n=Number(raw);return Number.isFinite(n)?n:NaN;};
+  return {wireLengthM:num('calWire',null),casingHeightM:num('calCasing',0),correctionM:num('calCorr',0)};
 }
-function gltWzPrefill(){
-  if(!GLT)return;
-  if(String($('gltW7Depth').value).trim()===''||!gltWzTouched.depth)$('gltW7Depth').value=String(gltCal.installationDepthM);
-  if(String($('gltW7Cable').value).trim()===''||!gltWzTouched.cable)$('gltW7Cable').value=String(gltCal.cableLengthM);
-  gltWzUpdate();
+function calRenderPreview(){
+  const chk=GLT.validateSiteDimensions(calDimInput());
+  $('calDimErrors').classList.toggle('hidden',chk.ok);
+  $('calDimErrors').textContent=chk.ok?'':chk.errors.map(e=>e.message).join(' ');
+  if(!chk.ok){setText('calSensorDepth','—');setText('calPreviewBgl','—');setText('calPreviewDepth','—');return chk;}
+  const v=chk.value;
+  setText('calSensorDepth',v.wireLengthM.toFixed(2)+' − '+v.casingHeightM.toFixed(2)+' = '+(v.wireLengthM-v.casingHeightM).toFixed(2)+' m');
+  const t=gm.telemetry;
+  if(!t){setText('calPreviewBgl','—');setText('calPreviewDepth','Waiting for telemetry');return chk;}
+  const r=GLT.evaluateLevel({levelVoltageV:Number.isFinite(t.level_voltage_v)?t.level_voltage_v:null,levelStatus:t.level_status,calibration:{...cal.data,...v}});
+  setText('calPreviewBgl',r.state==='ok'?r.waterLevelBglM.toFixed(2)+' m BGL':r.state==='fault'?'— '+r.faultLabel:'—');
+  setText('calPreviewDepth',r.state==='ok'?r.waterDepthM.toFixed(2)+' m':'—');
+  return chk;
 }
-const gltWzTouched={depth:false,cable:false};
-function gltWzShow(n){
-  gltWzStep=Math.min(GLT_WZ_STEPS,Math.max(1,n));
-  for(let i=1;i<=GLT_WZ_STEPS;i++){$('gltWz'+i).classList.toggle('hidden',i!==gltWzStep);$('gltWzNav'+i).classList.toggle('active',i===gltWzStep);}
-  $('gltWzBack').disabled=gltWzStep===1;$('gltWzNext').disabled=gltWzStep===GLT_WZ_STEPS;
-  $('gltWzState').textContent='Step '+gltWzStep+' of '+GLT_WZ_STEPS;
-  if(gltWzStep===8)gltWzValidate();
-  gltWzUpdate();
-}
-function gltStabilityText(){
-  if(!gltLast)return 'Waiting for telemetry';
-  const c=GLT.captureStable(gltSamples,Date.now());
-  const s=c.n?' · '+c.n+' samples, σ '+(c.stddevV*1000).toFixed(1)+' mV':'';
-  return gltLast.v.toFixed(3)+' V · '+(c.ok?'stable':c.reason==='UNSTABLE'?'UNSTABLE':c.reason==='OUT_OF_BAND'?'outside electrical band':'collecting samples')+s;
-}
-function gltWzLive(){
-  if(!GLT)return;
-  const r=gltReading();
-  $('gltW1Live').textContent=gltLast?gltLast.v.toFixed(3)+' V · '+gltHealthText(r):'Waiting for telemetry';
-  $('gltW4Live').textContent=gltStabilityText();$('gltW6Live').textContent=gltStabilityText();
-  gltWzPreview();
-}
-function gltWzPreview(){
-  const w=gltWzInput(),cal={...w,calibrationStatus:'VALID'};
-  const c=GLT.computeCoefficients(cal);
-  if(!c){['gltW7Offset','gltW7Gain','gltW7Head','gltW7Preview'].forEach(id=>$(id).textContent='—');$('gltW7State').textContent='Coefficients appear when V0, V1 and H1 are valid (V0 < V1, H1 > 0).';return;}
-  $('gltW7Offset').textContent=(c.offsetV>=0?'+':'')+c.offsetV.toFixed(3)+' V';
-  $('gltW7Gain').textContent=c.gainMPerV.toFixed(4)+' m/V';
-  if(!gltLast){$('gltW7Head').textContent='—';$('gltW7Preview').textContent='—';$('gltW7State').textContent='Coefficients calculated. Live preview needs telemetry.';return;}
-  const r=GLT.evaluateReading({voltageV:gltLast.v,calibration:cal,samples:gltSamples,online:true,now:Date.now()});
-  $('gltW7Head').textContent=r.valid?r.headM.toFixed(2)+' m':'INVALID';
-  $('gltW7Preview').textContent=GLT.formatBgl(r);
-  $('gltW7State').textContent=r.valid?(r.aboveGround?'Preview: water above ground level — check the installation depth.':'Preview from the live voltage with the new coefficients (not saved).'):'Preview invalid: '+r.faults.map(f=>f.message).join('; ');
-}
-function gltWzUpdate(){
-  if(!GLT)return;
-  const s=gltNum('gltW2Supply'),sup=GLT.checkSupply(s);
-  $('gltW2Result').textContent=s==null?'Enter the measured supply voltage.':sup.message;
-  $('gltW2Result').style.color=s==null?'':sup.ok?'#15803d':'#b91c1c';
-  const v0=gltNum('gltW4Zero'),dev=Number.isFinite(v0)&&v0!=null?GLT.zeroDeviation(v0):null;
-  $('gltW4Deviation').classList.toggle('hidden',!(dev&&dev.significant));
-  if(dev&&dev.significant)$('gltW4DeviationText').textContent=dev.message;
-  if(!(dev&&dev.significant))$('gltW4Ack').checked=false;
-  const h1=gltNum('gltW5Head'),h1ok=Number.isFinite(h1)&&h1!=null&&h1>0&&h1<=GLT.SPEC.SENSOR_RANGE_M;
-  $('gltW5State').textContent=h1==null?'Enter H1.':h1ok?'H1 = '+h1.toFixed(2)+' m of water. Apply it, then capture the span in Step 6.':'H1 must be greater than 0 and at most '+GLT.SPEC.SENSOR_RANGE_M+' m.';
-  $('gltW6Capture').disabled=!h1ok;$('gltW6Span').disabled=!h1ok;
-  if(!h1ok)$('gltW6State').textContent='Span calibration is blocked until a valid reference head H1 is entered (Step 5).';
-  else if(String($('gltW6State').textContent).startsWith('Span calibration is blocked')||String($('gltW6State').textContent).startsWith('Apply H1'))$('gltW6State').textContent='H1 = '+h1.toFixed(2)+' m applied: capture or enter V1.';
-  const done={1:$('gltW1Ok').checked,2:sup.ok,3:$('gltW3Ok').checked,4:dev!=null&&(!dev.significant||$('gltW4Ack').checked),5:h1ok,6:Number.isFinite(gltNum('gltW6Span'))&&gltNum('gltW6Span')!=null,7:!!GLT.computeCoefficients({...gltWzInput(),calibrationStatus:'VALID'}),8:GLT.validateCalibration(gltWzInput(),{requireZeroDeviationAck:true}).ok,9:false,10:!!gltLastReport};
-  for(let i=1;i<=GLT_WZ_STEPS;i++)$('gltWzNav'+i).classList.toggle('done',!!done[i]);
-  gltWzPreview();
-}
-function gltWzValidate(){
-  const res=GLT.validateCalibration(gltWzInput(),{requireZeroDeviationAck:true});
-  const items=[...res.errors.map(e=>({cls:'',text:e.message})),...res.warnings.map(w=>({cls:'warn',text:w.message}))];
-  if(gltLast){const r=GLT.evaluateReading({voltageV:gltLast.v,calibration:{...gltWzInput(),calibrationStatus:'VALID'},samples:gltSamples,online:true,now:Date.now()});r.faults.forEach(f=>items.push({cls:'',text:'Live reading with these points: '+f.message}));r.warnings.forEach(w=>items.push({cls:'warn',text:'Live reading: '+w.message}));}
-  if(res.ok)items.unshift({cls:'ok',text:'All calibration checks passed'+(res.warnings.length?' (review the warnings below).':'.')});
-  $('gltW8Results').innerHTML=items.map(i=>`<li class="${i.cls}">${esc(i.text)}</li>`).join('');
-  return res;
-}
-function gltCapture(inputId,stateId,what){
-  const c=GLT.captureStable(gltSamples,Date.now());
-  if(!c.ok){$(stateId).textContent='Cannot capture '+what+': '+(c.reason==='UNSTABLE'?'the output is unstable (σ '+(c.stddevV*1000).toFixed(1)+' mV over the last 60 s). Wait for it to settle.':c.reason==='OUT_OF_BAND'?'the voltage is outside the 0.20–3.10 V electrical band.':'not enough live samples yet ('+c.n+' of '+GLT.SPEC.STABILITY_MIN_SAMPLES+'). Keep the dashboard connected while the controller streams.');return false;}
-  $(inputId).value=c.meanV.toFixed(3);
-  $(stateId).textContent='Captured '+what+' = '+c.meanV.toFixed(3)+' V (mean of '+c.n+' samples, σ '+(c.stddevV*1000).toFixed(1)+' mV).';
-  gltWzUpdate();return true;
-}
-$('gltW4Capture').onclick=()=>gltCapture('gltW4Zero','gltW4State','zero V0');
-$('gltW6Capture').onclick=()=>{if($('gltW6Capture').disabled)return;gltCapture('gltW6Span','gltW6State','span V1');};
-$('gltW8Validate').onclick=gltWzValidate;
-['gltW2Supply','gltW4Zero','gltW5Head','gltW6Span','gltW7Depth','gltW7Cable','gltW7Notes'].forEach(id=>$(id).addEventListener('input',()=>{if(id==='gltW7Depth')gltWzTouched.depth=true;if(id==='gltW7Cable')gltWzTouched.cable=true;gltWzUpdate();}));
-['gltW1Ok','gltW3Ok','gltW4Ack','gltW9Confirm'].forEach(id=>$(id).addEventListener('change',gltWzUpdate));
-for(let i=1;i<=GLT_WZ_STEPS;i++)$('gltWzNav'+i).onclick=()=>gltWzShow(i);
-$('gltWzBack').onclick=()=>gltWzShow(gltWzStep-1);
-$('gltWzNext').onclick=()=>gltWzShow(gltWzStep+1);
-$('gltW9Save').onclick=async()=>{
-  if(!GLT||$('gltW9Save').disabled)return;
-  const input=gltWzInput(),res=gltWzValidate();
-  const errs=[];
-  if(!$('gltW9Confirm').checked)errs.push('Tick the operator confirmation before saving.');
-  res.errors.forEach(e=>errs.push(e.message));
-  $('gltW9Errors').innerHTML=errs.map(t=>`<li>${esc(t)}</li>`).join('');
-  if(errs.length){$('gltW9State').textContent='Not saved';$('gltW9State').className='status bad';return;}
-  $('gltW9State').textContent='Saving…';$('gltW9State').className='status connecting';
-  const r=await gltSave(input,'GLT500T field calibration');
-  if(r.ok){$('gltW9State').textContent='Saved · '+gltCal.calibrationStatus;$('gltW9State').className='status good';$('gltW9Confirm').checked=false;gltWzShow(10);}
-  else{$('gltW9State').textContent='Not saved';$('gltW9State').className='status bad';$('gltW9Errors').innerHTML=`<li>${esc(gmErrorText(r))}</li>`;}
-};
-$('gltReportCopy').onclick=async()=>{
-  const text=$('gltReport').textContent;
-  try{if(!navigator.clipboard)throw Error('no clipboard');await navigator.clipboard.writeText(text);$('gltReportState').textContent='Report copied.';}
-  catch(e){$('gltReportState').textContent='Copy is blocked here: select the report text and press Ctrl+C.';}
-};
-$('gltReportPrint').onclick=()=>{document.body.classList.add('print-cal-report');try{window.print();}finally{setTimeout(()=>document.body.classList.remove('print-cal-report'),0);}};
-function gltInit(){
+function calSetNote(id,text,cls){$(id).textContent=text;$(id).className='note apply-status'+(cls?' '+cls:'');}
+function renderCal(){
   if(!GLT){
-    $('gltIndicator').textContent='Calibration module not loaded';$('gltBridgeState').textContent='Calibration module (glt500t-calibration.js) did not load — reload the dashboard';$('gltBridgeState').className='status bad';
-    eventStatus('GLT500T calibration module did not load; sensor calibration is unavailable.');return;
+    $('calBridgeState').className='status bad';$('calBridgeState').textContent='Calibration module (glt500t-calibration.js) did not load — reload the dashboard';
+    ['calAirRun','calSave','calReset'].forEach(id=>{$(id).disabled=true;});return;
   }
-  gltSiteKey=gltCurrentSiteKey();
-  const ft=gltFormulaText();$('gltSettingsState').textContent='Factory profile: '+ft.factory+'. Field profile: '+ft.field+'. Water level = installation depth − H.';
-  gltWzPrefill();gltWzShow(1);gltRender();
-  setInterval(()=>{gltFollowSite();gltRender();},5000);
+  const bs=$('calBridgeState');
+  bs.textContent=gmBridge.state==='standalone'?'Not available (open inside the SpaceIoT app)':!gmBridge.available?'Connecting to the SpaceIoT app…':!cal.siteKey?'Select a site':cal.state==='loading'?'Loading…':cal.state==='error'?'Could not load calibration':cal.persisted?(cal.data.calibrationStatus==='VALID'?'Calibrated':'Air calibration required'):'Not calibrated — factory defaults';
+  bs.className='status '+(cal.state==='error'?'bad':cal.state!=='loaded'?'idle':cal.persisted&&cal.data.calibrationStatus==='VALID'?'good':'connecting');
+  const air=cal.data.airCalibratedAt?true:false;
+  $('calProg1').className=air?'done':'';
+  ['calProg2','calProg3','calProg4'].forEach(id=>{$(id).className=cal.dimsSaved?'done':'';});
+  setText('calMeta',cal.siteKey?'Site '+cal.siteKey+' · last change '+fmtDate(cal.data.lastCalibrationDate)+(cal.data.calibratedBy?' by '+cal.data.calibratedBy:'')+' · formula: BGL = (Wire − Casing) − Water depth + Correction':'No site selected.');
+  // Step 1
+  const t=gm.telemetry;
+  const lvStatus=t?(GLT.isSensorFaultStatus(t.level_status)?String(t.level_status).toLowerCase():GLT.levelStatusFromVoltage(t.level_voltage_v)):null;
+  setText('calLiveV',!t?'Waiting for telemetry':(Number.isFinite(t.level_voltage_v)?t.level_voltage_v.toFixed(3)+' V':'—')+(lvStatus&&lvStatus!=='ok'?' · '+GLT.LEVEL_FAULT_LABEL:'')+(t&&!gmDataFresh()?' · stale':''));
+  setText('calAirZero',cal.data.airZeroVoltageV.toFixed(3)+' V'+(air?' · captured '+fmtDate(cal.data.airCalibratedAt):' (factory)'));
+  const blocked=calEditBlocked();
+  for(const id of ['calAirRun','calSave','calReset']){$(id).disabled=!!blocked||calUi.busy;$(id).title=blocked||'';}
+  $('calAirSaved').className=calUi.air.saved===true?'good':calUi.air.saved===false?'bad':calUi.air.saved==='on'?'on':'';
+  cmdChip('calCmdAIR_CAL','AIR_CAL');
+  const airProblem=cmdProblem(['AIR_CAL']);
+  calSetNote('calAirState',calUi.air.note||(blocked&&blocked!=='Select a site first.'?blocked:'Sensor in open air? Press Run Air Calibration: the live voltage becomes the zero.'),calUi.air.saved===false||airProblem?'bad':cmdDone(['AIR_CAL'])?'good':'');
+  if(airProblem&&calUi.air.saved===true)calSetNote('calAirState','Air zero saved in SpaceIoT. Controller: '+airProblem.reason,'bad');
+  else if(calUi.air.saved===true&&cmdDone(['AIR_CAL']))calSetNote('calAirState','Air zero '+cal.data.airZeroVoltageV.toFixed(3)+' V saved and acknowledged by the controller.','good');
+  // Step 2
+  calRenderPreview();
+  $('calDimSaved').className=calUi.dims.saved===true?'good':calUi.dims.saved===false?'bad':calUi.dims.saved==='on'?'on':'';
+  DIM_KEYS.forEach(k=>cmdChip('calCmd'+k,k));
+  const dimProblem=cmdProblem(DIM_KEYS);
+  if(dimProblem&&calUi.dims.saved===true)calSetNote('calSaveState','Saved in SpaceIoT. Controller '+dimProblem.key+': '+dimProblem.reason,'bad');
+  else if(calUi.dims.saved===true&&cmdDone(DIM_KEYS))calSetNote('calSaveState','Saved and acknowledged by the controller: wire '+cal.data.wireLengthM.toFixed(3)+' m, casing '+cal.data.casingHeightM.toFixed(3)+' m, correction '+signedM(cal.data.correctionM,3)+' m.','good');
+  else calSetNote('calSaveState',calUi.dims.note||(blocked&&blocked!=='Select a site first.'?blocked:'Enter the three measurements, check the preview, then Save & Send to Controller.'),calUi.dims.saved===false?'bad':'');
 }
+async function calRunAir(){
+  const blocked=calEditBlocked();if(blocked){calUi.air.note=blocked;renderCal();return;}
+  const t=gm.telemetry;
+  if(!t||!gmDataFresh()){calUi.air={saved:false,note:'No fresh live reading: wait for the controller to report before running Air Calibration.'};renderCal();return;}
+  const chk=GLT.validateAirCalibration({airZeroVoltageV:Number.isFinite(t.level_voltage_v)?t.level_voltage_v:null,levelStatus:t.level_status});
+  if(!chk.ok){calUi.air={saved:false,note:chk.errors[0].message};logEvent('info','Air Calibration refused for '+gm.siteId+': '+chk.errors[0].message);renderCal();return;}
+  if(!confirm('Run Air Calibration for '+gm.siteId+'?\n\nThe sensor must be hanging in open air, out of the water.\n'+chk.value.toFixed(3)+' V becomes the Air Zero Voltage (0 m of water).'))return;
+  const key=cal.siteKey;
+  calUi.busy=true;calUi.air={saved:'on',note:'Saving the air zero '+chk.value.toFixed(3)+' V…'};delete cmds.AIR_CAL;renderCal();
+  const r=await gmBridgeRequest('airCal',key,{calibration:{airZeroVoltageV:chk.value,levelStatus:String(t.level_status||'ok').slice(0,24)}});
+  calUi.busy=false;
+  if(key!==cal.siteKey)return;
+  if(!r.ok||!r.data.calibration){calUi.air={saved:false,note:'Not saved: '+gmErrorText(r)};renderCal();return;}
+  calApply(r.data);calUi.air={saved:true,note:''};
+  logEvent('info','Air Calibration saved for '+key+': air zero '+cal.data.airZeroVoltageV.toFixed(3)+' V.');
+  const why=cmdReady();
+  if(why){calUi.air.note='Air zero '+cal.data.airZeroVoltageV.toFixed(3)+' V saved in SpaceIoT. Not sent to the controller: '+why;renderAll();return;}
+  calUi.air.note='Air zero '+cal.data.airZeroVoltageV.toFixed(3)+' V saved. Sending AIR_CAL to the controller…';
+  renderAll();
+  await cmdSend('AIR_CAL',cal.data.airZeroVoltageV);
+  renderAll();
+}
+async function calSaveDims(){
+  const blocked=calEditBlocked();if(blocked){calUi.dims.note=blocked;renderCal();return;}
+  const chk=calRenderPreview();
+  if(!chk.ok){calUi.dims={saved:false,note:'Not saved: '+chk.errors.map(e=>e.message).join(' ')};renderCal();return;}
+  const v=chk.value;
+  if(!confirm('Save and send to the controller of '+gm.siteId+'?\n\nTotal wire length '+v.wireLengthM.toFixed(3)+' m\nCasing height above ground '+v.casingHeightM.toFixed(3)+' m\nCorrection factor '+signedM(v.correctionM,3)+' m\n\nSensor depth below ground = '+(v.wireLengthM-v.casingHeightM).toFixed(3)+' m'))return;
+  const key=cal.siteKey;
+  calUi.busy=true;calUi.dims={saved:'on',note:'Saving…'};DIM_KEYS.forEach(k=>delete cmds[k]);renderCal();
+  const r=await gmBridgeRequest('save',key,{calibration:{wireLengthM:v.wireLengthM,casingHeightM:v.casingHeightM,correctionM:v.correctionM}});
+  calUi.busy=false;
+  if(key!==cal.siteKey)return;
+  if(!r.ok||!r.data.calibration){calUi.dims={saved:false,note:'Not saved: '+gmErrorText(r)};renderCal();return;}
+  calApply(r.data);calPrefill(true);calUi.dims={saved:true,note:''};
+  logEvent('info','Site dimensions saved for '+key+': wire '+cal.data.wireLengthM.toFixed(3)+' m, casing '+cal.data.casingHeightM.toFixed(3)+' m, correction '+signedM(cal.data.correctionM,3)+' m.');
+  const why=cmdReady();
+  if(why){calUi.dims.note='Saved in SpaceIoT. Not sent to the controller: '+why;renderAll();return;}
+  calUi.dims.note='Saved. Sending WIRE, CASING and CORRECTION to the controller…';renderAll();
+  for(const c of GLT.dimensionCommands(cal.data)){const sent=await cmdSend(c.key,c.value);if(sent.state==='failed')break;}
+  renderAll();
+}
+async function calReset(){
+  const blocked=calEditBlocked();if(blocked){calUi.dims.note=blocked;renderCal();return;}
+  if(!confirm('Reset '+gm.siteId+' to factory calibration?\n\nAir Zero Voltage returns to '+GLT.SPEC.FACTORY_ZERO_V.toFixed(3)+' V and the correction factor to 0 m. Wire length and casing height are kept. The previous values stay in the audit history.'))return;
+  const key=cal.siteKey;
+  calUi.busy=true;renderCal();
+  const r=await gmBridgeRequest('restore',key);
+  calUi.busy=false;
+  if(key!==cal.siteKey)return;
+  if(!r.ok||!r.data.calibration){calUi.dims={saved:false,note:'Reset failed: '+gmErrorText(r)};renderCal();return;}
+  calApply(r.data);calPrefill(true);
+  calUi.air={saved:true,note:''};calUi.dims={saved:true,note:'Factory calibration restored.'};
+  logEvent('info','Factory calibration restored for '+key+'.');
+  ['AIR_CAL',...DIM_KEYS].forEach(k=>delete cmds[k]);
+  const why=cmdReady();
+  if(why){calUi.dims.note='Factory calibration restored in SpaceIoT. Not sent to the controller: '+why;renderAll();return;}
+  renderAll();
+  for(const c of [{key:'AIR_CAL',value:cal.data.airZeroVoltageV},{key:'CORRECTION',value:cal.data.correctionM}]){const sent=await cmdSend(c.key,c.value);if(sent.state==='failed')break;}
+  renderAll();
+}
+$('calAirRun').onclick=()=>{if(!$('calAirRun').disabled)calRunAir();};
+$('calSave').onclick=()=>{if(!$('calSave').disabled)calSaveDims();};
+$('calReset').onclick=()=>{if(!$('calReset').disabled)calReset();};
+['calWire','calCasing','calCorr'].forEach(id=>$(id).addEventListener('input',()=>{cal.touched=true;if(calUi.dims.saved!=='on')calUi.dims={saved:null,note:''};renderCal();}));
+
+function renderAll(){renderLamps();renderLive();renderAlarms();renderCal();}
 
 /* ---------- Init ---------- */
-cmdResetAll();renderLog();showTab('live');showCalTab('fw');
-gltInit();
+renderLog();showTab('live');
+if(!GLT)logEvent('info','GLT500T calibration module did not load; water level calculation and calibration are unavailable.');
 if(gmHasParent()){
   gmBridgePost({type:'ready'});
   gmBridge.helloTimer=setTimeout(()=>{gmBridge.helloTimer=null;if(!gmBridge.available){gmBridge.state='standalone';$('standalone').classList.remove('hidden');renderAll();}},GM_HELLO_WAIT_MS);
 }else{gmBridge.state='standalone';$('standalone').classList.remove('hidden');}
 renderAll();
-setInterval(renderAll,5000);
+setInterval(()=>{calFollowSite();renderAll();},5000);
 </script></body></html>

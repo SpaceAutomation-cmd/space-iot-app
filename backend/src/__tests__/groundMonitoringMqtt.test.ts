@@ -139,17 +139,27 @@ describe('Ground Monitoring protocol', () => {
     assert.equal(parseAck('{"key":"WIRE;DROP","result":"ok"}'), null);
   });
 
-  test('WIRE 0.1..1000 and CORRECTION 0..60, JSON numbers only, rounded to the millimetre', () => {
+  test('AIR_CAL 0.35..1.5 V, WIRE 0.1..1000 m, CASING 0..20 m, signed CORRECTION ±60 m; JSON numbers only, rounded to 3 dp', () => {
     assert.deepEqual(validateGroundCommand('WIRE', 52), { ok: true, key: 'WIRE', value: 52, payload: 'WIRE=52.000' });
     assert.deepEqual(validateGroundCommand('wire', 0.1), { ok: true, key: 'WIRE', value: 0.1, payload: 'WIRE=0.100' });
     assert.equal((validateGroundCommand('WIRE', 1000) as any).payload, 'WIRE=1000.000');
+    assert.deepEqual(validateGroundCommand('AIR_CAL', 0.81), { ok: true, key: 'AIR_CAL', value: 0.81, payload: 'AIR_CAL=0.810' });
+    assert.equal((validateGroundCommand('CASING', 0) as any).payload, 'CASING=0.000');
+    assert.equal((validateGroundCommand('CASING', 0.6) as any).payload, 'CASING=0.600');
     assert.equal((validateGroundCommand('CORRECTION', 0) as any).payload, 'CORRECTION=0.000');
+    assert.equal((validateGroundCommand('CORRECTION', -0.2) as any).payload, 'CORRECTION=-0.200');
+    assert.equal((validateGroundCommand('CORRECTION', -60) as any).payload, 'CORRECTION=-60.000');
     assert.equal((validateGroundCommand('CORRECTION', 60) as any).payload, 'CORRECTION=60.000');
     assert.equal((validateGroundCommand('CORRECTION', 1.23456) as any).payload, 'CORRECTION=1.235');
+    assert.equal((validateGroundCommand('CORRECTION', -0.0001) as any).payload, 'CORRECTION=0.000', 'no "-0.000"');
     const code = (c: unknown, v: unknown) => (validateGroundCommand(c, v) as any).code;
     assert.equal(code('WIRE', 0.09), 'VALUE_OUT_OF_RANGE');
     assert.equal(code('WIRE', 1000.01), 'VALUE_OUT_OF_RANGE');
-    assert.equal(code('CORRECTION', -0.001), 'VALUE_OUT_OF_RANGE');
+    assert.equal(code('AIR_CAL', 0.34), 'VALUE_OUT_OF_RANGE');
+    assert.equal(code('AIR_CAL', 1.51), 'VALUE_OUT_OF_RANGE');
+    assert.equal(code('CASING', -0.01), 'VALUE_OUT_OF_RANGE');
+    assert.equal(code('CASING', 20.01), 'VALUE_OUT_OF_RANGE');
+    assert.equal(code('CORRECTION', -60.001), 'VALUE_OUT_OF_RANGE');
     assert.equal(code('CORRECTION', 60.001), 'VALUE_OUT_OF_RANGE');
     assert.equal(code('WIRE', '52'), 'VALUE_INVALID');
     assert.equal(code('WIRE', NaN), 'VALUE_INVALID');
@@ -379,7 +389,9 @@ describe('/api/ground-monitoring', () => {
       [{ topic: SITE, command: 'WIRE', value: '52' }, 'VALUE_INVALID'],
       [{ topic: SITE, command: 'WIRE', value: 0.05 }, 'VALUE_OUT_OF_RANGE'],
       [{ topic: SITE, command: 'WIRE', value: 1001 }, 'VALUE_OUT_OF_RANGE'],
-      [{ topic: SITE, command: 'CORRECTION', value: -1 }, 'VALUE_OUT_OF_RANGE'],
+      [{ topic: SITE, command: 'CORRECTION', value: -61 }, 'VALUE_OUT_OF_RANGE'],
+      [{ topic: SITE, command: 'AIR_CAL', value: 2 }, 'VALUE_OUT_OF_RANGE'],
+      [{ topic: SITE, command: 'CASING', value: 25 }, 'VALUE_OUT_OF_RANGE'],
       [{ topic: SITE, command: 'CORRECTION', value: 61 }, 'VALUE_OUT_OF_RANGE'],
       [{ topic: SITE, command: 'WIRE', value: 5, retain: true }, 'COMMAND_INVALID'],
     ] as const;

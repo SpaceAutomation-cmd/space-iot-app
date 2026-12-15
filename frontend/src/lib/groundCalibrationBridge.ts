@@ -4,10 +4,11 @@
  * token and no network access of its own).
  *
  * Requests from the dashboard (one action each):
- *   load / save / restore   GLT500T two-point calibration   → /api/ground-monitoring/calibration (apiFetch)
+ *   load / save / restore   GLT500T site calibration         → /api/ground-monitoring/calibration (apiFetch)
+ *   airCal                  Step 1 Air Calibration            → POST …/calibration/:site/air-calibration
  *   status                  broker state, known sites, cache → GET /api/ground-monitoring/status
  *   watch                   live data for one site           → Socket.IO joinGroundSite (this page's socket)
- *   command                 WIRE / CORRECTION                → POST /api/ground-monitoring/command
+ *   command                 AIR_CAL / WIRE / CASING / CORRECTION → POST /api/ground-monitoring/command
  * Pushed to the dashboard ('live' messages): telemetry / status / ack of the watched site, broker state,
  * the socket link state, and a fresh snapshot after the socket reconnects.
  *
@@ -21,7 +22,7 @@
 
 export const BRIDGE_CHANNEL = 'spaceiot.gm.calibration';
 export const BRIDGE_VERSION = 1;
-export const BRIDGE_ACTIONS = ['load', 'save', 'restore', 'status', 'watch', 'command'] as const;
+export const BRIDGE_ACTIONS = ['load', 'save', 'airCal', 'restore', 'status', 'watch', 'command'] as const;
 export type BridgeAction = (typeof BRIDGE_ACTIONS)[number];
 
 /** Same rule as the backend (controllers/groundCalibrationController.ts SITE_KEY_REGEX). */
@@ -31,14 +32,19 @@ const MAX_MESSAGE_CHARS = 8192;
 const MAX_IN_FLIGHT = 4;
 const WATCH_TIMEOUT_MS = 10_000;
 
-/** Same limits as the backend (services/groundMonitoringMqttService.ts GROUND_COMMANDS); the API re-checks. */
-export const GROUND_COMMAND_LIMITS = { WIRE: { min: 0.1, max: 1000 }, CORRECTION: { min: 0, max: 60 } } as const;
+/** Same limits as the backend (services/glt500tCalibration.ts DEVICE_COMMANDS); the API re-checks. */
+export const GROUND_COMMAND_LIMITS = {
+  AIR_CAL: { min: 0.35, max: 1.5 },
+  WIRE: { min: 0.1, max: 1000 },
+  CASING: { min: 0, max: 20 },
+  CORRECTION: { min: -60, max: 60 },
+} as const;
 export type GroundCommandKey = keyof typeof GROUND_COMMAND_LIMITS;
+const COMMAND_KEYS = Object.keys(GROUND_COMMAND_LIMITS) as GroundCommandKey[];
 
-const NUMBER_FIELDS = [
-  'actualZeroV', 'actualSpanV', 'spanReferenceHeadM', 'installationDepthM', 'cableLengthM',
-  'sensorRangeM', 'factoryZeroV', 'factoryFullScaleV',
-] as const;
+/** Fields each calibration write may carry (anything else makes the message invalid). */
+const SAVE_NUMBER_FIELDS = ['wireLengthM', 'casingHeightM', 'correctionM'] as const;
+const AIR_NUMBER_FIELDS = ['airZeroVoltageV'] as const;
 
 export interface BridgeRequest {
   type: 'request';
@@ -58,25 +64,24 @@ export function validSiteKey(v: unknown): v is string {
   return typeof v === 'string' && v.length > 0 && v.length <= 128 && SITE_KEY_REGEX.test(v);
 }
 
-/** The calibration fields a save may carry, type-checked; anything else makes the message invalid. */
-export function sanitizeCalibrationInput(v: unknown): Record<string, unknown> | null {
+/**
+ * The calibration fields a write may carry, type-checked; anything else makes the message invalid.
+ *   save   (Step 2)  wireLengthM, casingHeightM, correctionM, notes
+ *   airCal (Step 1)  airZeroVoltageV, levelStatus
+ */
+export function sanitizeCalibrationInput(v: unknown, action: 'save' | 'airCal' = 'save'): Record<string, unknown> | null {
   if (!isPlainObject(v)) return null;
+  const numbers: readonly string[] = action === 'airCal' ? AIR_NUMBER_FIELDS : SAVE_NUMBER_FIELDS;
   const out: Record<string, unknown> = {};
   for (const [k, value] of Object.entries(v)) {
-    if ((NUMBER_FIELDS as readonly string[]).includes(k)) {
-      if (value !== null && !(typeof value === 'number' && Number.isFinite(value))) return null;
+    if (numbers.includes(k)) {
+      if (!(typeof value === 'number' && Number.isFinite(value))) return null;
       out[k] = value;
-    } else if (k === 'activeProfile') {
-      if (value !== 'factory' && value !== 'field') return null;
-      out[k] = value;
-    } else if (k === 'sensorModel') {
-      if (typeof value !== 'string' || value.length > 32) return null;
-      out[k] = value;
-    } else if (k === 'notes') {
+    } else if (action === 'save' && k === 'notes') {
       if (typeof value !== 'string' || value.length > 1000) return null;
       out[k] = value;
-    } else if (k === 'zeroDeviationAcknowledged') {
-      if (typeof value !== 'boolean') return null;
+    } else if (action === 'airCal' && k === 'levelStatus') {
+      if (typeof value !== 'string' || value.length > 24) return null;
       out[k] = value;
     } else {
       return null;
@@ -85,17 +90,18 @@ export function sanitizeCalibrationInput(v: unknown): Record<string, unknown> | 
   return out;
 }
 
-/** { key: 'WIRE' | 'CORRECTION', value: finite number within the firmware limits }, exactly. */
+/** { key: AIR_CAL | WIRE | CASING | CORRECTION, value: finite number within the firmware limits }, exactly. */
 export function sanitizeCommand(v: unknown): { key: GroundCommandKey; value: number } | null {
   if (!isPlainObject(v)) return null;
   const keys = Object.keys(v);
   if (keys.length !== 2 || !keys.includes('key') || !keys.includes('value')) return null;
-  if (v.key !== 'WIRE' && v.key !== 'CORRECTION') return null;
+  if (typeof v.key !== 'string' || !(COMMAND_KEYS as string[]).includes(v.key)) return null;
+  const key = v.key as GroundCommandKey;
   const value = v.value;
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;
-  const lim = GROUND_COMMAND_LIMITS[v.key];
+  const lim = GROUND_COMMAND_LIMITS[key];
   if (value < lim.min || value > lim.max) return null;
-  return { key: v.key, value };
+  return { key, value };
 }
 
 /** Schema check of a message from the dashboard: the parsed message, or null to ignore it. */
@@ -121,9 +127,9 @@ export function parseBridgeMessage(data: unknown): BridgeInbound | null {
   }
   if (!validSiteKey(data.siteKey)) return null;
   const siteKey = data.siteKey;
-  if (action === 'save') {
+  if (action === 'save' || action === 'airCal') {
     if (data.command !== undefined) return null;
-    const calibration = sanitizeCalibrationInput(data.calibration);
+    const calibration = sanitizeCalibrationInput(data.calibration, action);
     return calibration ? { ...base, siteKey, calibration } : null;
   }
   if (action === 'command') {
@@ -156,7 +162,7 @@ export function filterResponseBody(body: unknown): Record<string, unknown> {
 
 const TELEMETRY_NUMBERS = [
   'water_level_bgl_m', 'temperature_c', 'level_voltage_v', 'temperature_voltage_v', 'depth_m',
-  'wire_length_m', 'correction_m', 'uptime_s', 'cal_count', 'seq', 'signal_csq',
+  'wire_length_m', 'casing_height_m', 'correction_m', 'air_zero_v', 'uptime_s', 'cal_count', 'seq', 'signal_csq',
 ];
 const TELEMETRY_TEXTS = ['level_status', 'temperature_status', 'fw'];
 const shortText = (v: unknown, max = 48): string | undefined => (typeof v === 'string' && v.length <= max ? v : undefined);
@@ -224,6 +230,8 @@ export function filterLiveEvent(event: LiveEvent, d: unknown): Record<string, un
 export interface GroundEndpoints {
   calibration: (siteKey: string) => string;
   restore: (siteKey: string) => string;
+  /** POST Air Calibration (omit: `airCal` answers 503). */
+  airCalibration?: (siteKey: string) => string;
   status?: (topic?: string) => string;
   command?: string;
 }
@@ -324,6 +332,10 @@ export function createGroundMonitoringBridge(deps: BridgeDeps) {
       if (!deps.endpoints.command) return reply(req, false, 503, { code: 'LIVE_UNAVAILABLE', error: 'Commands are not available.' });
       url = deps.endpoints.command;
       init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ topic: req.siteKey, command: req.command!.key, value: req.command!.value }) };
+    } else if (req.action === 'airCal') {
+      if (!deps.endpoints.airCalibration) return reply(req, false, 503, { code: 'CALIBRATION_UNAVAILABLE', error: 'Air Calibration is not available.' });
+      url = deps.endpoints.airCalibration(req.siteKey!);
+      init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req.calibration) };
     } else {
       url = req.action === 'restore' ? deps.endpoints.restore(req.siteKey!) : deps.endpoints.calibration(req.siteKey!);
       init = req.action === 'load'

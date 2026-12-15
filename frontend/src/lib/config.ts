@@ -124,6 +124,7 @@ export const API_ENDPOINTS = {
   // Ground Monitoring GLT500T calibration; siteKey = the site's MQTT topic root (one encoded segment).
   GROUND_CALIBRATION: (siteKey: string) => `${API_BASE_URL}/api/ground-monitoring/calibration/${encodeURIComponent(siteKey)}`,
   GROUND_CALIBRATION_RESTORE: (siteKey: string) => `${API_BASE_URL}/api/ground-monitoring/calibration/${encodeURIComponent(siteKey)}/restore-factory`,
+  GROUND_CALIBRATION_AIR: (siteKey: string) => `${API_BASE_URL}/api/ground-monitoring/calibration/${encodeURIComponent(siteKey)}/air-calibration`,
   // Ground Monitoring live data (private HiveMQ broker, via the backend) and WIRE / CORRECTION commands.
   GROUND_STATUS: (topic?: string) => `${API_BASE_URL}/api/ground-monitoring/status${topic ? `?topic=${encodeURIComponent(topic)}` : ''}`,
   GROUND_COMMAND: `${API_BASE_URL}/api/ground-monitoring/command`,

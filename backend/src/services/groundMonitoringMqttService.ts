@@ -2,6 +2,7 @@ import mqtt, { IClientOptions, MqttClient } from 'mqtt';
 import crypto from 'crypto';
 import { GroundTelemetry as GroundTelemetryModel, IGroundTelemetry } from '../models/GroundTelemetry';
 import { requireRegisteredGroundSites } from './groundSiteAccess';
+import { DEVICE_COMMANDS } from './glt500tCalibration';
 
 /**
  * Ground Monitoring (GLT500T groundwater controllers, firmware v2.0.1) on the private HiveMQ Cloud
@@ -13,7 +14,8 @@ import { requireRegisteredGroundSites } from './groundSiteAccess';
  *   {prefix}/{siteId}                   telemetry JSON (TELEMETRY_NUMBER_FIELDS / TELEMETRY_TEXT_FIELDS)
  *   {prefix}/{siteId}/status            LWT 'online' / 'offline'
  *   {prefix}/{siteId}/calibration/ack   { key, value, result, reason?, cal_count? }
- *   {prefix}/{siteId}/calibration/cmd   WIRE=<m> / CORRECTION=<m>, published here (QoS 1, not retained)
+ *   {prefix}/{siteId}/calibration/cmd   AIR_CAL=<V> / WIRE=<m> / CASING=<m> / CORRECTION=<±m>, published here
+ *                                       (QoS 1, not retained; limits in services/glt500tCalibration.ts DEVICE_COMMANDS)
  *
  * Socket.IO (rooms from groundSiteRoom / GROUND_BROKER_ROOM, joined in sockets/groundMonitoringSocket.ts):
  *   groundTelemetry  ground:{siteTopic}   { siteTopic, siteId, receivedAt, retained, telemetry }
@@ -78,7 +80,7 @@ export function normalizeSiteTopic(raw: unknown, prefix: string): { siteTopic: s
 
 export const TELEMETRY_NUMBER_FIELDS = [
   'water_level_bgl_m', 'temperature_c', 'level_voltage_v', 'temperature_voltage_v', 'depth_m',
-  'wire_length_m', 'correction_m', 'uptime_s', 'cal_count', 'seq', 'signal_csq',
+  'wire_length_m', 'casing_height_m', 'correction_m', 'air_zero_v', 'uptime_s', 'cal_count', 'seq', 'signal_csq',
 ] as const;
 export const TELEMETRY_TEXT_FIELDS = ['level_status', 'temperature_status', 'fw'] as const;
 export type GroundTelemetry = Partial<Record<(typeof TELEMETRY_NUMBER_FIELDS)[number], number>
@@ -168,11 +170,12 @@ export function parseAck(payload: Buffer | string): GroundAck | null {
   return ack;
 }
 
-/** The firmware's two calibration commands and their limits (metres). */
-export const GROUND_COMMANDS = {
-  WIRE: { min: 0.1, max: 1000, label: 'Wire length' },
-  CORRECTION: { min: 0, max: 60, label: 'Correction' },
-} as const;
+/**
+ * The controller's calibration commands and their limits: AIR_CAL (open-air zero, V), WIRE, CASING
+ * (m) and CORRECTION (signed m). One definition, shared with the dashboard and firmware
+ * (services/glt500tCalibration.ts DEVICE_COMMANDS).
+ */
+export const GROUND_COMMANDS = DEVICE_COMMANDS;
 export type GroundCommandKey = keyof typeof GROUND_COMMANDS;
 export const GROUND_COMMAND_KEYS = Object.keys(GROUND_COMMANDS) as GroundCommandKey[];
 
@@ -181,8 +184,8 @@ export type CommandValidation =
   | { ok: false; code: 'COMMAND_INVALID' | 'VALUE_INVALID' | 'VALUE_OUT_OF_RANGE'; message: string };
 
 /**
- * WIRE=<0.1..1000> or CORRECTION=<0..60>. The value must be a JSON number; it is rounded to the
- * millimetre and the range is checked on the rounded value, which is what the device receives.
+ * KEY=<value> for one of GROUND_COMMAND_KEYS. The value must be a JSON number; it is rounded to three
+ * decimals (mm / mV) and the range is checked on the rounded value, which is what the device receives.
  */
 export function validateGroundCommand(command: unknown, value: unknown): CommandValidation {
   const key = typeof command === 'string' ? command.trim().toUpperCase() : '';
@@ -190,12 +193,13 @@ export function validateGroundCommand(command: unknown, value: unknown): Command
     return { ok: false, code: 'COMMAND_INVALID', message: `command must be one of ${GROUND_COMMAND_KEYS.join(', ')}.` };
   }
   const spec = GROUND_COMMANDS[key as GroundCommandKey];
+  const unit = spec.unit === 'V' ? 'volts' : 'metres';
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return { ok: false, code: 'VALUE_INVALID', message: `${spec.label} must be a number (metres).` };
+    return { ok: false, code: 'VALUE_INVALID', message: `${spec.label} must be a number (${unit}).` };
   }
-  const rounded = Math.round(value * 1000) / 1000;
+  const rounded = Math.round(value * 1000) / 1000 || 0;
   if (rounded < spec.min || rounded > spec.max) {
-    return { ok: false, code: 'VALUE_OUT_OF_RANGE', message: `${spec.label} must be between ${spec.min} and ${spec.max} m.` };
+    return { ok: false, code: 'VALUE_OUT_OF_RANGE', message: `${spec.label} must be between ${spec.min} and ${spec.max} ${spec.unit}.` };
   }
   return { ok: true, key: key as GroundCommandKey, value: rounded, payload: `${key}=${rounded.toFixed(3)}` };
 }

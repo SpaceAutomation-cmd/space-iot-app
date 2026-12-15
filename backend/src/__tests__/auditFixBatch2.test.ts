@@ -161,13 +161,15 @@ describe('Frontend security headers survive the Next 15 upgrade', () => {
 });
 
 describe('Batch 1 carryover', () => {
-  test('GLT500T Wi-Fi sketch: BGL = wire - (depth - correction), as firmware v2.0.1', () => {
+  test('GLT500T Wi-Fi sketch: BGL = (wire - casing) - water depth + correction, from the shared header', () => {
     const ino = readRepo('firmware/groundwater_glt500t/glt500t_wifi.ino');
-    assert.match(ino, /addNum\("water_level_bgl_m", wireLengthM - \(r\.headM - correctionM\), 3\)/);
-    assert.match(ino, /water_level_bgl_m = wire_length_m - \(depth_m - correction_m\)/);
-    assert.doesNotMatch(ino, /wireLengthM - r\.headM - correctionM/);
+    assert.match(ino, /addNum\("water_level_bgl_m", r\.bglM, 3\)/);
+    assert.match(ino, /water_level_bgl_m = \(wire_length_m - casing_height_m\) - water_depth_m \+ correction_m/);
+    assert.doesNotMatch(ino, /wireLengthM - \(r\.headM - correctionM\)|wireLengthM - r\.headM - correctionM/);
+    const h = readRepo('firmware/groundwater_glt500t/glt500t_calibration.h');
+    assert.match(h, /return \(c\.wireLengthM - c\.casingHeightM\) - waterDepthM \+ c\.correctionM;/);
     const readme = readRepo('firmware/groundwater_glt500t/README.md');
-    assert.match(readme, /wire_length_m − \(depth_m − correction_m\)/);
+    assert.match(readme, /water_level_bgl_m = \(wire_length_m − casing_height_m\) − water_depth_m \+ correction_m/);
   });
 
   test('production env template: no AUTH_GOOGLE_SECRET or TWILIO_*', () => {

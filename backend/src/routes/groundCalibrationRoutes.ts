@@ -5,13 +5,14 @@ import { requireModule } from '../middleware/modulePermission';
 import { groundCalibrationWriteLimiter } from '../middleware/rateLimiter';
 import { logActivity } from '../utils/logActivity';
 import {
-  canEditCalibration, getCalibration, restoreFactoryCalibration, saveCalibration,
+  airCalibration, canEditCalibration, getCalibration, restoreFactoryCalibration, saveCalibration,
 } from '../controllers/groundCalibrationController';
 
 /**
- * /api/ground-monitoring/calibration — GLT500T sensor calibration (docs/glt500t-calibration.md).
+ * /api/ground-monitoring/calibration — GLT500T field calibration (docs/glt500t-calibration.md).
  *   GET  /:siteKey                   any role with the SCADA page and the Ground Monitoring module
- *   PUT  /:siteKey                   + engineer / admin / super_admin
+ *   PUT  /:siteKey                   + engineer / admin / super_admin  (Step 2: wire, casing, correction)
+ *   POST /:siteKey/air-calibration   + engineer / admin / super_admin  (Step 1: open-air zero voltage)
  *   POST /:siteKey/restore-factory   + engineer / admin / super_admin
  * Order: auth → page → module → role → rate limit → handler. Every write is audited (ActivityLog,
  * module 'ground_monitoring'); refusals of the role check are audited too.
@@ -34,6 +35,7 @@ router.use(auth, requirePage(API_PAGE_ACCESS.groundMonitoring), requireModule('s
 
 router.get('/:siteKey', getCalibration);
 router.put('/:siteKey', requireCalibrationRole('save'), groundCalibrationWriteLimiter, saveCalibration);
+router.post('/:siteKey/air-calibration', requireCalibrationRole('air_calibration'), groundCalibrationWriteLimiter, airCalibration);
 router.post('/:siteKey/restore-factory', requireCalibrationRole('restore_factory'), groundCalibrationWriteLimiter, restoreFactoryCalibration);
 
 export default router;

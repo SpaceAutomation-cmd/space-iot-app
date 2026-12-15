@@ -1,182 +1,389 @@
-// GLT500T sensor calibration in SCADA › Ground Monitoring:
-//  - the dashboard (public/ground-monitoring/index.html, run in a vm with the real glt500t-calibration.js):
-//    sensor status card GREEN / YELLOW / RED / GRAY, "XX.XX m BGL" or INVALID, the GLT500T SENSOR
-//    CALIBRATION panel (12 parameters, profile switch, restore factory), the 10-step wizard (0.82 V
-//    zero-deviation confirmation, H1 gate, save, report) and the fault display;
-//  - the postMessage channel: the dashboard talks only to its parent window, pins the app origin and
-//    never holds a token; the wrapper (lib/groundCalibrationBridge.ts) schema-checks every message and
-//    calls the API with apiFetch;
+// GLT500T field calibration in SCADA › Ground Monitoring (simplified field workflow):
+//  - the formula, shared by the backend, the dashboard module (public/ground-monitoring/glt500t-calibration.js)
+//    and the firmware: BGL = (wire − casing) − ((V − airZero) / 2.0 V × 60 m) + correction;
+//  - the dashboard (public/ground-monitoring/index.html, run in a vm with the real module): two primary cards
+//    (Water Level m BGL, Water Temperature °C) with fault states, the well schematic, the collapsible Sensor
+//    Diagnostics strip, and the Site Calibration tab (Step 1 Air Calibration, Step 2 Site Dimensions &
+//    Correction, Reset to Factory), each saved through the app and sent to the controller with ACK feedback;
+//  - the postMessage channel: the dashboard talks only to its parent window, pins the app origin and never
+//    holds a token; the wrapper (lib/groundCalibrationBridge.ts) schema-checks every message and calls the
+//    API with apiFetch;
 //  - sandbox integrity: still no allow-same-origin.
-// Live voltages reach the dashboard as 'live' telemetry events from the app (private HiveMQ broker via the
-// backend), not from a broker connection of its own.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import './helpers/tsResolve.mjs';
-import { loadDashboard, fakeParent, dashboardHtml, connectApp, PREFIX } from './helpers/groundMonitoringPage.mjs';
+import { loadDashboard, fakeParent, dashboardHtml, inlineScript, gltModuleSource, connectApp, PREFIX } from './helpers/groundMonitoringPage.mjs';
 
 const CH = 'spaceiot.gm.calibration';
 const SITE = `${PREFIX}/bw3`;
 const APP = 'https://iot.spaceautotech.com';
 const src = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
-const FACTORY_V = (headM) => 0.501 + (headM / 60) * (2.5 - 0.501);
 
-const factoryDefaults = () => ({
-  sensorModel: 'GLT500T', sensorRangeM: 60, factoryZeroV: 0.501, factoryFullScaleV: 2.5, activeProfile: 'factory',
-  actualZeroV: null, actualSpanV: null, spanReferenceHeadM: null, installationDepthM: 50, cableLengthM: 50,
-  calibrationOffsetV: 0, calibrationGain: 60 / 1.999, calibrationStatus: 'REQUIRED', lastCalibrationDate: null, calibratedBy: null, notes: '',
+/** The dashboard's calibration module on its own (UMD → global GLT500T). */
+function gltModule() {
+  const ctx = vm.createContext({});
+  vm.runInContext(gltModuleSource(), ctx);
+  return ctx.GLT500T;
+}
+const GLT = gltModule();
+
+const FACTORY = () => JSON.parse(JSON.stringify(GLT.factoryDefaults()));
+/** A site after Air Calibration (air zero 0.500 V) and Step 2: wire 52 m, casing 0.60 m, correction +0.15 m. */
+const SITE_CAL = (o = {}) => ({
+  ...FACTORY(), airZeroVoltageV: 0.5, airCalibratedAt: '2026-12-13T10:00:00.000Z', wireLengthM: 52, casingHeightM: 0.6, correctionM: 0.15,
+  calibrationStatus: 'VALID', lastCalibrationDate: '2026-12-13T10:05:00.000Z', calibratedBy: 'Eng', ...o,
 });
 
 const parents = new WeakMap();
-
-/** Dashboard inside the app: hello, site status + watch answered (controller online), load answered with `calibration`. */
-async function inApp({ calibration = factoryDefaults(), persisted = false, canEdit = true, location } = {}) {
+async function inApp({ calibration, persisted = false, canEdit = true, canCommand = true } = {}) {
   const parent = fakeParent(APP);
-  const page = loadDashboard({ parent, ...(location ? { location } : {}) });
-  await connectApp(page, parent, { canEdit, calibration, persisted, snapshot: { status: 'online' } });
+  const page = loadDashboard({ parent });
+  await connectApp(page, parent, { canEdit, canCommand, calibration, persisted, snapshot: { status: 'online' } });
   parents.set(page, parent);
-  const load = parent.requests.find((r) => r.message.action === 'load');
-  return { page, parent, load };
+  return { page, parent };
 }
-
-/** Live telemetry for the watched site, forwarded by the app as Socket.IO delivers it. */
-function liveTelemetry(page, voltages, { gapMs = 2000 } = {}) {
-  const parent = parents.get(page);
-  for (const v of voltages) {
-    parent.live(page, 'telemetry', { siteTopic: SITE, retained: false, telemetry: { level_voltage_v: v, water_level_bgl_m: 20, level_status: 'OK', signal_csq: 20, uptime_s: 100 } });
-    page.advance(gapMs);
-  }
-  return parent;
+const reading = (o = {}) => ({
+  level_voltage_v: 1.5, level_status: 'ok', temperature_c: 24.3, temperature_voltage_v: 0.743, temperature_status: 'ok',
+  water_level_bgl_m: 20, signal_csq: 20, uptime_s: 100, ...o,
+});
+function telemetry(page, o = {}, { gapMs = 2000 } = {}) {
+  parents.get(page).live(page, 'telemetry', { siteTopic: SITE, retained: false, telemetry: reading(o) });
+  page.advance(gapMs);
 }
+const type = (page, id, value) => { page.$(id).value = String(value); page.$(id).dispatch('input'); };
+const respond = (parent, page, req, data, { ok = true, status = ok ? 200 : 400 } = {}) => {
+  parent.answered.add(req.message.requestId);
+  parent.reply(page, { channel: CH, v: 1, type: 'response', requestId: req.message.requestId, action: req.message.action, ok, status, data });
+};
 
-// ─── Markup ──────────────────────────────────────────────────────────────────
+// ─── Formula (dashboard module) ──────────────────────────────────────────────
 
-describe('GLT500T markup', () => {
-  const html = dashboardHtml();
+describe('GLT500T field formula (glt500t-calibration.js)', () => {
+  const level = (v, cal, status = 'ok') => GLT.evaluateLevel({ levelVoltageV: v, levelStatus: status, calibration: cal });
 
-  test('sensor status card with every required field, and the colour legend', () => {
-    for (const id of ['gltSensorCard', 'gltIndicator', 'gltLiveV', 'gltRawAdcV', 'gltHead', 'gltBgl', 'gltDepth', 'gltRange', 'gltCalStatus', 'gltHealth', 'gltLastCal', 'gltFaults', 'gltBglBadge']) {
-      assert.match(html, new RegExp(`id="${id}"`), id);
+  test('spec: 0.5–2.5 V span 2.0 V over 60 m; factory air zero 0.500 V, casing 0, correction 0', () => {
+    assert.equal(GLT.SPEC.SPAN_V, 2);
+    assert.equal(GLT.SPEC.SENSOR_RANGE_M, 60);
+    assert.equal(GLT.SPEC.FACTORY_ZERO_V, 0.5);
+    const f = GLT.factoryDefaults();
+    assert.equal(f.airZeroVoltageV, 0.5);
+    assert.equal(f.casingHeightM, 0);
+    assert.equal(f.correctionM, 0);
+    assert.equal(f.calibrationStatus, 'REQUIRED');
+  });
+
+  test('exact BGL with a non-zero casing and a positive correction: (52 − 0.6) − 30 + 0.15 = 21.55 m', () => {
+    const r = level(1.5, SITE_CAL());
+    assert.equal(r.state, 'ok');
+    assert.equal(r.sensorDepthM, 51.4);
+    assert.ok(Math.abs(r.waterDepthM - 30) < 1e-9);
+    assert.ok(Math.abs(r.waterLevelBglM - 21.55) < 1e-9);
+  });
+
+  test('negative correction subtracts: (52 − 0.6) − 30 − 0.20 = 21.20 m', () => {
+    const r = level(1.5, SITE_CAL({ correctionM: -0.2 }));
+    assert.ok(Math.abs(r.waterLevelBglM - 21.2) < 1e-9);
+  });
+
+  test('air zero 0.81 V: 0.81 V reads 0.00 m of water (sensor depth + correction), never negative', () => {
+    const cal = SITE_CAL({ airZeroVoltageV: 0.81, correctionM: 0 });
+    const r = level(0.81, cal);
+    assert.equal(r.waterDepthM, 0);
+    assert.ok(Math.abs(r.waterLevelBglM - 51.4) < 1e-9);
+    assert.equal(level(0.6, cal).waterDepthM, 0, 'below the air zero clamps to 0 m of water');
+  });
+
+  test('under_range / over_range (status or voltage) is a fault: no water level, "Sensor Disconnected / Out of Range"', () => {
+    for (const [v, status] of [[0.2, 'under_range'], [2.8, 'over_range'], [1.5, 'over_range'], [0.2, 'ok'], [2.7, 'ok']]) {
+      const r = level(v, SITE_CAL(), status);
+      assert.equal(r.state, 'fault', `${v} V ${status}`);
+      assert.equal(r.valid, false);
+      assert.equal(r.waterLevelBglM, null);
+      assert.equal(r.waterDepthM, null);
+      assert.equal(r.faultLabel, 'Sensor Disconnected / Out of Range');
     }
-    assert.match(html, />Water Level</);
-    for (const c of ['green', 'yellow', 'red', 'gray']) assert.match(html, new RegExp(`\\.sensor-ind\\.${c}\\{`));
+    const t = GLT.evaluateTemperature({ temperatureC: 85, temperatureStatus: 'fault' });
+    assert.equal(t.state, 'fault');
+    assert.equal(t.valueC, null);
+    assert.equal(t.faultLabel, 'Sensor Disconnected / Fault');
   });
 
-  test('GLT500T SENSOR CALIBRATION panel: 12 parameters, profile switch, restore factory', () => {
-    assert.match(html, /<h3>GLT500T SENSOR CALIBRATION<\/h3>/);
-    const params = ['gltpModel', 'gltpRange', 'gltpFactoryZero', 'gltpFactoryFs', 'gltpZero', 'gltpSpan', 'gltpDepth', 'gltpCable', 'gltpOffset', 'gltpGain', 'gltpStatus', 'gltpDate'];
-    for (const id of params) assert.match(html, new RegExp(`id="${id}"`), id);
-    for (const id of ['gltProfileFactory', 'gltProfileField', 'gltRestore']) assert.match(html, new RegExp(`id="${id}"`));
-    assert.match(html, />Restore Factory Calibration</);
-  });
-
-  test('10-step wizard', () => {
-    const steps = [...html.matchAll(/<h4>Step (\d+) · ([^<]+)<\/h4>/g)].map((m) => [Number(m[1]), m[2]]);
-    assert.deepEqual(steps.map(([n]) => n), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    assert.match(steps[0][1], /Verify sensor connection/);
-    assert.match(steps[1][1], /supply voltage \(3–5 V DC\)/);
-    assert.match(steps[2][1], /open-air/);
-    assert.match(steps[3][1], /Actual Zero Voltage/);
-    assert.match(steps[4][1], /reference hydrostatic pressure/);
-    assert.match(steps[5][1], /Span Voltage/);
-    assert.match(steps[6][1], /coefficients/);
-    assert.match(steps[7][1], /Validate/);
-    assert.match(steps[8][1], /confirmation &amp; save/);
-    assert.match(steps[9][1], /report/i);
-    for (let i = 1; i <= 10; i++) assert.match(html, new RegExp(`id="gltWzNav${i}"`));
-  });
-
-  test('the dashboard has no hard-coded GLT500T coefficients: the maths comes from glt500t-calibration.js', () => {
-    const script = html.slice(html.indexOf('<script>'), html.lastIndexOf('</script>'));
-    const glt = script.slice(script.indexOf('/* ---------- GLT500T two-point calibration'), script.indexOf('/* ---------- Init ---------- */'));
-    assert.ok(glt.length > 1000);
-    assert.doesNotMatch(glt, /0\.501\s*\)|\/\s*1\.999|\*\s*60\b/, 'no factory formula in the page');
-    assert.match(glt, /GLT\.evaluateReading/);
-    assert.match(glt, /GLT\.validateCalibration/);
+  test('Air Calibration is blocked on a sensor fault; site dimensions are validated', () => {
+    const bad = GLT.validateAirCalibration({ airZeroVoltageV: 0.2, levelStatus: 'under_range' });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.errors[0].message, 'Connect sensor in open air before running Air Calibration.');
+    assert.equal(GLT.validateAirCalibration({ airZeroVoltageV: 2.9, levelStatus: 'ok' }).ok, false);
+    const good = GLT.validateAirCalibration({ airZeroVoltageV: 0.8104, levelStatus: 'ok' });
+    assert.equal(good.ok, true);
+    assert.equal(good.value, 0.81);
+    assert.equal(GLT.validateSiteDimensions({ wireLengthM: 5, casingHeightM: 5, correctionM: 0 }).ok, false, 'casing must be below the wire length');
+    assert.equal(GLT.validateSiteDimensions({ wireLengthM: null, casingHeightM: 0, correctionM: 0 }).ok, false);
+    assert.deepEqual(JSON.parse(JSON.stringify(GLT.validateSiteDimensions({ wireLengthM: 52.0004, casingHeightM: 0.6, correctionM: -0.2 }).value)), { wireLengthM: 52, casingHeightM: 0.6, correctionM: -0.2, notes: '' });
   });
 });
 
-// ─── Status card ─────────────────────────────────────────────────────────────
+// ─── Markup ──────────────────────────────────────────────────────────────────
 
-describe('sensor status card', () => {
-  test('GRAY before any telemetry (offline), and the dashboard opened in its own tab is standalone', () => {
-    const page = loadDashboard();
-    assert.equal(page.$('gltIndicator').className, 'sensor-ind gray');
-    assert.equal(page.$('gltIndicator').textContent, 'Sensor offline');
-    assert.equal(page.$('gltBgl').textContent, '—');
-    assert.match(page.$('gltBridgeState').textContent, /Not available/);
-    assert.equal(page.$('gltW9Save').disabled, true, 'nothing can be saved without the app');
+describe('simplified dashboard markup', () => {
+  const html = dashboardHtml();
+  const script = inlineScript(html);
+
+  test('Live tab: two primary cards, the well schematic and a collapsed Sensor Diagnostics strip', () => {
+    assert.match(html, /Water Level \(m BGL\)/);
+    assert.match(html, /Water Temperature \(°C\)/);
+    for (const id of ['kBgl', 'kBglFault', 'kTemp', 'kTempFault', 'wellCasing', 'wellWire', 'wellBglArrow', 'wellSensor']) assert.match(html, new RegExp(`id="${id}"`), id);
+    const details = html.match(/<details[^>]*id="diag"[^>]*>/);
+    assert.ok(details, 'diagnostics is a <details> element');
+    assert.doesNotMatch(details[0], /\sopen/, 'collapsed by default');
+    assert.match(html, /<summary><b>Sensor Diagnostics<\/b>/);
+    for (const id of ['dLevelV', 'dTempV', 'dCsq', 'dAirZero']) assert.match(html, new RegExp(`id="${id}"`), id);
+    assert.match(html, /Level Voltage · ADS1115/);
+    assert.match(html, /Temperature Voltage · GPIO25/);
+    // Colours of the schematic: casing green, wire yellow, BGL arrow orange.
+    assert.match(html, /id="wellCasing"[^>]*fill="#16a34a"/);
+    assert.match(html, /id="wellWire"[^>]*stroke="#facc15"/);
+    assert.match(html, /id="wellBglArrow"[^>]*stroke="#f97316"/);
   });
 
-  test('YELLOW: valid reading with factory defaults (calibration required) — 30 m head at 50 m = 20.00 m BGL', async () => {
+  test('Site Calibration: Step 1 Air Calibration, Step 2 three inputs, Reset to Factory; the old wizard is gone', () => {
+    const steps = [...html.matchAll(/<h3>Step (\d) — ([^<]+)<\/h3>/g)].map((m) => [Number(m[1]), m[2]]);
+    assert.deepEqual(steps, [[1, 'Air Calibration'], [2, 'Site Dimensions &amp; Correction']]);
+    assert.match(html, /<label for="calWire"><i class="dot yellow"><\/i>Total Wire Length \(m\)/);
+    assert.match(html, /<label for="calCasing"><i class="dot green"><\/i>Casing Height Above Ground \(m\)/);
+    assert.match(html, /<label for="calCorr"><i class="dot orange"><\/i>Correction Factor \(m\)/);
+    assert.match(html, /id="calCorr"[^>]*min="-60"/, 'the correction is signed');
+    assert.match(html, />Run Air Calibration</);
+    assert.match(html, />Save &amp; Send to Controller</);
+    assert.match(html, /<button id="calReset" class="subtle">Reset to Factory<\/button>/);
+    assert.equal((html.match(/<input id="cal/g) || []).length, 3, 'four inputs in all: the one-click Air Calibration + three numbers');
+    assert.doesNotMatch(html, /id="(gltWz\w*|gltp\w+|wireSend|corrSend|calTabGlt|gltW\d\w*)"/);
+    assert.doesNotMatch(html, /Span Voltage|two-point|reference hydrostatic/i);
+  });
+
+  test('the page has no hard-coded formula: the maths comes from glt500t-calibration.js', () => {
+    assert.doesNotMatch(script, /\/\s*2(?:\.0)?\s*\)?\s*\*\s*60|\*\s*60\s*\/\s*2|\/\s*1\.999/);
+    for (const fn of ['evaluateLevel', 'evaluateTemperature', 'validateAirCalibration', 'validateSiteDimensions', 'dimensionCommands', 'geometryOf']) {
+      assert.match(script, new RegExp(`GLT\\.${fn}\\(`), fn);
+    }
+    assert.doesNotMatch(script, /fetch\(|WebSocket|localStorage|Authorization|Bearer|password/i);
+  });
+});
+
+// ─── Live tab ────────────────────────────────────────────────────────────────
+
+describe('Live tab: water level and temperature', () => {
+  test('saved site calibration: BGL from the live voltage with the shared formula; temperature in °C', async () => {
+    const { page } = await inApp({ calibration: SITE_CAL(), persisted: true });
+    telemetry(page, { level_voltage_v: 1.5, water_level_bgl_m: 99 });
+    assert.equal(page.$('kBgl').textContent, '21.55 m');
+    assert.equal(page.$('kBglFault').classList.contains('hidden'), true);
+    assert.equal(page.$('kBglCal').textContent, 'Air calibrated');
+    assert.match(page.$('kBglSub').textContent, /saved site calibration/);
+    assert.equal(page.$('kTemp').textContent, '24.3 °C');
+    assert.equal(page.$('kTempFault').classList.contains('hidden'), true);
+    assert.equal(page.$('wellBglLabel').textContent, '21.55 m BGL');
+    assert.equal(page.$('wellCasingLabel').textContent, 'Casing 0.60 m');
+    assert.equal(page.$('wellWireLabel').textContent, 'Wire 52.00 m');
+    assert.equal(page.$('wellSensorLabel').textContent, 'Sensor 51.40 m BGL');
+    assert.ok(Number(page.$('wellCasing').getAttribute('height')) > 0, 'casing drawn above ground');
+  });
+
+  test('no saved calibration: the controller-reported level is shown', async () => {
     const { page } = await inApp();
-    liveTelemetry(page, [FACTORY_V(30)]);
-    assert.equal(page.$('gltIndicator').className, 'sensor-ind yellow');
-    assert.equal(page.$('gltIndicator').textContent, 'Calibration required');
-    assert.equal(page.$('gltBgl').textContent, '20.00 m BGL');
-    assert.equal(page.$('gltHead').textContent, '30.00 m');
-    assert.equal(page.$('gltLiveV').textContent, '1.501 V');
-    assert.equal(page.$('gltRawAdcV').textContent, 'Not reported (= sensor V)');
-    assert.equal(page.$('gltDepth').textContent, '50.00 m');
-    assert.equal(page.$('gltRange').textContent, '0–60 m (GLT500T)');
-    assert.match(page.$('gltCalStatus').textContent, /REQUIRED · Factory profile/);
+    telemetry(page, { water_level_bgl_m: 18.25 });
+    assert.equal(page.$('kBgl').textContent, '18.25 m');
+    assert.equal(page.$('kBglCal').textContent, 'Not calibrated in SCADA');
+    assert.match(page.$('kBglSub').textContent, /Reported by the controller/);
   });
 
-  test('GREEN: verified calibration', async () => {
-    const { page } = await inApp({ calibration: { ...factoryDefaults(), calibrationStatus: 'VALID', lastCalibrationDate: '2026-12-13T10:00:00.000Z', calibratedBy: 'Eng' }, persisted: true });
-    liveTelemetry(page, [FACTORY_V(30), FACTORY_V(30), FACTORY_V(30)]);
-    assert.equal(page.$('gltIndicator').className, 'sensor-ind green');
-    assert.equal(page.$('gltIndicator').textContent, 'Calibration valid');
-    assert.equal(page.$('gltHealth').textContent, 'Healthy');
-    assert.notEqual(page.$('gltLastCal').textContent, 'Never');
+  test('level fault: "—" and the Sensor Disconnected / Out of Range badge, never a number', async () => {
+    for (const o of [{ level_status: 'under_range', level_voltage_v: 0.21 }, { level_status: 'over_range', level_voltage_v: 2.75 }, { level_status: 'ok', level_voltage_v: 2.9 }]) {
+      const { page } = await inApp({ calibration: SITE_CAL(), persisted: true });
+      telemetry(page, o);
+      assert.equal(page.$('kBgl').textContent, '—', JSON.stringify(o));
+      assert.equal(page.$('kBglFault').classList.contains('hidden'), false);
+      assert.equal(page.$('kBglFault').textContent, 'Sensor Disconnected / Out of Range');
+      assert.equal(page.$('kpiBgl').classList.contains('faulted'), true);
+      assert.equal(page.$('wellBglLabel').textContent, '—');
+      assert.match(page.$('alarmList').innerHTML, /Level sensor: Sensor Disconnected \/ Out of Range/);
+    }
   });
 
-  test('RED: sensor fault — the reading is INVALID, never a water level', async () => {
-    const { page } = await inApp({ calibration: { ...factoryDefaults(), calibrationStatus: 'VALID' }, persisted: true });
-    liveTelemetry(page, [0.15]);
-    assert.equal(page.$('gltIndicator').className, 'sensor-ind red');
-    assert.equal(page.$('gltIndicator').textContent, 'Sensor fault');
-    assert.equal(page.$('gltBgl').textContent, 'INVALID');
-    assert.equal(page.$('gltHead').textContent, 'INVALID');
-    assert.match(page.$('gltFaults').innerHTML, /ADC below electrical limit/);
+  test('temperature fault: "—" and the Sensor Disconnected / Fault badge', async () => {
+    const { page } = await inApp({ calibration: SITE_CAL(), persisted: true });
+    telemetry(page, { temperature_status: 'fault', temperature_c: -127 });
+    assert.equal(page.$('kTemp').textContent, '—');
+    assert.equal(page.$('kTempFault').classList.contains('hidden'), false);
+    assert.equal(page.$('kTempFault').textContent, 'Sensor Disconnected / Fault');
+    assert.equal(page.$('kBgl').textContent, '21.55 m', 'the level card is unaffected');
   });
 
-  test('fault engine in the page: sustained rail = disconnected, unstable output, dry contact loss', async () => {
-    const field = { ...factoryDefaults(), activeProfile: 'field', actualZeroV: 0.82, actualSpanV: 1.5, spanReferenceHeadM: 20, calibrationOffsetV: 0.319, calibrationGain: 20 / 0.68, calibrationStatus: 'VALID' };
-    const a = await inApp({ calibration: field, persisted: true });
-    liveTelemetry(a.page, [0.01, 0.0, 0.01, 0.0, 0.01]);
-    assert.match(a.page.$('gltFaults').innerHTML, /Sensor disconnected/);
-    const b = await inApp({ calibration: field, persisted: true });
-    liveTelemetry(b.page, [1.1, 1.3, 1.1, 1.3, 1.2]);
-    assert.match(b.page.$('gltFaults').innerHTML, /Output unstable/);
-    const c = await inApp({ calibration: field, persisted: true });
-    liveTelemetry(c.page, [0.7]);
-    assert.match(c.page.$('gltFaults').innerHTML, /Hydrostatic contact loss \/ dry warning/);
-    assert.equal(c.page.$('gltBgl').textContent, 'INVALID');
-    assert.match(c.page.$('gltFaults').innerHTML, /\+0\.319 V offset/, 'accepted zero deviation stays visible');
+  test('Sensor Diagnostics: raw voltages, CSQ and air zero', async () => {
+    const { page } = await inApp({ calibration: SITE_CAL({ airZeroVoltageV: 0.812 }), persisted: true });
+    telemetry(page, { level_voltage_v: 1.5, temperature_voltage_v: 0.743, signal_csq: 20, air_zero_v: 0.812 });
+    assert.equal(page.$('dLevelV').textContent, '1.500 V');
+    assert.equal(page.$('dTempV').textContent, '0.743 V');
+    assert.equal(page.$('dCsq').textContent, '20 (-73 dBm)');
+    assert.equal(page.$('dAirZero').textContent, '0.812 V saved · controller 0.812 V');
+    assert.match(page.$('diagSummary').textContent, /Level 1\.500 V · Temp 0\.743 V · CSQ 20 · Air zero 0\.812 V/);
+  });
+});
+
+// ─── Site Calibration tab ────────────────────────────────────────────────────
+
+describe('Site Calibration — Step 1 Air Calibration', () => {
+  test('saves the live voltage through the app, then sends AIR_CAL and shows the ACK', async () => {
+    const { page, parent } = await inApp({ calibration: FACTORY(), persisted: false });
+    telemetry(page, { level_voltage_v: 0.81 });
+    assert.equal(page.$('calLiveV').textContent, '0.810 V');
+    page.$('calAirRun').click();
+    await flush();
+    const air = parent.pendingRequest('airCal');
+    assert.equal(air.targetOrigin, APP);
+    assert.equal(air.message.siteKey, SITE);
+    assert.deepEqual(air.message.calibration, { airZeroVoltageV: 0.81, levelStatus: 'ok' });
+    respond(parent, page, air, { siteKey: SITE, persisted: true, canEdit: true, history: [], calibration: { ...FACTORY(), airZeroVoltageV: 0.81, airCalibratedAt: '2026-12-15T09:00:00.000Z', calibrationStatus: 'VALID' } });
+    await flush();
+    const cmd = parent.pendingRequest('command');
+    assert.deepEqual(cmd.message.command, { key: 'AIR_CAL', value: 0.81 });
+    respond(parent, page, cmd, { ok: true, commandId: 'c-air', payload: 'AIR_CAL=0.810' });
+    await flush();
+    assert.match(page.$('calCmdAIR_CAL').textContent, /awaiting ACK/);
+    parent.live(page, 'ack', { siteTopic: SITE, commandId: 'c-air', ack: { key: 'AIR_CAL', value: 0.81, result: 'ok', accepted: true } });
+    assert.equal(page.$('calCmdAIR_CAL').className, 'good');
+    assert.match(page.$('calAirState').textContent, /0\.810 V saved and acknowledged by the controller/);
+    assert.match(page.$('calAirZero').textContent, /^0\.810 V · captured/);
+    assert.equal(page.$('calProg1').className, 'done');
+    telemetry(page, { level_voltage_v: 0.81, air_zero_v: 0.81 });
+    assert.match(page.$('calCmdAIR_CAL').textContent, /verified/);
+    assert.equal(page.$('kBglCal').textContent, 'Air calibrated');
   });
 
-  test('water above ground: negative BGL shown with a warning badge, not clamped', async () => {
-    const { page } = await inApp({ calibration: { ...factoryDefaults(), installationDepthM: 10, calibrationStatus: 'VALID' }, persisted: true });
-    liveTelemetry(page, [FACTORY_V(12)]);
-    assert.equal(page.$('gltBgl').textContent, '-2.00 m BGL');
-    assert.equal(page.$('gltBglBadge').classList.contains('hidden'), false);
-    assert.match(page.$('gltBglBadge').textContent, /above ground level by 2\.00 m/);
+  test('refused on a sensor fault: "Connect sensor in open air before running Air Calibration."', async () => {
+    for (const o of [{ level_status: 'under_range', level_voltage_v: 0.2 }, { level_status: 'ok', level_voltage_v: 2.8 }]) {
+      const { page, parent } = await inApp();
+      telemetry(page, o);
+      const n = parent.requests.length;
+      page.$('calAirRun').click();
+      await flush();
+      assert.equal(parent.requests.length, n, 'nothing sent');
+      assert.match(page.$('calAirState').textContent, /Connect sensor in open air before running Air Calibration\./);
+    }
   });
 
-  test('GRAY again when the live link to the backend drops, or the controller goes offline', async () => {
-    const { page, parent } = await inApp({ calibration: { ...factoryDefaults(), calibrationStatus: 'VALID' }, persisted: true });
-    liveTelemetry(page, [FACTORY_V(30)]);
-    assert.equal(page.$('gltIndicator').textContent, 'Calibration valid');
-    parent.live(page, 'status', { siteTopic: SITE, status: 'offline', retained: false });
-    assert.equal(page.$('gltIndicator').className, 'sensor-ind gray');
-    parent.live(page, 'status', { siteTopic: SITE, status: 'online', retained: false });
-    assert.equal(page.$('gltIndicator').textContent, 'Calibration valid');
-    parent.live(page, 'link', { connected: false });
-    page.advance(5000);
-    assert.equal(page.$('gltIndicator').className, 'sensor-ind gray');
-    assert.equal(page.$('gltBgl').textContent, '—');
+  test('refused without a fresh reading', async () => {
+    const { page, parent } = await inApp();
+    const n = parent.requests.length;
+    page.$('calAirRun').click();
+    await flush();
+    assert.equal(parent.requests.length, n);
+    assert.match(page.$('calAirState').textContent, /No fresh live reading/);
+  });
+
+  test('a server refusal (409 SENSOR_FAULT) is shown and nothing is sent to the controller', async () => {
+    const { page, parent } = await inApp();
+    telemetry(page, { level_voltage_v: 0.8 });
+    page.$('calAirRun').click();
+    await flush();
+    respond(parent, page, parent.pendingRequest('airCal'), { code: 'SENSOR_FAULT', message: 'Connect sensor in open air before running Air Calibration.' }, { ok: false, status: 409 });
+    await flush();
+    assert.match(page.$('calAirState').textContent, /^Not saved: Connect sensor in open air/);
+    assert.equal(parent.pendingRequest('command'), undefined);
+  });
+});
+
+describe('Site Calibration — Step 2 Site Dimensions & Correction', () => {
+  test('live formula preview, then Save & Send: PUT through the app, then WIRE, CASING, CORRECTION in turn', async () => {
+    const { page, parent } = await inApp({ calibration: SITE_CAL({ wireLengthM: 50, casingHeightM: 0, correctionM: 0 }), persisted: true });
+    assert.equal(page.$('calWire').value, '50.00', 'prefilled from the saved calibration');
+    telemetry(page, { level_voltage_v: 1.5 });
+    type(page, 'calWire', '52');
+    type(page, 'calCasing', '0.6');
+    type(page, 'calCorr', '-0.2');
+    assert.equal(page.$('calSensorDepth').textContent, '52.00 − 0.60 = 51.40 m');
+    assert.equal(page.$('calPreviewDepth').textContent, '30.00 m');
+    assert.equal(page.$('calPreviewBgl').textContent, '21.20 m BGL');
+    assert.equal(page.$('calDimErrors').classList.contains('hidden'), true);
+
+    page.$('calSave').click();
+    await flush();
+    const save = parent.pendingRequest('save');
+    assert.deepEqual(save.message.calibration, { wireLengthM: 52, casingHeightM: 0.6, correctionM: -0.2 });
+    respond(parent, page, save, { siteKey: SITE, persisted: true, canEdit: true, history: [{ action: 'save' }], calibration: SITE_CAL({ correctionM: -0.2 }) });
+    await flush();
+    const sent = [];
+    for (const [key, value] of [['WIRE', 52], ['CASING', 0.6], ['CORRECTION', -0.2]]) {
+      const cmd = parent.pendingRequest('command');
+      assert.ok(cmd, `${key} sent`);
+      assert.deepEqual(cmd.message.command, { key, value });
+      respond(parent, page, cmd, { ok: true, commandId: `c-${key}`, payload: `${key}=${value.toFixed(3)}` });
+      await flush();
+      sent.push(key);
+    }
+    assert.deepEqual(sent, ['WIRE', 'CASING', 'CORRECTION']);
+    for (const [key, value] of [['WIRE', 52], ['CASING', 0.6], ['CORRECTION', -0.2]]) {
+      parent.live(page, 'ack', { siteTopic: SITE, commandId: `c-${key}`, ack: { key, value, result: 'ok', accepted: true } });
+    }
+    assert.match(page.$('calSaveState').textContent, /acknowledged by the controller: wire 52\.000 m, casing 0\.600 m, correction −0\.200 m/);
+    assert.equal(page.$('calProg2').className, 'done');
+    assert.equal(page.$('kBgl').textContent, '21.20 m', 'the live card follows the saved calibration');
+  });
+
+  test('invalid dimensions are refused before anything is sent', async () => {
+    const { page, parent } = await inApp();
+    type(page, 'calWire', '5');
+    type(page, 'calCasing', '5');
+    assert.equal(page.$('calDimErrors').classList.contains('hidden'), false);
+    const n = parent.requests.length;
+    page.$('calSave').click();
+    await flush();
+    assert.equal(parent.requests.length, n);
+    assert.match(page.$('calSaveState').textContent, /^Not saved:/);
+    type(page, 'calWire', '');
+    assert.equal(page.$('calSensorDepth').textContent, '—');
+  });
+
+  test('a controller rejection is shown next to the saved values', async () => {
+    const { page, parent } = await inApp();
+    type(page, 'calWire', '40');
+    page.$('calSave').click();
+    await flush();
+    respond(parent, page, parent.pendingRequest('save'), { siteKey: SITE, persisted: true, history: [{ action: 'save' }], calibration: { ...FACTORY(), wireLengthM: 40 } });
+    await flush();
+    respond(parent, page, parent.pendingRequest('command'), { ok: true, commandId: 'w1' });
+    await flush();
+    parent.live(page, 'ack', { siteTopic: SITE, commandId: 'w1', ack: { key: 'WIRE', value: 40, result: 'rejected', accepted: false, reason: 'busy' } });
+    assert.match(page.$('calSaveState').textContent, /Saved in SpaceIoT\. Controller WIRE: Rejected by the controller: busy\./);
+    assert.equal(page.$('calCmdWIRE').className, 'bad');
+  });
+
+  test('Reset to Factory: restore through the app, then AIR_CAL 0.500 and CORRECTION 0 to the controller', async () => {
+    const { page, parent } = await inApp({ calibration: SITE_CAL(), persisted: true });
+    page.$('calReset').click();
+    await flush();
+    const restore = parent.pendingRequest('restore');
+    assert.equal(restore.message.siteKey, SITE);
+    assert.equal(restore.message.calibration, undefined);
+    respond(parent, page, restore, { siteKey: SITE, persisted: true, history: [], calibration: { ...FACTORY(), wireLengthM: 52, casingHeightM: 0.6 } });
+    await flush();
+    const a = parent.pendingRequest('command');
+    assert.deepEqual(a.message.command, { key: 'AIR_CAL', value: 0.5 });
+    respond(parent, page, a, { ok: true, commandId: 'r1' });
+    await flush();
+    assert.deepEqual(parent.pendingRequest('command').message.command, { key: 'CORRECTION', value: 0 });
+    assert.equal(page.$('calWire').value, '52.00', 'wire length and casing are kept');
+    assert.equal(page.$('calCorr').value, '0.00');
+  });
+
+  test('operators: every calibration action is disabled (the API refuses them anyway)', async () => {
+    const { page } = await inApp({ canEdit: false, canCommand: false });
+    for (const id of ['calAirRun', 'calSave', 'calReset']) {
+      assert.equal(page.$(id).disabled, true, id);
+      assert.match(page.$(id).title, /engineers and administrators/);
+    }
   });
 });
 
@@ -188,32 +395,24 @@ describe('postMessage channel — dashboard side', () => {
     const page = loadDashboard({ parent });
     assert.deepEqual(parent.posted[0], { message: { channel: CH, v: 1, type: 'ready' }, targetOrigin: '*' });
     assert.equal(parent.requests.length, 0, 'no request before the app says hello');
-    parent.reply(page, { channel: CH, v: 1, type: 'hello', canEdit: true });
+    parent.reply(page, { channel: CH, v: 1, type: 'hello', canEdit: true, canCommand: true });
     await flush();
     parent.answer(page, 'status', { broker: { configured: true, connected: true, state: 'connected', prefix: PREFIX }, sites: [{ siteTopic: SITE, siteId: 'bw3', status: 'online' }] });
     await flush();
     const load = parent.pendingRequest('load');
     assert.equal(load.targetOrigin, APP, 'requests go only to the pinned app origin');
     assert.deepEqual(Object.keys(load.message).sort(), ['action', 'channel', 'requestId', 'siteKey', 'type', 'v']);
-    assert.equal(load.message.action, 'load');
-    assert.equal(load.message.siteKey, SITE);
-    parent.reply(page, { channel: CH, v: 1, type: 'response', requestId: load.message.requestId, action: 'load', ok: true, status: 200,
-      data: { siteKey: SITE, persisted: true, canEdit: true, calibration: { ...factoryDefaults(), activeProfile: 'field', actualZeroV: 0.82, actualSpanV: 1.5, spanReferenceHeadM: 20, calibrationOffsetV: 0.319, calibrationGain: 29.4118, calibrationStatus: 'VALID', lastCalibrationDate: '2026-12-13T10:00:00.000Z', calibratedBy: 'Eng' } } });
+    respond(parent, page, load, { siteKey: SITE, persisted: true, canEdit: true, history: [{ action: 'save' }], calibration: SITE_CAL({ airZeroVoltageV: 0.81 }) });
     await flush();
-    assert.equal(page.$('gltpZero').textContent, '0.820 V');
-    assert.equal(page.$('gltpSpan').textContent, '1.500 V');
-    assert.equal(page.$('gltpOffset').textContent, '+0.319 V');
-    assert.equal(page.$('gltpGain').textContent, '29.4118 m/V');
-    assert.equal(page.$('gltpStatus').textContent, 'VALID');
-    assert.equal(page.$('gltpFactoryZero').textContent, '0.501 V');
-    assert.equal(page.$('gltpFactoryFs').textContent, '2.500 V');
-    assert.equal(page.$('gltProfileField').className, 'active');
-    assert.equal(page.$('gltBridgeState').textContent, 'Saved calibration loaded');
-    const js = dashboardHtml();
-    assert.doesNotMatch(js.slice(js.indexOf('<script>')), /localStorage\.setItem\([^)]*glt|Authorization|Bearer|getAccessToken/, 'no token, no storage of calibration');
+    assert.equal(page.$('calBridgeState').textContent, 'Calibrated');
+    assert.match(page.$('calAirZero').textContent, /^0\.810 V · captured/);
+    assert.equal(page.$('calWire').value, '52.00');
+    assert.equal(page.$('calCasing').value, '0.60');
+    assert.equal(page.$('calCorr').value, '0.15');
+    assert.match(page.$('calMeta').textContent, /BGL = \(Wire − Casing\) − Water depth \+ Correction/);
   });
 
-  test('ignores messages that are not from its parent, from another origin, or off-channel', async () => {
+  test('ignores messages that are not from its parent, from another origin, or off-channel; standalone says so', async () => {
     const parent = fakeParent(APP);
     const page = loadDashboard({ parent, location: { hostname: 'iot.spaceautotech.com', search: '', origin: APP } });
     const stranger = { postMessage() {} };
@@ -224,167 +423,11 @@ describe('postMessage channel — dashboard side', () => {
     await flush();
     assert.equal(parent.requests.length, 0);
     page.advance(6000);
-    assert.match(page.$('gltBridgeState').textContent, /Not available/);
+    assert.match(page.$('calBridgeState').textContent, /Not available/);
+    assert.equal(page.$('calAirRun').disabled, true);
     parent.reply(page, { channel: CH, v: 1, type: 'hello', canEdit: true });
     await flush();
     assert.equal(parent.requests.length, 1, 'a late hello from the app still connects');
-  });
-
-  test('operators: save, restore and profile switch are disabled (the API refuses them anyway)', async () => {
-    const { page } = await inApp({ canEdit: false });
-    for (const id of ['gltW9Save', 'gltRestore', 'gltProfileFactory', 'gltProfileField']) {
-      assert.equal(page.$(id).disabled, true, id);
-      assert.match(page.$(id).title, /engineers and administrators/);
-    }
-  });
-});
-
-// ─── Wizard ──────────────────────────────────────────────────────────────────
-
-describe('10-step calibration wizard', () => {
-  const type = (page, id, value) => { page.$(id).value = String(value); page.$(id).dispatch('input'); };
-  const tick = (page, id, on = true) => { page.$(id).checked = on; page.$(id).dispatch('change'); };
-
-  test('navigation is free (non-blocking)', async () => {
-    const { page } = await inApp();
-    assert.equal(page.$('gltWz1').classList.contains('hidden'), false);
-    page.$('gltWzNav7').click();
-    assert.equal(page.$('gltWz7').classList.contains('hidden'), false);
-    assert.equal(page.$('gltWz1').classList.contains('hidden'), true);
-    assert.equal(page.$('gltWzState').textContent, 'Step 7 of 10');
-    page.$('gltWzNext').click();
-    assert.equal(page.$('gltWzState').textContent, 'Step 8 of 10');
-    page.$('gltWzBack').click(); page.$('gltWzBack').click();
-    assert.equal(page.$('gltWzState').textContent, 'Step 6 of 10');
-  });
-
-  test('Step 2 supply check: 5.00 V DC passes, 2.5 V fails', async () => {
-    const { page } = await inApp();
-    type(page, 'gltW2Supply', '5.00');
-    assert.match(page.$('gltW2Result').textContent, /5\.00 V DC is within 3–5 V DC/);
-    type(page, 'gltW2Supply', '2.5');
-    assert.match(page.$('gltW2Result').textContent, /outside 3–5 V DC/);
-  });
-
-  test('Step 4: stable capture, and a 0.82 V zero shows the +0.319 V factory-deviation warning', async () => {
-    const { page } = await inApp();
-    liveTelemetry(page, [0.82, 0.821, 0.82, 0.819, 0.82]);
-    page.$('gltW4Capture').click();
-    assert.equal(page.$('gltW4Zero').value, '0.820');
-    assert.match(page.$('gltW4State').textContent, /Captured zero V0 = 0\.820 V \(mean of 5 samples/);
-    assert.equal(page.$('gltW4Deviation').classList.contains('hidden'), false);
-    assert.match(page.$('gltW4DeviationText').textContent, /0\.820 V does not match factory zero 0\.501 V \(\+0\.319 V offset\)/);
-  });
-
-  test('Step 4 refuses to capture an unstable zero', async () => {
-    const { page } = await inApp();
-    liveTelemetry(page, [0.8, 0.9, 0.8, 0.9, 0.85]);
-    page.$('gltW4Capture').click();
-    assert.equal(page.$('gltW4Zero').value, '');
-    assert.match(page.$('gltW4State').textContent, /unstable/);
-  });
-
-  test('Step 5 gates Step 6: span capture is blocked without a valid H1', async () => {
-    const { page } = await inApp();
-    assert.equal(page.$('gltW6Capture').disabled, true);
-    assert.match(page.$('gltW6State').textContent, /blocked until a valid reference head/);
-    type(page, 'gltW5Head', '0');
-    assert.equal(page.$('gltW6Capture').disabled, true);
-    type(page, 'gltW5Head', '75');
-    assert.equal(page.$('gltW6Capture').disabled, true);
-    type(page, 'gltW5Head', '20');
-    assert.equal(page.$('gltW6Capture').disabled, false);
-  });
-
-  test('Steps 7–10: coefficients, validation, confirmed save through the app, report', async () => {
-    const { page, parent } = await inApp();
-    liveTelemetry(page, [1.16, 1.16, 1.16]);
-    type(page, 'gltW4Zero', '0.82');
-    type(page, 'gltW5Head', '20');
-    type(page, 'gltW6Span', '1.5');
-    type(page, 'gltW7Cable', '55');
-    assert.equal(page.$('gltW7Offset').textContent, '+0.319 V');
-    assert.equal(page.$('gltW7Gain').textContent, '29.4118 m/V');
-    assert.equal(page.$('gltW7Head').textContent, '10.00 m');
-    assert.equal(page.$('gltW7Preview').textContent, '40.00 m BGL');
-
-    page.$('gltWzNav8').click();
-    assert.match(page.$('gltW8Results').innerHTML, /Confirm that the sensor was in open air/);
-
-    // Save without the deviation acknowledgement and the operator confirmation: refused locally.
-    const before = parent.requests.length;
-    page.$('gltW9Save').click();
-    await flush();
-    assert.equal(parent.requests.length, before, 'nothing sent');
-    assert.match(page.$('gltW9Errors').innerHTML, /Tick the operator confirmation/);
-    assert.match(page.$('gltW9Errors').innerHTML, /deviates from factory zero/);
-
-    tick(page, 'gltW4Ack');
-    tick(page, 'gltW9Confirm');
-    page.$('gltWzNav8').click();
-    assert.match(page.$('gltW8Results').innerHTML, /All calibration checks passed/);
-    page.$('gltW9Save').click();
-    await flush();
-    const save = parent.requests.at(-1);
-    assert.equal(save.message.action, 'save');
-    assert.equal(save.targetOrigin, APP);
-    assert.deepEqual(save.message.calibration, {
-      activeProfile: 'field', actualZeroV: 0.82, actualSpanV: 1.5, spanReferenceHeadM: 20, installationDepthM: 50, cableLengthM: 55, notes: '', zeroDeviationAcknowledged: true,
-    });
-    const saved = { ...factoryDefaults(), ...save.message.calibration, calibrationOffsetV: 0.319, calibrationGain: 20 / 0.68, calibrationStatus: 'VALID', lastCalibrationDate: '2026-12-13T10:00:00.000Z', calibratedBy: 'Eng' };
-    delete saved.zeroDeviationAcknowledged;
-    parent.reply(page, { channel: CH, v: 1, type: 'response', requestId: save.message.requestId, action: 'save', ok: true, status: 200,
-      data: { siteKey: SITE, persisted: true, canEdit: true, calibration: saved, reportText: 'GLT500T SENSOR CALIBRATION REPORT\nSite: spaceauto/gw/bw3' } });
-    await flush();
-    assert.equal(page.$('gltW9State').textContent, 'Saved · VALID');
-    assert.equal(page.$('gltWzState').textContent, 'Step 10 of 10');
-    assert.match(page.$('gltReport').textContent, /GLT500T SENSOR CALIBRATION REPORT/);
-    assert.equal(page.$('gltpStatus').textContent, 'VALID');
-    assert.equal(page.$('gltIndicator').className, 'sensor-ind green');
-    assert.equal(page.$('gltBgl').textContent, '40.00 m BGL');
-  });
-
-  test('a server refusal is shown, not hidden', async () => {
-    const { page, parent } = await inApp();
-    page.$('gltW4Zero').value = '0.5'; page.$('gltW4Zero').dispatch('input');
-    page.$('gltW5Head').value = '20'; page.$('gltW5Head').dispatch('input');
-    page.$('gltW6Span').value = '1.2'; page.$('gltW6Span').dispatch('input');
-    page.$('gltW9Confirm').checked = true;
-    page.$('gltW9Save').click();
-    await flush();
-    const save = parent.requests.at(-1);
-    parent.reply(page, { channel: CH, v: 1, type: 'response', requestId: save.message.requestId, action: 'save', ok: false, status: 403, data: { code: 'FORBIDDEN', error: 'Insufficient permissions', message: 'Only engineers and administrators can change sensor calibration.' } });
-    await flush();
-    assert.equal(page.$('gltW9State').textContent, 'Not saved');
-    assert.match(page.$('gltW9Errors').innerHTML, /Only engineers and administrators/);
-  });
-
-  test('pressing Factory on an unverified factory profile saves it as verified; a verified one is left alone', async () => {
-    const { page, parent } = await inApp({ calibration: { ...factoryDefaults(), installationDepthM: 42, cableLengthM: 60 }, persisted: true });
-    const n = parent.requests.length;
-    page.$('gltProfileFactory').onclick();
-    await flush();
-    const save = parent.requests.at(-1);
-    assert.equal(parent.requests.length, n + 1);
-    assert.equal(save.message.action, 'save');
-    assert.deepEqual(save.message.calibration, { activeProfile: 'factory', installationDepthM: 42, cableLengthM: 60, notes: '' });
-    const verified = await inApp({ calibration: { ...factoryDefaults(), calibrationStatus: 'VALID' }, persisted: true });
-    const m = verified.parent.requests.length;
-    verified.page.$('gltProfileFactory').onclick();
-    await flush();
-    assert.equal(verified.parent.requests.length, m, 'no request');
-  });
-
-  test('restore factory asks first, then calls the app; there is no device-sync command (v2.0.1 has only WIRE / CORRECTION)', async () => {
-    const { page, parent } = await inApp({ calibration: { ...factoryDefaults(), activeProfile: 'field', actualZeroV: 0.6, actualSpanV: 1.4, spanReferenceHeadM: 20, calibrationStatus: 'VALID' }, persisted: true });
-    page.$('gltRestore').onclick();
-    await flush();
-    const restore = parent.requests.at(-1);
-    assert.equal(restore.message.action, 'restore');
-    assert.equal(restore.message.siteKey, SITE);
-    assert.equal(restore.message.calibration, undefined);
-    assert.equal(page.run("document.getElementById('gltSync')"), null);
-    assert.doesNotMatch(dashboardHtml(), /GLT500T_CAL=/);
   });
 });
 
@@ -394,20 +437,34 @@ describe('postMessage channel — SCADA wrapper (lib/groundCalibrationBridge.ts)
   const B = await import('../src/lib/groundCalibrationBridge.ts');
   const req = (o = {}) => ({ channel: B.BRIDGE_CHANNEL, v: 1, type: 'request', requestId: 'r1_x', action: 'load', siteKey: SITE, ...o });
 
-  test('schema: only exact, typed messages are accepted', () => {
+  test('schema: save carries the three dimensions, airCal the air zero; old two-point fields are refused', () => {
     assert.deepEqual(B.parseBridgeMessage({ channel: B.BRIDGE_CHANNEL, v: 1, type: 'ready' }), { type: 'ready' });
     assert.deepEqual(B.parseBridgeMessage(req()), { type: 'request', requestId: 'r1_x', action: 'load', siteKey: SITE });
     const bad = [
       null, 'x', [], req({ channel: 'x' }), req({ v: 2 }), req({ type: 'hello' }), req({ action: 'delete' }), req({ requestId: 'a b' }),
       req({ siteKey: '../etc' }), req({ siteKey: 'a/#' }), req({ extra: 1 }), req({ calibration: {} }),
-      req({ action: 'save', calibration: { actualZeroV: '0.8' } }), req({ action: 'save', calibration: { token: 'x' } }),
-      req({ action: 'save', calibration: { activeProfile: 'mixed' } }), req({ action: 'save', calibration: { notes: 'x'.repeat(1001) } }),
-      req({ action: 'save', calibration: { actualZeroV: Infinity } }), req({ action: 'save', calibration: { notes: 'x'.repeat(9000) } }),
+      req({ action: 'save', calibration: { wireLengthM: '52' } }), req({ action: 'save', calibration: { token: 'x' } }),
+      req({ action: 'save', calibration: { actualZeroV: 0.8 } }), req({ action: 'save', calibration: { activeProfile: 'field' } }),
+      req({ action: 'save', calibration: { notes: 'x'.repeat(1001) } }), req({ action: 'save', calibration: { correctionM: Infinity } }),
+      req({ action: 'save', calibration: { airZeroVoltageV: 0.8 } }), req({ action: 'airCal', calibration: { wireLengthM: 52 } }),
+      req({ action: 'airCal', calibration: { airZeroVoltageV: null } }), req({ action: 'airCal', calibration: { airZeroVoltageV: 0.8, levelStatus: 'x'.repeat(25) } }),
+      req({ action: 'airCal', calibration: { airZeroVoltageV: 0.8 }, command: { key: 'AIR_CAL', value: 0.8 } }),
       { channel: B.BRIDGE_CHANNEL, v: 1, type: 'ready', x: 1 },
     ];
     for (const m of bad) assert.equal(B.parseBridgeMessage(m), null, JSON.stringify(m)?.slice(0, 80));
-    const ok = B.parseBridgeMessage(req({ action: 'save', calibration: { activeProfile: 'field', actualZeroV: 0.82, actualSpanV: 1.5, spanReferenceHeadM: 20, installationDepthM: 50, cableLengthM: 55, notes: 'n', zeroDeviationAcknowledged: true } }));
-    assert.equal(ok.calibration.actualZeroV, 0.82);
+    assert.deepEqual(B.parseBridgeMessage(req({ action: 'save', calibration: { wireLengthM: 52, casingHeightM: 0.6, correctionM: -0.2, notes: 'n' } })).calibration,
+      { wireLengthM: 52, casingHeightM: 0.6, correctionM: -0.2, notes: 'n' });
+    assert.deepEqual(B.parseBridgeMessage(req({ action: 'airCal', calibration: { airZeroVoltageV: 0.81, levelStatus: 'ok' } })).calibration, { airZeroVoltageV: 0.81, levelStatus: 'ok' });
+  });
+
+  test('commands: AIR_CAL, WIRE, CASING and a signed CORRECTION, each within the firmware limits', () => {
+    const cmd = (key, value) => B.parseBridgeMessage(req({ action: 'command', command: { key, value } }));
+    for (const [k, v] of [['AIR_CAL', 0.81], ['WIRE', 52], ['CASING', 0], ['CASING', 0.6], ['CORRECTION', -0.2], ['CORRECTION', 0.15]]) {
+      assert.deepEqual(cmd(k, v).command, { key: k, value: v }, `${k}=${v}`);
+    }
+    for (const [k, v] of [['AIR_CAL', 0.2], ['AIR_CAL', 2], ['CASING', 21], ['CASING', -1], ['CORRECTION', 61], ['CORRECTION', -61], ['WIRE', 0], ['GLT500T_CAL', 1]]) {
+      assert.equal(cmd(k, v), null, `${k}=${v}`);
+    }
   });
 
   function harness({ role = true } = {}) {
@@ -417,9 +474,13 @@ describe('postMessage channel — SCADA wrapper (lib/groundCalibrationBridge.ts)
       getFrameWindow: () => frame,
       apiFetch: async (url, init) => {
         calls.push({ url, init });
-        return { status: 200, json: async () => ({ siteKey: SITE, persisted: false, calibration: { activeProfile: 'factory' }, canEdit: role, token: 'SECRET', user: { email: 'x' } }) };
+        return { status: 200, json: async () => ({ siteKey: SITE, persisted: false, calibration: { airZeroVoltageV: 0.5 }, canEdit: role, token: 'SECRET', user: { email: 'x' } }) };
       },
-      endpoints: { calibration: (k) => `https://api.example/api/ground-monitoring/calibration/${encodeURIComponent(k)}`, restore: (k) => `https://api.example/api/ground-monitoring/calibration/${encodeURIComponent(k)}/restore-factory` },
+      endpoints: {
+        calibration: (k) => `https://api.example/api/ground-monitoring/calibration/${encodeURIComponent(k)}`,
+        restore: (k) => `https://api.example/api/ground-monitoring/calibration/${encodeURIComponent(k)}/restore-factory`,
+        airCalibration: (k) => `https://api.example/api/ground-monitoring/calibration/${encodeURIComponent(k)}/air-calibration`,
+      },
       canEdit: () => role,
     });
     return { frame, calls, bridge };
@@ -436,21 +497,20 @@ describe('postMessage channel — SCADA wrapper (lib/groundCalibrationBridge.ts)
     assert.deepEqual(frame.posted.at(-1), { m: { channel: B.BRIDGE_CHANNEL, v: 1, type: 'hello', canEdit: true, canCommand: false }, o: '*' });
   });
 
-  test('load / save / restore map to GET / PUT / POST via apiFetch; replies carry only API data', async () => {
+  test('load / save / airCal / restore map to GET / PUT / POST / POST via apiFetch; replies carry only API data', async () => {
     const { frame, calls, bridge } = harness();
     bridge.onMessage({ source: frame, origin: 'null', data: req() });
-    bridge.onMessage({ source: frame, origin: 'null', data: req({ requestId: 'r2', action: 'save', calibration: { activeProfile: 'factory', installationDepthM: 40, cableLengthM: 50 } }) });
-    bridge.onMessage({ source: frame, origin: 'null', data: req({ requestId: 'r3', action: 'restore' }) });
+    bridge.onMessage({ source: frame, origin: 'null', data: req({ requestId: 'r2', action: 'save', calibration: { wireLengthM: 52, casingHeightM: 0.6, correctionM: -0.2 } }) });
+    bridge.onMessage({ source: frame, origin: 'null', data: req({ requestId: 'r3', action: 'airCal', calibration: { airZeroVoltageV: 0.81, levelStatus: 'ok' } }) });
+    bridge.onMessage({ source: frame, origin: 'null', data: req({ requestId: 'r4', action: 'restore' }) });
     await flush();
-    assert.deepEqual(calls.map((c) => [c.init.method, c.url]), [
-      ['GET', 'https://api.example/api/ground-monitoring/calibration/capuf%2Fglt500t%2Fbw3'],
-      ['PUT', 'https://api.example/api/ground-monitoring/calibration/capuf%2Fglt500t%2Fbw3'],
-      ['POST', 'https://api.example/api/ground-monitoring/calibration/capuf%2Fglt500t%2Fbw3/restore-factory'],
-    ]);
-    assert.deepEqual(JSON.parse(calls[1].init.body), { activeProfile: 'factory', installationDepthM: 40, cableLengthM: 50 });
+    const base = 'https://api.example/api/ground-monitoring/calibration/capuf%2Fglt500t%2Fbw3';
+    assert.deepEqual(calls.map((c) => [c.init.method, c.url]), [['GET', base], ['PUT', base], ['POST', `${base}/air-calibration`], ['POST', `${base}/restore-factory`]]);
+    assert.deepEqual(JSON.parse(calls[1].init.body), { wireLengthM: 52, casingHeightM: 0.6, correctionM: -0.2 });
+    assert.deepEqual(JSON.parse(calls[2].init.body), { airZeroVoltageV: 0.81, levelStatus: 'ok' });
     for (const c of calls) assert.equal(c.init.headers?.Authorization, undefined, 'apiFetch adds the token, not the bridge');
     const replies = frame.posted.filter((p) => p.m.type === 'response');
-    assert.equal(replies.length, 3);
+    assert.equal(replies.length, 4);
     for (const r of replies) {
       assert.equal(r.m.ok, true);
       assert.equal(r.m.data.token, undefined);
@@ -464,9 +524,11 @@ describe('postMessage channel — SCADA wrapper (lib/groundCalibrationBridge.ts)
     assert.match(page, /createGroundMonitoringBridge\(/);
     assert.match(page, /apiFetch\(input, init\)/);
     assert.match(page, /API_ENDPOINTS\.GROUND_CALIBRATION/);
+    assert.match(page, /airCalibration: API_ENDPOINTS\.GROUND_CALIBRATION_AIR/);
     assert.match(page, /window\.addEventListener\('message'/);
     assert.match(page, /const GROUND_MONITORING_SANDBOX = 'allow-scripts allow-forms allow-modals allow-downloads';/);
     assert.doesNotMatch(page, /['"`][^'"`\n]*allow-same-origin/);
+    assert.match(src('../src/lib/config.ts'), /GROUND_CALIBRATION_AIR: \(siteKey: string\) => `\$\{API_BASE_URL\}\/api\/ground-monitoring\/calibration\/\$\{encodeURIComponent\(siteKey\)\}\/air-calibration`/);
     const code = (page + src('../src/lib/groundCalibrationBridge.ts')).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
     assert.doesNotMatch(code, /getAccessToken|localStorage|Bearer|Authorization/, 'no token handling outside apiFetch');
   });

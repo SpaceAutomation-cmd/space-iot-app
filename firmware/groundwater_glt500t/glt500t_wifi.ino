@@ -4,22 +4,23 @@
 // (backend/src/services/groundMonitoringMqttService.ts, docs/ground-monitoring-broker-migration.md):
 //   {prefix}/{siteId}                   telemetry JSON, every PUBLISH_INTERVAL_S (not retained)
 //   {prefix}/{siteId}/status            "online" (retained, on connect) / "offline" (retained LWT)
-//   {prefix}/{siteId}/calibration/cmd   WIRE=<m> | CORRECTION=<m> | GLT500T_CAL={json}  (subscribed)
+//   {prefix}/{siteId}/calibration/cmd   AIR_CAL[=<V>] | WIRE=<m> | CASING=<m> | CORRECTION=<+/-m> | {json}  (subscribed)
 //   {prefix}/{siteId}/calibration/ack   {"key","value","result","reason"?,"cal_count"}
 //
 // Hardware:
 //   ADS1115 (I2C 0x48) A0  <- GLT500T yellow wire (0.5-2.5 V), green wire -> GND
 //   Temperature (optional): TEMP_SOURCE_GPIO34 (ESP32 ADC1) or TEMP_SOURCE_ADS_A1
 //
-// Level maths: glt500t_calibration.h (factory or verified field profile kept in NVS), so the
-// controller and the dashboard compute the same head. Water level below ground:
-//   water_level_bgl_m = wire_length_m - (depth_m - correction_m)
-//   wire_length_m  cable length from ground level down to the sensor                     (WIRE)
-//   correction_m   correction subtracted from the measured water column                 (CORRECTION)
-//   depth_m        water column above the sensor (head from the GLT500T)
-// Identical to the 4G controller firmware v2.0.1, so Wi-Fi and 4G sites report the same BGL for
-// the same wire, correction and probe reading on one dashboard.
-// WIRE and CORRECTION are stored in NVS (Preferences namespace "gwctl") and survive reboots.
+// Level maths: glt500t_calibration.h, the same formula as the SCADA dashboard and the API:
+//   water_depth_m     = max(0, ((level_voltage_v - air_zero_v) / 2.0) * 60)
+//   water_level_bgl_m = (wire_length_m - casing_height_m) - water_depth_m + correction_m
+//   air_zero_v       sensor output in open air                          (AIR_CAL, Step 1 in SCADA)
+//   wire_length_m    wire from the top of the casing down to the probe   (WIRE)
+//   casing_height_m  casing height above ground level                    (CASING)
+//   correction_m     signed fine-tuning offset                           (CORRECTION)
+// All four are stored in NVS (Preferences namespace "glt500t") and survive reboots. A level voltage
+// outside 0.35-2.6 V (sensor unplugged / floating input) is reported as level_status under_range /
+// over_range and no water level is published.
 //
 // Libraries: PubSubClient (Nick O'Leary), Adafruit ADS1X15 (2.x), ESP32 Arduino core 2.x / 3.x.
 // Every REPLACE_WITH_* value below must be set before the sketch compiles (static_assert).
@@ -47,7 +48,7 @@
 // from https://letsencrypt.org/certificates/ . The connection is refused if it does not match.
 static constexpr char MQTT_ROOT_CA[] = "REPLACE_WITH_BROKER_ROOT_CA_PEM";
 
-#define FW_VERSION              "2.1.0-wifi"
+#define FW_VERSION              "2.2.0-wifi"
 #define PUBLISH_INTERVAL_S      60
 #define SAMPLE_INTERVAL_MS      1000
 
@@ -63,13 +64,9 @@ static constexpr char MQTT_ROOT_CA[] = "REPLACE_WITH_BROKER_ROOT_CA_PEM";
 #define TEMP_V_HIGH         0.0f   // volts at TEMP_C_HIGH
 #define TEMP_C_HIGH         0.0f
 
-// WIRE / CORRECTION limits: identical to the backend (GROUND_COMMANDS).
-#define WIRE_MIN_M          0.1f
-#define WIRE_MAX_M          1000.0f
-#define CORRECTION_MIN_M    0.0f
-#define CORRECTION_MAX_M    60.0f
-#define DEFAULT_WIRE_M      glt500t::GLT500T_DEFAULT_CABLE_LENGTH_M
-#define DEFAULT_CORRECTION_M 0.0f
+// Temperature input valid band (volts): outside it the sensor is disconnected / out of range.
+#define TEMP_V_MIN_VALID    0.05f
+#define TEMP_V_MAX_VALID    3.20f
 // ==========================================================================================
 
 constexpr bool hasPlaceholder(const char *s) {
@@ -97,11 +94,9 @@ PubSubClient mqtt(tlsClient);
 Adafruit_ADS1115 ads;
 Preferences prefs;
 
-glt500t::Calibration cal;
-glt500t::RollingWindow window;
+glt500t::Calibration cal;            // air zero, wire, casing, correction (NVS "glt500t")
+glt500t::RollingWindow window;        // recent level voltages (AIR_CAL capture)
 
-float wireLengthM = DEFAULT_WIRE_M;
-float correctionM = DEFAULT_CORRECTION_M;
 uint32_t calCount = 0;
 uint32_t seq = 0;
 bool adsReady = false;
@@ -113,24 +108,26 @@ uint32_t lastMqttAttemptMs = 0;
 uint32_t mqttBackoffMs = 2000;
 char clientId[48];
 
-// ---------------------------------------------------------------- NVS: WIRE / CORRECTION ----
+// ---------------------------------------------------------------- NVS -----------------------
+// Calibration lives in glt500t_calibration.h (namespace "glt500t"); the change counter stays in "gwctl".
+// A controller upgraded from the WIRE/CORRECTION-only sketch keeps its old wire and correction once.
 void loadSettings() {
-  prefs.begin("gwctl", true);
-  float w = prefs.getFloat("wire", DEFAULT_WIRE_M);
-  float c = prefs.getFloat("corr", DEFAULT_CORRECTION_M);
+  prefs.begin("gwctl", false);
   calCount = prefs.getUInt("cal_count", 0);
+  float oldWire = prefs.getFloat("wire", NAN);
+  float oldCorr = prefs.getFloat("corr", NAN);
   prefs.end();
-  // A corrupted record falls back to the defaults instead of producing a wrong level.
-  wireLengthM = (glt500t::isNum(w) && w >= WIRE_MIN_M && w <= WIRE_MAX_M) ? w : DEFAULT_WIRE_M;
-  correctionM = (glt500t::isNum(c) && c >= CORRECTION_MIN_M && c <= CORRECTION_MAX_M) ? c : DEFAULT_CORRECTION_M;
+  if (!glt500t::load(cal)) {
+    if (glt500t::validWire(oldWire)) cal.wireLengthM = oldWire;
+    if (glt500t::validCorrection(oldCorr)) cal.correctionM = oldCorr;
+    glt500t::save(cal);
+  }
 }
 
-bool saveSetting(const char *key, float value) {
-  if (!prefs.begin("gwctl", false)) return false;
-  bool ok = prefs.putFloat(key, value) == sizeof(float);
-  if (ok) prefs.putUInt("cal_count", ++calCount);
+void bumpCalCount() {
+  if (!prefs.begin("gwctl", false)) return;
+  prefs.putUInt("cal_count", ++calCount);
   prefs.end();
-  return ok;
 }
 
 // ---------------------------------------------------------------- Sensors -------------------
@@ -154,27 +151,20 @@ float tempFromVolts(float v) {
   return TEMP_C_LOW + (v - TEMP_V_LOW) * (TEMP_C_HIGH - TEMP_C_LOW) / (TEMP_V_HIGH - TEMP_V_LOW);
 }
 
-const char *faultName(uint16_t f) {
-  using namespace glt500t;
-  if (f & FAULT_SENSOR_DISCONNECTED) return "DISCONNECTED";
-  if (f & FAULT_ADC_BELOW_LIMIT) return "ADC_LOW";
-  if (f & FAULT_ADC_ABOVE_LIMIT) return "ADC_HIGH";
-  if (f & FAULT_INVALID_CALIBRATION) return "CAL_INVALID";
-  if (f & FAULT_ZERO_SPAN_REVERSED) return "CAL_REVERSED";
-  if (f & FAULT_OUTPUT_UNSTABLE) return "UNSTABLE";
-  if (f & FAULT_OUT_OF_RANGE_PRESSURE) return "OVER_RANGE";
-  if (f & FAULT_HYDROSTATIC_CONTACT_LOSS) return "DRY";
-  if (f & FAULT_BELOW_ZERO_UNVERIFIED) return "BELOW_ZERO";
-  if (f & FAULT_NO_DATA) return "NO_DATA";
-  return "FAULT";
+const char *temperatureStatus(float v) {
+  if (!glt500t::isNum(v)) return "no_data";
+  if (v < TEMP_V_MIN_VALID) return "under_range";
+  if (v > TEMP_V_MAX_VALID) return "over_range";
+  return "ok";
 }
 
 // ---------------------------------------------------------------- MQTT ----------------------
 void publishAck(const char *key, float value, bool ok, const char *reason) {
-  char buf[200];
+  char buf[220], num[20];
+  if (glt500t::isNum(value)) snprintf(num, sizeof num, "%.3f", value); else snprintf(num, sizeof num, "null");
   if (ok) {
-    snprintf(buf, sizeof buf, "{\"key\":\"%s\",\"value\":%.3f,\"result\":\"ok\",\"cal_count\":%lu}",
-             key, value, (unsigned long)calCount);
+    snprintf(buf, sizeof buf, "{\"key\":\"%s\",\"value\":%s,\"result\":\"ok\",\"cal_count\":%lu}",
+             key, num, (unsigned long)calCount);
   } else {
     snprintf(buf, sizeof buf, "{\"key\":\"%s\",\"value\":null,\"result\":\"rejected\",\"reason\":\"%s\",\"cal_count\":%lu}",
              key, reason, (unsigned long)calCount);
@@ -182,53 +172,19 @@ void publishAck(const char *key, float value, bool ok, const char *reason) {
   mqtt.publish(TOPIC_ACK, buf, false);
 }
 
-// Strict "<number>": digits with an optional fraction, nothing else (no exponent, no junk).
-bool parseMetres(const char *s, float &out) {
-  if (!s || !*s || strlen(s) > 16) return false;
-  bool dot = false, digit = false;
-  for (const char *p = s; *p; ++p) {
-    if (*p >= '0' && *p <= '9') digit = true;
-    else if (*p == '.' && !dot) dot = true;
-    else return false;
-  }
-  if (!digit) return false;
-  out = strtof(s, nullptr);
-  return glt500t::isNum(out);
-}
-
+// AIR_CAL[=V] / WIRE / CASING / CORRECTION / {json}: applied and stored by glt500t::applyCommand, then
+// acknowledged so SCADA can confirm the controller holds the same calibration.
 void onMessage(char *topic, byte *payload, unsigned int len) {
   if (strcmp(topic, TOPIC_CMD) != 0 || len == 0 || len > 512) return;
   char msg[513];
   memcpy(msg, payload, len);
   msg[len] = '\0';
-
-  if (strncmp(msg, "GLT500T_CAL=", 12) == 0) {      // two-point calibration (header API)
-    bool ok = glt500t::handleCommand(msg, cal);
-    if (ok) { prefs.begin("gwctl", false); prefs.putUInt("cal_count", ++calCount); prefs.end(); }
-    publishAck("GLT500T_CAL", 0, ok, ok ? "" : "invalid calibration");
-    return;
-  }
-
-  const char *eq = strchr(msg, '=');
-  if (!eq) return;
-  String key = String(msg).substring(0, eq - msg);
-  key.trim();
-  key.toUpperCase();
-  float v;
-  if (key == "WIRE") {
-    if (!parseMetres(eq + 1, v)) { publishAck("WIRE", 0, false, "not a number"); return; }
-    if (v < WIRE_MIN_M || v > WIRE_MAX_M) { publishAck("WIRE", 0, false, "out of range 0.1-1000"); return; }
-    if (!saveSetting("wire", v)) { publishAck("WIRE", 0, false, "nvs write failed"); return; }
-    wireLengthM = v;
-    publishAck("WIRE", v, true, "");
-  } else if (key == "CORRECTION") {
-    if (!parseMetres(eq + 1, v)) { publishAck("CORRECTION", 0, false, "not a number"); return; }
-    if (v < CORRECTION_MIN_M || v > CORRECTION_MAX_M) { publishAck("CORRECTION", 0, false, "out of range 0-60"); return; }
-    if (!saveSetting("corr", v)) { publishAck("CORRECTION", 0, false, "nvs write failed"); return; }
-    correctionM = v;
-    publishAck("CORRECTION", v, true, "");
-  }
-  // Anything else is ignored: the backend only ever sends WIRE / CORRECTION.
+  float liveV = window.mean();
+  glt500t::CommandResult r = glt500t::applyCommand(msg, cal, liveV, glt500t::levelStatusFromVoltage(liveV));
+  if (!r.handled) return;                           // not a calibration command: ignored
+  if (r.ok) bumpCalCount();
+  publishAck(r.key, r.value, r.ok, r.reason);
+  if (r.ok) lastPublishMs = 0;                      // publish fresh telemetry with the new values
 }
 
 void ensureWifi() {
@@ -257,7 +213,7 @@ void ensureMqtt() {
 // ---------------------------------------------------------------- Telemetry -----------------
 void publishTelemetry() {
   uint32_t now = millis();
-  glt500t::Reading r = glt500t::evaluate(lastLevelV, cal, window, true, now);
+  glt500t::Reading r = glt500t::evaluate(lastLevelV, cal);
 
   char num[24];
   String json = "{";
@@ -270,22 +226,24 @@ void publishTelemetry() {
     json += "\""; json += k; json += "\":\""; json += v; json += "\",";
   };
   if (r.valid) {
-    addNum("water_level_bgl_m", wireLengthM - (r.headM - correctionM), 3);   // = firmware v2.0.1
-    addNum("depth_m", r.headM, 3);
+    addNum("water_level_bgl_m", r.bglM, 3);   // (wire - casing) - water depth + correction
+    addNum("depth_m", r.waterDepthM, 3);
   }
   addNum("level_voltage_v", lastLevelV, 4);
 #if TEMP_SOURCE != TEMP_SOURCE_NONE
-  float tempC = tempFromVolts(lastTempV);
-  addNum("temperature_c", tempC, 2);
+  const char *tStatus = temperatureStatus(lastTempV);
+  if (strcmp(tStatus, "ok") == 0) addNum("temperature_c", tempFromVolts(lastTempV), 2);
   addNum("temperature_voltage_v", lastTempV, 4);
-  addStr("temperature_status", glt500t::isNum(tempC) ? "OK" : "NO_DATA");
+  addStr("temperature_status", tStatus);
 #endif
-  addNum("wire_length_m", wireLengthM, 3);
-  addNum("correction_m", correctionM, 3);
+  addNum("air_zero_v", cal.airZeroV, 3);
+  addNum("wire_length_m", cal.wireLengthM, 3);
+  addNum("casing_height_m", cal.casingHeightM, 3);
+  addNum("correction_m", cal.correctionM, 3);
   json += "\"uptime_s\":"; json += String(now / 1000); json += ",";
   json += "\"cal_count\":"; json += String(calCount); json += ",";
   json += "\"seq\":"; json += String(++seq); json += ",";
-  addStr("level_status", r.valid ? "OK" : faultName(r.faults));
+  addStr("level_status", glt500t::levelStatusName(r.status));
   json += "\"fw\":\"" FW_VERSION "\"}";
   mqtt.publish(TOPIC_TELEMETRY, json.c_str(), false);
 }
@@ -301,8 +259,7 @@ void setup() {
   analogSetPinAttenuation(34, ADC_11db);
 #endif
 
-  glt500t::load(cal);                                // factory profile unless a valid field record
-  loadSettings();
+  loadSettings();                                    // calibration from NVS (factory defaults if none)
 
   uint8_t mac[6];
   WiFi.macAddress(mac);
@@ -327,7 +284,8 @@ void loop() {
     lastSampleMs = now;
     lastLevelV = readLevelVolts();
     lastTempV = readTempVolts();
-    if (glt500t::isNum(lastLevelV)) window.add(lastLevelV, now);
+    if (glt500t::levelStatusFromVoltage(lastLevelV) == glt500t::LEVEL_OK) window.add(lastLevelV);
+    else window.clear();                            // a fault never feeds an AIR_CAL capture
   }
   if (mqtt.connected() && (lastPublishMs == 0 || now - lastPublishMs >= PUBLISH_INTERVAL_S * 1000UL)) {
     lastPublishMs = now;

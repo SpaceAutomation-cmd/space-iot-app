@@ -183,21 +183,21 @@ describe('dashboard ↔ app bridge', () => {
 });
 
 describe('Live Data tab', () => {
-  test('lamps, KPIs, ADS1115 / GPIO25 voltages, controller facts and the well schematic', async () => {
+  test('lamps, the two primary cards, the collapsed Sensor Diagnostics (ADS1115 / GPIO25 voltages) and the well', async () => {
     const { page } = await inApp();
     assert.equal(page.$('lampController').className, 'lamp good');
     assert.equal(page.$('lampData').className, 'lamp good');
-    assert.equal(page.$('kBgl').textContent, '18.42 m');
+    assert.equal(page.$('kBgl').textContent, '18.42 m', 'no saved site calibration: the controller value');
     assert.equal(page.$('kTemp').textContent, '27.1 °C');
-    assert.equal(page.$('kLevelV').textContent, '1.234 V');
-    assert.equal(page.$('kTempV').textContent, '0.745 V');
-    assert.equal(page.$('fWire').textContent, '52.000 m');
-    assert.equal(page.$('fCorr').textContent, '0.150 m');
-    assert.equal(page.$('fCalCount').textContent, '3');
-    assert.equal(page.$('fCsq').textContent, '21 (-71 dBm)');
-    assert.equal(page.$('fFw').textContent, '2.0.1');
+    assert.equal(page.$('diag').getAttribute('open'), null, 'diagnostics collapsed by default');
+    assert.equal(page.$('dLevelV').textContent, '1.234 V');
+    assert.equal(page.$('dTempV').textContent, '0.745 V');
+    assert.equal(page.$('dCtrlGeo').textContent, '52.000 · — · +0.150 m');
+    assert.equal(page.$('dCalCount').textContent, '3');
+    assert.equal(page.$('dCsq').textContent, '21 (-71 dBm)');
+    assert.equal(page.$('dFw').textContent, '2.0.1');
     assert.equal(page.$('wellBglLabel').textContent, '18.42 m BGL');
-    assert.match(page.$('wellNote').textContent, /31\.58 m of water above it/);
+    assert.match(page.$('wellNote').textContent, /Water 18\.42 m below ground; sensor 52\.00 m below ground/);
     assert.equal(page.$('alarmBanner').classList.contains('hidden'), true);
   });
 
@@ -211,15 +211,17 @@ describe('Live Data tab', () => {
     assert.match(page.$('trendRange').textContent, /^1 readings/);
   });
 
-  test('alarms: LWT offline, sensor status, negative BGL (shown, not clamped), stale data; cleared and logged', async () => {
+  test('alarms: LWT offline, level sensor fault (never a number), negative BGL (shown, not clamped), stale data; cleared and logged', async () => {
     const { page, parent } = await inApp();
     parent.live(page, 'status', { siteTopic: SITE, status: 'offline', retained: false });
     assert.equal(page.$('lampControllerText').textContent, 'Offline');
     assert.match(page.$('alarmList').innerHTML, /OFFLINE \(last will\)/);
-    tele(page, parent, { level_status: 'SENSOR_FAULT', water_level_bgl_m: -1.25 });
+    tele(page, parent, { level_status: 'SENSOR_FAULT', water_level_bgl_m: 12 });
     parent.live(page, 'status', { siteTopic: SITE, status: 'online', retained: false });
-    assert.equal(page.$('alarmCount').textContent, '2');
-    assert.match(page.$('alarmList').innerHTML, /Level sensor status: SENSOR_FAULT/);
+    assert.equal(page.$('alarmCount').textContent, '1');
+    assert.match(page.$('alarmList').innerHTML, /Level sensor: Sensor Disconnected \/ Out of Range \(sensor_fault\)/);
+    assert.equal(page.$('kBgl').textContent, '—', 'a faulted level is never shown as a number');
+    tele(page, parent, { water_level_bgl_m: -1.25 });
     assert.match(page.$('alarmList').innerHTML, /above ground level by 1\.25 m/);
     assert.equal(page.$('kBgl').textContent, '-1.25 m', 'negative BGL is shown as is');
     tele(page, parent);
@@ -229,7 +231,7 @@ describe('Live Data tab', () => {
     assert.equal(page.$('lampData').className, 'lamp bad');
     const log = page.run('logRows.map((r) => r.type + ": " + r.text).join("\\n")');
     assert.match(log, /alarm: ALARM: Controller bw3 is OFFLINE/);
-    assert.match(log, /alarm: Cleared: Level sensor status: SENSOR_FAULT/);
+    assert.match(log, /alarm: Cleared: Level sensor: Sensor Disconnected/);
   });
 
   test('broker and app-link state: backend broker down and live link lost are alarms', async () => {
@@ -262,100 +264,62 @@ describe('Live Data tab', () => {
   });
 });
 
-describe('Calibration tab — WIRE / CORRECTION', () => {
-  test('two clicks: Send arms, Confirm sends through the app; ACK, then telemetry verifies', async () => {
-    const { page, parent } = await inApp();
-    assert.equal(page.$('wireInput').value, '52.000', 'prefilled from telemetry');
-    assert.equal(page.$('curCorr').textContent, '0.150 m');
-    page.$('wireInput').value = '55.5';
-    page.$('wireSend').click();
-    assert.match(page.$('wireSend').innerHTML, /Confirm WIRE=55\.500/);
-    assert.equal(parent.pendingRequest('command'), undefined, 'one click sends nothing');
-    page.$('wireSend').click();
+describe('Site Calibration tab — controller commands', () => {
+  const type = (page, id, value) => { page.$(id).value = String(value); page.$(id).dispatch('input'); };
+  async function saveDims(page, parent, wire = 60) {
+    page.$('tabCal').click();
+    type(page, 'calWire', wire);
+    page.$('calSave').click();
     await flush();
-    const req = parent.pendingRequest('command');
-    assert.deepEqual(req.message.command, { key: 'WIRE', value: 55.5 });
-    assert.equal(req.message.siteKey, SITE);
-    assert.equal(req.targetOrigin, APP);
-    parent.answer(page, 'command', { ok: true, commandId: 'cmd-1', payload: 'WIRE=55.500', topic: `${SITE}/calibration/cmd` }, { status: 202 });
+    parent.answer(page, 'save', { siteKey: SITE, persisted: true, history: [{ action: 'save' }], calibration: { ...page.run('GLT500T.factoryDefaults()'), wireLengthM: wire } });
     await flush();
-    assert.equal(page.$('wireStepSent').className, 'good');
-    assert.equal(page.$('wireSend').disabled, true, 'one command at a time');
-    parent.live(page, 'ack', { siteTopic: SITE, commandId: 'cmd-1', ack: { key: 'WIRE', value: 55.5, result: 'ok', accepted: true, cal_count: 4 } });
-    assert.equal(page.$('wireStepAck').className, 'good');
-    assert.equal(page.$('wireStepVerify').className, 'on', 'the ACK alone is not verification');
-    tele(page, parent, { wire_length_m: 55.5, cal_count: 4 });
-    assert.equal(page.$('wireStepVerify').className, 'good');
-    assert.match(page.$('wireState').textContent, /Verified: telemetry reports wire_length_m = 55\.500 m · cal_count 3 → 4/);
-    assert.equal(page.$('wireSend').disabled, false);
-  });
+  }
 
-  test('out-of-range or non-numeric values are refused before anything is sent', async () => {
-    const { page, parent } = await inApp();
-    for (const [id, btn, v] of [['wireInput', 'wireSend', '0.05'], ['wireInput', 'wireSend', '1000.5'], ['corrInput', 'corrSend', '-1'], ['corrInput', 'corrSend', '60.01'], ['corrInput', 'corrSend', 'abc']]) {
-      page.$(id).value = v;
-      page.$(btn).click(); page.$(btn).click();
-    }
-    await flush();
-    assert.equal(parent.pendingRequest('command'), undefined);
-    assert.match(page.$('corrState').textContent, /must be a number/);
-  });
-
-  test('the confirmation expires after 10 s; changing the value disarms it', async () => {
-    const { page, parent } = await inApp();
-    page.$('corrInput').value = '0.2';
-    page.$('corrSend').click();
-    page.advance(10_001);
-    assert.match(page.$('corrState').textContent, /not confirmed within 10 s/);
-    page.$('corrSend').click();
-    page.$('corrInput').value = '0.3';
-    page.$('corrInput').dispatch('input');
-    page.$('corrSend').click();
-    await flush();
-    assert.equal(parent.pendingRequest('command'), undefined);
-  });
-
-  test('rejected ACK, missing ACK and API refusals are shown', async () => {
-    const { page, parent } = await inApp();
-    const send = async (key, id, btn, value) => { page.$(id).value = String(value); page.$(btn).click(); page.$(btn).click(); await flush(); };
-    await send('CORRECTION', 'corrInput', 'corrSend', 1);
-    parent.answer(page, 'command', { ok: true, commandId: 'c2', payload: 'CORRECTION=1.000' });
-    await flush();
-    parent.live(page, 'ack', { siteTopic: SITE, commandId: 'c2', ack: { key: 'CORRECTION', value: 1, result: 'rejected', accepted: false, reason: 'busy' } });
-    assert.equal(page.$('corrStepAck').className, 'bad');
-    assert.match(page.$('corrState').textContent, /Rejected by the controller: busy/);
-
-    await send('WIRE', 'wireInput', 'wireSend', 60);
-    parent.answer(page, 'command', { ok: true, commandId: 'c3', payload: 'WIRE=60.000' });
-    await flush();
-    page.advance(60_001);
-    assert.match(page.$('wireState').textContent, /No ACK within 60 s/);
-
-    await send('WIRE', 'wireInput', 'wireSend', 61);
-    parent.answer(page, 'command', { code: 'RATE_LIMITED', message: 'Too many calibration commands.' }, { ok: false, status: 429 });
-    await flush();
-    assert.match(page.$('wireState').textContent, /Not sent: Too many calibration commands\./);
-  });
-
-  test('operators (canCommand false) and a disconnected backend broker cannot send', async () => {
-    const op = await inApp({ canCommand: false, canEdit: false });
-    assert.equal(op.page.$('wireSend').disabled, true);
-    assert.match(op.page.$('wireSend').title, /engineers and administrators/);
-    const down = await inApp({ broker: { configured: true, connected: false, state: 'offline', prefix: PREFIX } });
-    assert.equal(down.page.$('corrSend').disabled, true);
-    assert.match(down.page.$('cmdAccess').textContent, /not connected to the Ground Monitoring broker/);
-  });
-
-  test('the GLT500T two-point calibration panel and 10-step wizard sit alongside, in their own sub-tab', async () => {
+  test('the Calibration tab holds the two-step Site Calibration only', async () => {
     const { page } = await inApp();
     page.$('tabCal').click();
-    assert.equal(page.$('calFw').classList.contains('hidden'), false);
-    assert.equal(page.$('calGlt').classList.contains('hidden'), true);
-    page.$('calTabGlt').click();
-    assert.equal(page.$('calGlt').classList.contains('hidden'), false);
-    assert.ok(page.$('gltSettingsCard') && page.$('gltWizardCard') && page.$('gltWzNav10'));
-    const html = dashboardHtml();
-    assert.ok(html.indexOf('id="calGlt"') < html.indexOf('id="gltSettingsCard"') && html.indexOf('id="gltWizardCard"') < html.indexOf('id="log"'));
+    assert.equal(page.$('cal').classList.contains('hidden'), false);
+    assert.equal(page.$('live').classList.contains('hidden'), true);
+    assert.ok(page.$('calStep1') && page.$('calStep2'));
+    assert.equal(page.run("document.getElementById('calTabGlt')"), null);
+    assert.equal(page.run("document.getElementById('wireSend')"), null);
+  });
+
+  test('missing ACK and API refusals are shown per command', async () => {
+    const { page, parent } = await inApp();
+    await saveDims(page, parent);
+    parent.answer(page, 'command', { ok: true, commandId: 'c3', payload: 'WIRE=60.000' });
+    await flush();
+    parent.answer(page, 'command', { code: 'RATE_LIMITED', message: 'Too many calibration commands.' }, { ok: false, status: 429 });
+    await flush();
+    assert.equal(parent.pendingRequest('command'), undefined, 'stops after a refused command');
+    assert.match(page.$('calCmdCASING').textContent, /not sent/);
+    assert.match(page.$('calSaveState').textContent, /Controller CASING: Too many calibration commands\./);
+    page.advance(60_001);
+    assert.match(page.$('calCmdWIRE').textContent, /no ACK/);
+    const log = page.run('logRows.map((r) => r.text).join("\\n")');
+    assert.match(log, /No ACK for WIRE from bw3 within 60 s/);
+  });
+
+  test('ACK, then telemetry reporting the value back, marks a command verified', async () => {
+    const { page, parent } = await inApp();
+    await saveDims(page, parent, 55.5);
+    parent.answer(page, 'command', { ok: true, commandId: 'cmd-1', payload: 'WIRE=55.500', topic: `${SITE}/calibration/cmd` }, { status: 202 });
+    await flush();
+    parent.live(page, 'ack', { siteTopic: SITE, commandId: 'cmd-1', ack: { key: 'WIRE', value: 55.5, result: 'ok', accepted: true, cal_count: 4 } });
+    assert.match(page.$('calCmdWIRE').textContent, /WIRE · ACK ✓$/);
+    tele(page, parent, { wire_length_m: 55.5, cal_count: 4 });
+    assert.match(page.$('calCmdWIRE').textContent, /ACK ✓ · verified/);
+  });
+
+  test('operators (canCommand false) and a disconnected backend broker: saved, but not sent to the controller', async () => {
+    const op = await inApp({ canCommand: false, canEdit: false });
+    assert.equal(op.page.$('calSave').disabled, true);
+    assert.match(op.page.$('calSave').title, /engineers and administrators/);
+    const down = await inApp({ broker: { configured: true, connected: false, state: 'offline', prefix: PREFIX } });
+    await saveDims(down.page, down.parent);
+    assert.equal(down.parent.pendingRequest('command'), undefined);
+    assert.match(down.page.$('calSaveState').textContent, /Saved in SpaceIoT\. Not sent to the controller: .*not connected to the Ground Monitoring broker/);
   });
 });
 
@@ -397,7 +361,7 @@ describe('SCADA wrapper bridge: live data, status and commands', async () => {
     return { frame, calls, joins, bridge, send, left: () => left };
   }
 
-  test('schema: status (with or without a site), watch and command; commands only WIRE / CORRECTION in range', () => {
+  test('schema: status (with or without a site), watch and command; commands only AIR_CAL / WIRE / CASING / CORRECTION in range', () => {
     assert.deepEqual(B.parseBridgeMessage(req({ action: 'status', siteKey: undefined })), { type: 'request', requestId: 'r1', action: 'status' });
     assert.deepEqual(B.parseBridgeMessage(req({ action: 'command', command: { key: 'WIRE', value: 52 } })).command, { key: 'WIRE', value: 52 });
     const bad = [

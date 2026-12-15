@@ -432,7 +432,7 @@ describe('H7: GLT500T Wi-Fi reference sketch', () => {
     assert.doesNotMatch(ino, /[0-9a-f]{32}\.s\d\.[a-z]{2}\.hivemq\.cloud/i);
   });
 
-  test('PubSubClient 1024-byte buffer, ADS1X15, temperature option, NVS WIRE/CORRECTION, LWT, calibration header', () => {
+  test('PubSubClient 1024-byte buffer, ADS1X15, temperature option, NVS calibration via the header, LWT', () => {
     assert.match(ino, /#include <PubSubClient\.h>/);
     assert.match(ino, /setBufferSize\(1024\)/);
     assert.match(ino, /#include <Adafruit_ADS1X15\.h>/);
@@ -440,16 +440,17 @@ describe('H7: GLT500T Wi-Fi reference sketch', () => {
     assert.match(ino, /analogReadMilliVolts\(34\)/);
     assert.match(ino, /readADC_SingleEnded\(1\)/);
     assert.match(ino, /#include <Preferences\.h>/);
-    assert.match(ino, /saveSetting\("wire", v\)/);
-    assert.match(ino, /saveSetting\("corr", v\)/);
+    assert.match(ino, /glt500t::load\(cal\)/);
+    assert.match(ino, /glt500t::save\(cal\)/);
     assert.match(ino, /mqtt\.connect\(clientId, MQTT_USERNAME, MQTT_PASSWORD, TOPIC_STATUS, 1, true, "offline", true\)/);
     assert.match(ino, /mqtt\.publish\(TOPIC_STATUS, "online", true\)/);
     assert.match(ino, /#include "glt500t_calibration\.h"/);
-    assert.match(ino, /glt500t::handleCommand\(msg, cal\)/);
-    // Same limits as the API.
-    assert.match(ino, /WIRE_MIN_M\s+0\.1f/);
-    assert.match(ino, /WIRE_MAX_M\s+1000\.0f/);
-    assert.match(ino, /CORRECTION_MAX_M\s+60\.0f/);
+    // AIR_CAL / WIRE / CASING / CORRECTION are applied (with the API's limits) and stored by the shared header.
+    assert.match(ino, /glt500t::applyCommand\(msg, cal, liveV, /);
+    assert.doesNotMatch(ino, /saveSetting\(|WIRE_MAX_M|CORRECTION_MAX_M/, 'no second copy of the limits in the sketch');
+    const h = readRepo('firmware/groundwater_glt500t/glt500t_calibration.h');
+    assert.match(h, /GLT500T_MAX_WIRE_LENGTH_M = 1000\.0f/);
+    assert.match(h, /GLT500T_MAX_ABS_CORRECTION_M = 60\.0f/);
   });
 
   test('every telemetry key it publishes is one the backend reads', () => {
