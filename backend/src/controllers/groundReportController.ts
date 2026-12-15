@@ -12,7 +12,7 @@
  *
  * Authenticated, module-gated and rate limited in routes/reportRoutes.ts. File exports are audited
  * as REPORT_EXPORTED. Sites are scoped per customer (services/groundSiteAccess.ts): admin /
- * super_admin see every site, everyone else only the sites they own in the GroundSite registry; a
+ * super_admin see every site, everyone else only the sites they own or were granted (allowedUsers) in the GroundSite registry; a
  * site outside the caller's scope answers 404 SITE_NOT_FOUND in every format.
  */
 import { Request, Response } from 'express';

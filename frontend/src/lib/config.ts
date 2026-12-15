@@ -208,6 +208,10 @@ export const API_ENDPOINTS = {
   ADMIN_USER_ACTIVE: (id: string) => `${API_BASE_URL}/api/admin/users/${id}/active`,
   ADMIN_DELETE_USER: (id: string) => `${API_BASE_URL}/api/admin/users/${id}`,
   ADMIN_STATS: `${API_BASE_URL}/api/admin/stats`,
+  // Ground Monitoring site visibility (Admin Panel only): per site and per user.
+  ADMIN_GROUND_SITES: `${API_BASE_URL}/api/admin/ground-sites`,
+  ADMIN_GROUND_SITE_ACCESS: (id: string) => `${API_BASE_URL}/api/admin/ground-sites/${encodeURIComponent(id)}/access`,
+  ADMIN_USER_GROUND_SITES: (id: string) => `${API_BASE_URL}/api/admin/users/${encodeURIComponent(id)}/ground-sites`,
 
   // Console Dashboards
   CONSOLE_DASHBOARDS: `${API_BASE_URL}/api/console/dashboards`,

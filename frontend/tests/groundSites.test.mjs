@@ -3,8 +3,9 @@
 //    (same list as the backend's GROUND_SITE_MANAGE_ROLES);
 //  - lib/groundSites.ts: list sanitising, site ID → topic, create / update bodies, owner options,
 //    and the API client (apiFetch, endpoints, server messages, network failure) with a stubbed fetch;
-//  - the dialog (real hooks, stubbed fetch): list, owner picker for administrators only, the
-//    one-click "Register" for live unregistered sites, delete confirmation, success / error feedback;
+//  - the dialog (real hooks, stubbed fetch): list, NO user / owner assignment (site visibility lives
+//    in the Admin Panel only), view-only shared sites, the one-click "Register" for live unregistered
+//    sites, delete confirmation, success / error feedback;
 //  - the page: button in the header, outside the iframe, sandbox unchanged.
 import { test, describe, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -247,7 +248,7 @@ describe('Manage Sites dialog', () => {
     h.unmount();
   });
 
-  test('admin: list with owners and badges, owner picker, one-click Register pre-fills the site ID', async () => {
+  test('admin: list with owners and badges, no owner picker (Admin Panel note), one-click Register pre-fills the site ID', async () => {
     const state = { sites: [SITE_A, SITE_B], unregistered: [UNREG] };
     serve(state);
     let changed = 0;
@@ -267,13 +268,11 @@ describe('Manage Sites dialog', () => {
     tree = await h.settle();
     assert.equal(input(tree, 'siteId').props.value, 'new-well', 'pre-filled');
     assert.equal(input(tree, 'siteId').props.disabled, false);
-    const owner = input(tree, 'owner');
-    assert.ok(owner, 'administrators get the owner picker');
-    assert.deepEqual(findAll(owner, (n) => n.type === 'option').map((o) => o.props.value), ['', ID(9), ID(7)]);
+    assert.equal(input(tree, 'owner'), undefined, 'user assignment lives in the Admin Panel only');
+    assert.match(textOf(tree), /Manage which users can view sites in Admin Panel\./);
+    assert.doesNotMatch(textOf(tree), /Owner \/ customer|Visible to users/);
 
     input(tree, 'displayName').props.onChange({ target: { value: 'New Well' } });
-    await h.settle();
-    input(h.tree, 'owner').props.onChange({ target: { value: ID(7) } });
     await h.settle();
     route('POST', /\/ground-monitoring\/sites$/, () => {
       state.sites = [...state.sites, { ...SITE_B, id: ID(3), siteTopic: UNREG.siteTopic, siteId: 'new-well', displayName: 'New Well', enabled: true, owner: ID(7), ownerName: 'Op' }];
@@ -283,7 +282,8 @@ describe('Manage Sites dialog', () => {
     findAll(h.tree, (n) => n.type === 'form')[0].props.onSubmit({ preventDefault() {} });
     tree = await h.settle();
     const post = calls.find((c) => c.method === 'POST');
-    assert.deepEqual(post.body, { siteTopic: UNREG.siteTopic, enabled: true, displayName: 'New Well', owner: ID(7) });
+    assert.deepEqual(post.body, { siteTopic: UNREG.siteTopic, enabled: true, displayName: 'New Well' }, 'never sends owner');
+    assert.ok(!calls.some((c) => /admin\/users/.test(c.url)), 'the dialog never loads users');
     assert.match(textOf(findAll(tree, (n) => n.props?.role === 'status')[0]), /Registered New Well\./);
     assert.equal(findAll(tree, (n) => n.type === 'form').length, 0, 'form closed');
     assert.doesNotMatch(textOf(tree), /Live sites not yet registered/, 'list refreshed');
@@ -372,6 +372,21 @@ describe('Manage Sites dialog', () => {
     tree = await h.settle();
     assert.match(textOf(findAll(tree, (n) => n.props?.role === 'alert')[0]), /Only engineers and administrators/);
     assert.equal(changed, 1, 'a failed delete is not a change');
+    h.unmount();
+  });
+
+  test('engineer: a site shared through the Admin Panel is listed as view only (no switch, Edit or Delete)', async () => {
+    const shared = { ...SITE_B, id: ID(5), siteTopic: `${P}/shared`, siteId: 'shared', displayName: 'Shared Well', enabled: true, owner: null, shared: true };
+    serve({ sites: [SITE_A, shared] });
+    const h = mount(Dialog, store, { open: true, role: 'engineer', onClose: () => {} });
+    const tree = await h.settle();
+    const items = findAll(tree, (n) => n.type === 'li');
+    const sharedItem = items.find((li) => /Shared Well/.test(textOf(li)));
+    const ownItem = items.find((li) => /Village Well 3/.test(textOf(li)));
+    assert.match(textOf(sharedItem), /Shared with you · view only/);
+    assert.equal(findAll(sharedItem, (n) => n.type === 'button').length, 0, 'no switch, Edit or Delete on a shared site');
+    assert.equal(findAll(ownItem, (n) => n.type === 'button').length, 3, 'own site: switch, Edit, Delete');
+    assert.equal(gs.parseGroundSiteList({ sites: [shared, SITE_A] }).sites.map((x) => x.shared).join(), 'true,false');
     h.unmount();
   });
 

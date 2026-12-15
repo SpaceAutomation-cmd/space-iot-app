@@ -31,6 +31,8 @@ import {
   WifiOff, TrendingUp, Clock, Hash,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { GroundSiteAccessPanel } from '@/components/admin/GroundSiteAccessPanel';
+import { UserGroundSitesSection } from '@/components/admin/UserGroundSitesSection';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -782,7 +784,7 @@ function EditUserDrawer({
   const [saving, setSaving] = useState(false);
   const [customRoleSel, setCustomRoleSel] = useState<string>(targetUser.customRole ?? '');
   const customRoleName = targetUser.customRole ? (customRoles.find(r => r.slug === targetUser.customRole)?.name ?? targetUser.customRole) : null;
-  const [activeSection, setActiveSection] = useState<'profile' | 'role' | 'permissions'>('profile');
+  const [activeSection, setActiveSection] = useState<'profile' | 'role' | 'permissions' | 'groundSites'>('profile');
 
   const isProtected = !isSuperAdmin && (targetUser.role === 'admin' || targetUser.role === 'super_admin');
   const isSelf = targetUser._id === currentUserId;
@@ -889,6 +891,7 @@ function EditUserDrawer({
     { id: 'profile' as const, label: 'Profile', icon: Edit3 },
     { id: 'role' as const, label: 'Role', icon: Key },
     { id: 'permissions' as const, label: 'Permissions', icon: Shield },
+    { id: 'groundSites' as const, label: 'Ground Sites', icon: MapPin },
   ];
 
   return (
@@ -1108,6 +1111,10 @@ function EditUserDrawer({
               )}
             </>
           )}
+
+          {activeSection === 'groundSites' && (
+            <UserGroundSitesSection userId={targetUser._id} role={targetUser.role} showToast={showToast} />
+          )}
         </div>
       </motion.div>
     </div>
@@ -1124,7 +1131,7 @@ export default function AdminPage() {
   const adminAccessMode = useSelector((s: RootState) => s.config.adminAccessMode);
   const configCompanyName = useSelector((s: RootState) => s.config.companyName);
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'users' | 'roles' | 'teams' | 'system' | 'infrastructure'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'users' | 'siteAccess' | 'roles' | 'teams' | 'system' | 'infrastructure'>('overview');
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -2782,6 +2789,7 @@ export default function AdminPage() {
   const tabs = [
     { id: 'overview'        as const, label: 'Overview',                      icon: BarChart3 },
     { id: 'users'           as const, label: `Users (${users.length})`,        icon: Users },
+    { id: 'siteAccess'      as const, label: 'Site Access',                    icon: MapPin },
     { id: 'infrastructure'  as const, label: `Infrastructure`,                 icon: Network },
     { id: 'roles'           as const, label: 'Roles',                          icon: Shield },
     ...(showTeamsTab ? [{ id: 'teams'  as const, label: 'Teams',  icon: UsersRound }] : []),
@@ -2860,6 +2868,7 @@ export default function AdminPage() {
                 <>
                   {activeTab === 'overview'        && renderOverviewTab()}
                   {activeTab === 'users'           && renderUsersTab()}
+                  {activeTab === 'siteAccess'      && <GroundSiteAccessPanel users={users} showToast={showToast} />}
                   {activeTab === 'infrastructure'  && renderInfrastructureTab()}
                   {activeTab === 'roles'           && renderRolesTab()}
                   {activeTab === 'teams'           && renderTeamsTab()}

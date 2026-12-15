@@ -14,6 +14,13 @@ import {
   getSystemConfig,
   updateSystemConfig,
 } from '../controllers/adminController';
+import {
+  listGroundSiteAccess,
+  setGroundSiteAllowedUsers,
+  getUserGroundSites,
+  setUserGroundSites,
+} from '../controllers/groundSiteAccessController';
+import { createGroundSite } from '../controllers/groundSiteController';
 
 const router = Router();
 
@@ -34,5 +41,12 @@ router.patch('/users/:id/profile',         updateUserProfile);
 router.patch('/users/:id/active',          toggleUserActive);
 router.delete('/users/:id',               deleteUser);
 router.get('/stats',                       getStats);
+
+// Ground Monitoring site visibility (Admin Panel only): per site and per user.
+router.get('/ground-sites',                listGroundSiteAccess);
+router.post('/ground-sites',               createGroundSite);   // register a live unregistered site
+router.put('/ground-sites/:id/access',     setGroundSiteAllowedUsers);
+router.get('/users/:id/ground-sites',      getUserGroundSites);
+router.put('/users/:id/ground-sites',      setUserGroundSites);
 
 export default router;

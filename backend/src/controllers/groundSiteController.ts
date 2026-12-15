@@ -7,7 +7,7 @@ import { Project } from '../models/Project';
 import { Plant } from '../models/Plant';
 import { Site } from '../models/Site';
 import { normalizeSiteTopic } from '../services/groundMonitoringMqttService';
-import { seesAllGroundSites, syncGroundSiteRegistry } from '../services/groundSiteAccess';
+import { groundSiteViewerFilter, seesAllGroundSites, syncGroundSiteRegistry } from '../services/groundSiteAccess';
 import { canSeeProject } from '../services/hierarchyScope';
 import { getGroundMonitoringService } from './groundMonitoringController';
 import { logActivity } from '../utils/logActivity';
@@ -15,7 +15,9 @@ import { logActivity } from '../utils/logActivity';
 /**
  * /api/ground-monitoring/sites — the per-customer Ground Monitoring site registry (models/GroundSite.ts).
  *
- *   GET    /sites        the caller's sites (admin / super_admin: every site; ?owner=<userId> filters),
+ *   GET    /sites        the sites the caller may view: owned or granted through allowedUsers (admin /
+ *                         super_admin: every site; ?owner=<userId> filters); `shared: true` marks a
+ *                         site the caller only views (not the owner, so no edit / delete),
  *                         each with ownerName / ownerEmail, coordinates and the latest live
  *                         telemetry the backend holds (null when none since start-up); admins also get `unregistered`, live or
  *                         dropped site topics not in the registry (for the "Register" shortcut)
@@ -25,7 +27,9 @@ import { logActivity } from '../utils/logActivity';
  *   DELETE /sites/:id
  *
  * Writes: engineer / admin / super_admin (routes/groundMonitoringRoutes.ts). An engineer registers
- * sites for themselves and edits only their own; admins may assign any active user as owner.
+ * sites for themselves and edits only their own (a site shared with them through allowedUsers is
+ * view only); admins may assign any active user as owner. Who may view a site (allowedUsers) is
+ * managed only from the Admin Panel (controllers/groundSiteAccessController.ts).
  * siteTopic is immutable (delete and re-register to move a device). Every write is audited
  * (GROUND_SITE_CREATED / _UPDATED / _DELETED) and refreshes the live allowlist at once.
  */
@@ -106,7 +110,7 @@ async function loadManagedSite(req: Request) {
 
 export async function listGroundSites(req: Request, res: Response) {
   try {
-    const filter: Record<string, unknown> = seesAllGroundSites(req.user!.role) ? {} : { owner: req.user!._id };
+    const filter: Record<string, unknown> = seesAllGroundSites(req.user!.role) ? {} : groundSiteViewerFilter(req.user!._id);
     const owner = req.query.owner;
     if (typeof owner === 'string' && owner) {
       if (!mongoose.isValidObjectId(owner)) return bad(res, 'owner must be a user id');
@@ -129,13 +133,18 @@ export async function listGroundSites(req: Request, res: Response) {
     return res.json({
       prefix: service.prefix,
       requireRegistered: service.requireRegistered,
-      sites: docs.map((d) => ({
+      sites: docs.map((d) => {
+        // A site shared with a non-admin is view only, and its owner (another customer) is not disclosed.
+        const shared = !admin && String(d.owner) !== String(req.user!._id);
+        return {
         ...view(d),
-        ownerName: owners.get(String(d.owner))?.name ?? null, ownerEmail: owners.get(String(d.owner))?.email ?? null,
+        ...(shared ? { shared: true, owner: null } : {}),
+        ownerName: shared ? null : owners.get(String(d.owner))?.name ?? null, ownerEmail: shared ? null : owners.get(String(d.owner))?.email ?? null,
         status: live.get(d.siteTopic)?.status ?? null, telemetryAt: live.get(d.siteTopic)?.telemetryAt ?? null,
         // Latest cached reading (since start-up; null = none received). Never filled in from history.
         telemetry: live.has(d.siteTopic) ? service.snapshot(d.siteTopic).telemetry : null,
-      })),
+        };
+      }),
       ...(allTopics ? { unregistered: service.unregisteredSites().filter((s) => !allTopics.has(s.siteTopic)) } : {}),
     });
   } catch (error) {

@@ -5,9 +5,12 @@ import mongoose from 'mongoose';
  * Ground Monitoring broker. One document per site topic ({prefix}/{siteId}).
  *
  * Isolation (services/groundSiteAccess.ts): admin / super_admin see every site; every other user
- * sees live data, status, ACKs and reports only for the sites they own, and may send calibration
- * commands only to those sites. Managed through /api/ground-monitoring/sites (engineer / admin /
- * super_admin, audited).
+ * sees live data, status, ACKs and reports only for the sites they own (`owner`) or were granted
+ * (`allowedUsers`), and may send calibration commands (role permitting) only to those sites.
+ * Registry managed through /api/ground-monitoring/sites (engineer / admin / super_admin, audited);
+ * who may view a site is managed only from the Admin Panel (/api/admin/ground-sites, admin /
+ * super_admin, audited). `allowedUsers` grants view access only: editing and deleting a site stay
+ * with its owner (engineer) and administrators.
  *
  * Allowlist: with GROUND_REQUIRE_REGISTERED_SITES=true (the production default) the backend drops
  * every message from a site topic that is not registered here or is `enabled: false`.
@@ -46,6 +49,8 @@ export interface IGroundSite {
   siteTopic: string;
   siteId: string;
   owner: mongoose.Types.ObjectId;
+  /** Users who may also view the site (view only; owner and admins excepted). */
+  allowedUsers: mongoose.Types.ObjectId[];
   displayName?: string;
   enabled: boolean;
   projectId?: mongoose.Types.ObjectId | null;
@@ -62,6 +67,7 @@ const groundSiteSchema = new mongoose.Schema<IGroundSite>(
     siteTopic: { type: String, required: true, trim: true, maxlength: 200, immutable: true },
     siteId: { type: String, required: true, trim: true, maxlength: 64, immutable: true },
     owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    allowedUsers: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }], default: [], index: true },
     displayName: { type: String, trim: true, maxlength: 120 },
     enabled: { type: Boolean, default: true },
     projectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Project', default: null },

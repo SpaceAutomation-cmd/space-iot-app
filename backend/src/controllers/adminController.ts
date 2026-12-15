@@ -7,6 +7,7 @@ import { AdminAccessMode, SystemConfig, SystemMode, invalidateSystemModeCache, D
 import { logActivity } from '../utils/logActivity';
 import { auditSnapshot } from '../utils/auditSanitize';
 import { containsText, pageParams, queryText } from '../utils/queryParams';
+import { removeUserFromGroundSites } from './groundSiteAccessController';
 
 // H2: every admin user action is audited with sanitized before/after (never passwords or tokens).
 const USER_AUDIT_FIELDS = ['role', 'customRole', 'permissions', 'subpagePermissions', 'subpagePermissionsExplicit', 'permissionsOverride', 'isActive', 'name', 'phone', 'department', 'village', 'project'] as const;
@@ -597,6 +598,7 @@ export const deleteUser = async (req: Request, res: Response) => {
 
     const deletedSnapshot = auditSnapshot(targetUser, [...USER_AUDIT_FIELDS, 'email']);
     await User.deleteOne({ _id: id });
+    await removeUserFromGroundSites(String(targetUser._id));
     console.log(`Admin ${req.user.email} deleted user ${targetUser.email}`);
     auditUser(req, 'DELETE_USER', targetUser, deletedSnapshot, undefined);
 

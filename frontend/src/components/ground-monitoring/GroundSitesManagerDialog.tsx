@@ -7,8 +7,9 @@
  *
  *   - list: name, site ID / topic, owner (administrators), enabled switch, live status, Edit / Delete;
  *   - add / edit form: site ID (immutable once registered), display name, enabled, optional GPS
- *     latitude / longitude (places the well on the GIS Command Area Map), and for administrators an
- *     owner picker (GET /api/admin/users); engineers register sites for themselves;
+ *     latitude / longitude (places the well on the GIS Command Area Map). No user assignment here:
+ *     which users can view a site is managed ONLY in the Admin Panel (Site Access / Edit User ›
+ *     Ground Sites). A site shared with an engineer is listed as view only;
  *   - administrators also see live or dropped site topics that are not registered yet, with a
  *     one-click "Register" that pre-fills the form;
  *   - delete asks for confirmation; every change shows its outcome and reloads the list.
@@ -18,9 +19,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, MapPin, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import {
-  DEFAULT_GROUND_PREFIX, GroundSiteForm, GroundSiteList, ManagedGroundSite, MAX_DISPLAY_NAME, OwnerOption,
+  DEFAULT_GROUND_PREFIX, GroundSiteForm, GroundSiteList, ManagedGroundSite, MAX_DISPLAY_NAME,
   canAssignGroundSiteOwner, createGroundSite, createGroundSiteBody, deleteGroundSite, emptyGroundSiteForm,
-  fetchGroundSiteList, fetchOwnerOptions, formatGeoPoint, formFromGroundSite, groundSiteName, groundSiteOwnerLabel,
+  fetchGroundSiteList, formatGeoPoint, formFromGroundSite, groundSiteName, groundSiteOwnerLabel,
   updateGroundSite, updateGroundSiteBody,
 } from '@/lib/groundSites';
 
@@ -45,8 +46,6 @@ export function GroundSitesManagerDialog({ open, role, onClose, onChanged }: Gro
   const [list, setList] = useState<GroundSiteList | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [owners, setOwners] = useState<OwnerOption[]>([]);
-  const [ownersError, setOwnersError] = useState<string | null>(null);
   const [mode, setMode] = useState<FormMode>({ kind: 'closed' });
   const [form, setForm] = useState<GroundSiteForm>(emptyGroundSiteForm());
   const [formError, setFormError] = useState<string | null>(null);
@@ -70,16 +69,6 @@ export function GroundSitesManagerDialog({ open, role, onClose, onChanged }: Gro
     });
     return () => { cancelled = true; };
   }, [open, reloadKey]);
-
-  useEffect(() => {
-    if (!open || !isAdmin) return;
-    let cancelled = false;
-    void fetchOwnerOptions().then((r) => {
-      if (cancelled) return;
-      if (r.ok) { setOwners(r.data); setOwnersError(null); } else setOwnersError(r.message);
-    });
-    return () => { cancelled = true; };
-  }, [open, isAdmin]);
 
   // A fresh dialog each time it opens.
   useEffect(() => {
@@ -126,8 +115,9 @@ export function GroundSitesManagerDialog({ open, role, onClose, onChanged }: Gro
   const submit = async () => {
     if (busy || mode.kind === 'closed') return;
     const built = mode.kind === 'create'
-      ? createGroundSiteBody(form, prefix, isAdmin)
-      : updateGroundSiteBody(form, mode.site, isAdmin);
+      // Never sends `owner`: user access is managed in the Admin Panel only.
+      ? createGroundSiteBody(form, prefix, false)
+      : updateGroundSiteBody(form, mode.site, false);
     if (!built.ok) { setFormError(built.message); return; }
     if (mode.kind === 'edit' && !Object.keys(built.body).length) {
       setMode({ kind: 'closed' });
@@ -166,8 +156,6 @@ export function GroundSitesManagerDialog({ open, role, onClose, onChanged }: Gro
     succeeded(`Deleted ${groundSiteName(site)}.`);
   };
 
-  const editingOwner = mode.kind === 'edit' ? mode.site : null;
-  const ownerKnown = !editingOwner?.owner || owners.some((o) => o.id === editingOwner.owner);
   const sites = list?.sites ?? [];
   const unregistered = isAdmin ? list?.unregistered ?? [] : [];
 
@@ -191,8 +179,8 @@ export function GroundSitesManagerDialog({ open, role, onClose, onChanged }: Gro
             </h2>
             <p className="mt-0.5 text-sm text-muted-foreground">
               {isAdmin
-                ? 'Register GLT500T sites and assign each one to its customer. Users only see the sites they own.'
-                : 'Register your GLT500T sites. Only you and administrators can see them.'}
+                ? 'Register and edit GLT500T sites.'
+                : 'Register your GLT500T sites. Only you, administrators and users an administrator shares them with can see them.'}
             </p>
           </div>
           <button type="button" aria-label="Close" onClick={onClose} disabled={busy} className={`${buttonClass} text-muted-foreground hover:bg-muted/60`}>
@@ -283,25 +271,9 @@ export function GroundSitesManagerDialog({ open, role, onClose, onChanged }: Gro
                     className={inputClass}
                   />
                 </label>
-                {isAdmin && (
-                  <label className="block text-sm">
-                    <span className="mb-1 block font-medium">Owner / customer</span>
-                    <select
-                      name="owner"
-                      value={form.owner}
-                      onChange={(e) => setForm({ ...form, owner: e.target.value })}
-                      disabled={busy}
-                      className={inputClass}
-                    >
-                      <option value="">{mode.kind === 'edit' ? 'Keep current owner' : 'Me (signed-in administrator)'}</option>
-                      {!ownerKnown && editingOwner?.owner && (
-                        <option value={editingOwner.owner}>{groundSiteOwnerLabel(editingOwner)}</option>
-                      )}
-                      {owners.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
-                    </select>
-                    {ownersError && <span className="mt-1 block text-xs text-amber-700 dark:text-amber-300">Could not load users: {ownersError}</span>}
-                  </label>
-                )}
+                <p className="self-end text-xs text-muted-foreground sm:col-span-2" data-testid="ground-access-note">
+                  Manage which users can view sites in Admin Panel.
+                </p>
                 <label className="block text-sm">
                   <span className="mb-1 block font-medium">Latitude <span className="font-normal text-muted-foreground">(optional)</span></span>
                   <input
@@ -381,6 +353,9 @@ export function GroundSitesManagerDialog({ open, role, onClose, onChanged }: Gro
                         <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${s.enabled ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'}`}>
                           {s.enabled ? 'Enabled' : 'Disabled'}
                         </span>
+                        {s.shared && (
+                          <span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-xs font-medium text-violet-700 dark:text-violet-300">Shared with you · view only</span>
+                        )}
                         {s.status && (
                           <span className={`rounded-full px-2 py-0.5 text-xs ${s.status === 'online' ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300' : 'bg-red-500/10 text-red-600 dark:text-red-300'}`}>
                             {s.status}
@@ -393,7 +368,7 @@ export function GroundSitesManagerDialog({ open, role, onClose, onChanged }: Gro
                       <p className="truncate text-xs text-muted-foreground">{s.coordinates ? `GPS ${formatGeoPoint(s.coordinates)}` : 'No GPS coordinates'}</p>
                       {isAdmin && <p className="truncate text-xs text-muted-foreground">Owner: {groundSiteOwnerLabel(s)}</p>}
                     </div>
-                    {confirmDelete === s.id ? (
+                    {s.shared ? null : confirmDelete === s.id ? (
                       <div className="flex flex-wrap items-center gap-2" role="group" aria-label={`Confirm delete ${groundSiteName(s)}`}>
                         <span className="text-xs text-red-600 dark:text-red-400">Delete {groundSiteName(s)}? Live data stops; stored readings are kept.</span>
                         <button type="button" onClick={() => void remove(s)} disabled={busy} className={`${buttonClass} bg-red-600 text-white hover:bg-red-700`}>

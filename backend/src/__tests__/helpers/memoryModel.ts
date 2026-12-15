@@ -3,7 +3,8 @@
  * Supports the query operators used by the controller code: equality, $in, $nin, $ne, $lte, $lt,
  * $gte, $gt, $exists, $elemMatch, $regex (+ $options; an invalid pattern throws, as MongoDB refuses it),
  * top-level $or / $and, dotted paths, and $set (incl. the positional 'array.$' after an $elemMatch
- * filter) / $inc / $unset / $push ($each, $slice) / $pull updates. Queries are chainable
+ * filter) / $inc / $unset / $push ($each, $slice) / $addToSet ($each) / $pull updates. Like MongoDB,
+ * an equality or $in condition on an array field matches when any element matches. Queries are chainable
  * (.sort/.skip/.limit/.select/.populate) and awaitable.
  */
 import mongoose from 'mongoose';
@@ -31,7 +32,10 @@ export function matches(doc: any, filter: Record<string, any> = {}): boolean {
             return typeof value === 'string' && re.test(value);
           }
           case '$options': return true;   // read by $regex
-          case '$in': return (arg as any[]).map(norm).map(String).includes(String(norm(value)));
+          case '$in': {
+            const wanted = (arg as any[]).map(norm).map(String);
+            return (Array.isArray(value) ? value : [value]).some((v) => wanted.includes(String(norm(v))));
+          }
           case '$lte': return value !== undefined && norm(value) <= norm(arg);
           case '$lt': return value !== undefined && norm(value) < norm(arg);
           case '$gte': return value !== undefined && norm(value) >= norm(arg);
@@ -45,6 +49,7 @@ export function matches(doc: any, filter: Record<string, any> = {}): boolean {
       });
     }
     if (cond === null) return value === null || value === undefined;   // MongoDB: null matches missing
+    if (Array.isArray(value)) return value.some((v) => String(norm(v)) === String(norm(cond)));   // array contains
     return String(norm(value)) === String(norm(cond));
   });
 }
@@ -72,6 +77,12 @@ export function applyUpdate(doc: any, update: Record<string, any>, filter: Recor
     const each = v && typeof v === 'object' && Array.isArray(v.$each) ? v.$each : [v];
     let arr = [...(Array.isArray(get(doc, path)) ? get(doc, path) : []), ...each];
     if (v && typeof v === 'object' && typeof v.$slice === 'number') arr = v.$slice < 0 ? arr.slice(v.$slice) : arr.slice(0, v.$slice);
+    setPath(doc, path, arr);
+  }
+  for (const [path, v] of Object.entries(ops.$addToSet ?? {}) as Array<[string, any]>) {
+    const each = v && typeof v === 'object' && Array.isArray(v.$each) ? v.$each : [v];
+    const arr = [...(Array.isArray(get(doc, path)) ? get(doc, path) : [])];
+    for (const el of each) if (!arr.some((x: any) => String(norm(x)) === String(norm(el)))) arr.push(el);
     setPath(doc, path, arr);
   }
   for (const [path, cond] of Object.entries(ops.$pull ?? {}) as Array<[string, any]>) {

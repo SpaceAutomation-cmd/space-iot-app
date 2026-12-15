@@ -10,7 +10,9 @@
  * The backend (controllers/groundSiteController.ts) decides: engineers register sites for
  * themselves and edit only their own; admin / super_admin see every site, may assign any active
  * user as owner and also receive `unregistered` (live or dropped site topics not in the registry).
- * The role checks here only decide what the UI offers.
+ * The role checks here only decide what the UI offers. Who may VIEW a site (GroundSite.allowedUsers)
+ * is managed only in the Admin Panel (lib/groundSiteAccess.ts); a site shared with the caller
+ * comes back with `shared: true` and is view only.
  */
 import { API_ENDPOINTS } from '@/lib/config';
 import { apiFetch } from '@/lib/apiFetch';
@@ -76,6 +78,8 @@ export interface ManagedGroundSite {
   hierarchySiteId: string | null;
   /** Latest cached reading (null = none since the backend started). */
   telemetry: GroundReading | null;
+  /** true: shared with the caller through Admin Panel › Site Access; view only (no edit / delete). */
+  shared: boolean;
 }
 
 export interface UnregisteredGroundSite {
@@ -121,6 +125,7 @@ export function parseGroundSiteList(body: unknown): GroundSiteList {
       plantId: str(x.plantId, 64),
       hierarchySiteId: str(x.hierarchySiteId, 64),
       telemetry: pickGroundReading(x.telemetry),
+      shared: x.shared === true,
     });
   }
   const unregistered: UnregisteredGroundSite[] = [];
