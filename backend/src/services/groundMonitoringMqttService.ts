@@ -81,8 +81,9 @@ export function normalizeSiteTopic(raw: unknown, prefix: string): { siteTopic: s
 export const TELEMETRY_NUMBER_FIELDS = [
   'water_level_bgl_m', 'temperature_c', 'level_voltage_v', 'temperature_voltage_v', 'depth_m',
   'wire_length_m', 'casing_height_m', 'correction_m', 'air_zero_v', 'uptime_s', 'cal_count', 'seq', 'signal_csq',
+  'head_m', 'dtw_m', 'noise_mv', 'water_density_kg_m3',
 ] as const;
-export const TELEMETRY_TEXT_FIELDS = ['level_status', 'temperature_status', 'fw'] as const;
+export const TELEMETRY_TEXT_FIELDS = ['level_status', 'temperature_status', 'field_status', 'fw'] as const;
 export type GroundTelemetry = Partial<Record<(typeof TELEMETRY_NUMBER_FIELDS)[number], number>
   & Record<(typeof TELEMETRY_TEXT_FIELDS)[number], string>>;
 
@@ -171,8 +172,9 @@ export function parseAck(payload: Buffer | string): GroundAck | null {
 }
 
 /**
- * The controller's calibration commands and their limits: AIR_CAL (open-air zero, V), WIRE, CASING
- * (m) and CORRECTION (signed m). One definition, shared with the dashboard and firmware
+ * The controller's calibration commands and their limits: AIR_CAL (open-air zero, V, or the word
+ * START for the controller's 30-second routine), WIRE, CASING (m), CORRECTION (signed m) and
+ * DENSITY (kg/m³). One definition, shared with the dashboard and firmware
  * (services/glt500tCalibration.ts DEVICE_COMMANDS).
  */
 export const GROUND_COMMANDS = DEVICE_COMMANDS;
@@ -180,12 +182,13 @@ export type GroundCommandKey = keyof typeof GROUND_COMMANDS;
 export const GROUND_COMMAND_KEYS = Object.keys(GROUND_COMMANDS) as GroundCommandKey[];
 
 export type CommandValidation =
-  | { ok: true; key: GroundCommandKey; value: number; payload: string }
+  | { ok: true; key: GroundCommandKey; value: number | string; payload: string }
   | { ok: false; code: 'COMMAND_INVALID' | 'VALUE_INVALID' | 'VALUE_OUT_OF_RANGE'; message: string };
 
 /**
- * KEY=<value> for one of GROUND_COMMAND_KEYS. The value must be a JSON number; it is rounded to three
- * decimals (mm / mV) and the range is checked on the rounded value, which is what the device receives.
+ * KEY=<value> for one of GROUND_COMMAND_KEYS. The value must be a JSON number, rounded to the key's
+ * decimals (AIR_CAL 4 = 0.1 mV, DENSITY 1, lengths 3 = mm); the range is checked on the rounded value,
+ * which is what the device receives. AIR_CAL also takes the string 'START' (AIR_CAL=START).
  */
 export function validateGroundCommand(command: unknown, value: unknown): CommandValidation {
   const key = typeof command === 'string' ? command.trim().toUpperCase() : '';
@@ -193,15 +196,20 @@ export function validateGroundCommand(command: unknown, value: unknown): Command
     return { ok: false, code: 'COMMAND_INVALID', message: `command must be one of ${GROUND_COMMAND_KEYS.join(', ')}.` };
   }
   const spec = GROUND_COMMANDS[key as GroundCommandKey];
-  const unit = spec.unit === 'V' ? 'volts' : 'metres';
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return { ok: false, code: 'VALUE_INVALID', message: `${spec.label} must be a number (${unit}).` };
+  if (spec.word && typeof value === 'string' && value.trim().toUpperCase() === spec.word) {
+    return { ok: true, key: key as GroundCommandKey, value: spec.word, payload: `${key}=${spec.word}` };
   }
-  const rounded = Math.round(value * 1000) / 1000 || 0;
+  const unit = spec.unit === 'V' ? 'volts' : spec.unit === 'm' ? 'metres' : spec.unit;
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    const word = spec.word ? ` or "${spec.word}"` : '';
+    return { ok: false, code: 'VALUE_INVALID', message: `${spec.label} must be a number (${unit})${word}.` };
+  }
+  const f = 10 ** spec.decimals;
+  const rounded = Math.round(value * f) / f || 0;
   if (rounded < spec.min || rounded > spec.max) {
     return { ok: false, code: 'VALUE_OUT_OF_RANGE', message: `${spec.label} must be between ${spec.min} and ${spec.max} ${spec.unit}.` };
   }
-  return { ok: true, key: key as GroundCommandKey, value: rounded, payload: `${key}=${rounded.toFixed(3)}` };
+  return { ok: true, key: key as GroundCommandKey, value: rounded, payload: `${key}=${rounded.toFixed(spec.decimals)}` };
 }
 
 // ─── Historian throttling (pure, exported for tests) ─────────────────────────
@@ -299,7 +307,7 @@ export interface SiteSnapshot {
 
 export interface CommandActor { _id?: any; name?: string; email?: string; role?: string }
 
-interface PendingCommand { commandId: string; key: GroundCommandKey; value: number; sentAt: number; actor: CommandActor }
+interface PendingCommand { commandId: string; key: GroundCommandKey; value: number | string; sentAt: number; actor: CommandActor }
 
 export interface GroundServiceDeps {
   /** io.to(room).emit(event, data) */
@@ -592,7 +600,7 @@ export class GroundMonitoringService {
   }
 
   /** Publish a validated command (QoS 1, not retained) to {siteTopic}/calibration/cmd. */
-  async sendCommand(siteTopic: string, cmd: { key: GroundCommandKey; value: number; payload: string }, actor: CommandActor) {
+  async sendCommand(siteTopic: string, cmd: { key: GroundCommandKey; value: number | string; payload: string }, actor: CommandActor) {
     const client = this.client;
     if (!client || this.state !== 'connected' || !client.connected) {
       throw new GroundCommandError('BROKER_UNAVAILABLE', 'The Ground Monitoring broker is not connected.');

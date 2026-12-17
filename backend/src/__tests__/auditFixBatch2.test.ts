@@ -167,9 +167,11 @@ describe('Batch 1 carryover', () => {
     assert.match(ino, /water_level_bgl_m = \(wire_length_m - casing_height_m\) - water_depth_m \+ correction_m/);
     assert.doesNotMatch(ino, /wireLengthM - \(r\.headM - correctionM\)|wireLengthM - r\.headM - correctionM/);
     const h = readRepo('firmware/groundwater_glt500t/glt500t_calibration.h');
-    assert.match(h, /return \(c\.wireLengthM - c\.casingHeightM\) - waterDepthM \+ c\.correctionM;/);
+    assert.match(h, /return \(c\.wireLengthM - waterDepthM\) - c\.casingHeightM \+ c\.correctionM;/, 'DTW − casing + correction: the same value, written as the v2.2 formula');
     const readme = readRepo('firmware/groundwater_glt500t/README.md');
-    assert.match(readme, /water_level_bgl_m = \(wire_length_m − casing_height_m\) − water_depth_m \+ correction_m/);
+    assert.match(readme, /dtw_m\s+= wire_length_m − head_m/);
+    assert.match(readme, /bgl_raw_m\s+= dtw_m − casing_height_m/);
+    assert.match(readme, /water_level_bgl_m = bgl_raw_m \+ correction_m/);
   });
 
   test('production env template: no AUTH_GOOGLE_SECRET or TWILIO_*', () => {

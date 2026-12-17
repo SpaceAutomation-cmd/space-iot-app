@@ -305,6 +305,32 @@ details.diag>summary b{color:var(--text);font-size:13.5px}
 .diag-mini{font-family:var(--mono);font-size:12.5px;color:var(--text-3)}
 .diag-body{padding:0 18px 16px}
 .diag-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}
+/* ============ Field status banner, diagnostics table, Air Calibration overlay, Advanced ============ */
+.field-status{display:flex;align-items:center;gap:8px;margin-top:10px;padding:7px 12px;border-radius:var(--radius-sm);font-size:13px;font-weight:700;max-width:100%}
+.field-status::before{content:"";width:9px;height:9px;border-radius:50%;flex:none;background:currentColor}
+.field-status.good{background:rgba(34,197,94,.18);color:#bbf7d0;border:1px solid rgba(74,222,128,.4)}
+.field-status.warn{background:rgba(245,158,11,.18);color:#fde68a;border:1px solid rgba(251,191,36,.45)}
+.field-status.bad{background:#fee2e2;color:#991b1b;border:1px solid #fca5a5}
+.diag-table{width:100%;border-collapse:collapse;margin:0 0 12px;font-size:13px}
+.diag-table th{text-align:left;font-weight:600;color:var(--text-2);padding:7px 10px;border-bottom:1px solid var(--line);width:55%}
+.diag-table td{font-family:var(--mono);font-weight:650;color:var(--navy-800);padding:7px 10px;border-bottom:1px solid var(--line)}
+.overlay{position:fixed;inset:0;background:rgba(11,31,58,.55);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}
+.overlay-card{background:var(--surface);border-radius:var(--radius);box-shadow:var(--shadow);padding:24px;width:min(440px,100%);text-align:center}
+.overlay-card h3{margin:0 0 14px;font-size:20px}
+.overlay-card h3.good{color:var(--ok)}.overlay-card h3.bad{color:var(--err)}
+.progress{height:10px;border-radius:999px;background:#e2e8f0;overflow:hidden}
+.progress>div{height:100%;width:0;background:var(--blue);transition:width .25s linear}
+.overlay-card p{margin:14px 0 0;font-size:14px;color:var(--text-2)}
+.overlay-card button{margin-top:16px}
+details.adv{padding:0}
+details.adv>summary{cursor:pointer;padding:16px 20px;font-size:15px;list-style:none}
+details.adv>summary::-webkit-details-marker{display:none}
+details.adv>summary::before{content:"▸ ";color:var(--text-3)}
+details.adv[open]>summary::before{content:"▾ "}
+details.adv h4{margin:0 0 8px;font-size:14.5px}
+.adv-part+.adv-part{margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}
+.adv-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+@media(max-width:700px){.adv-grid{grid-template-columns:1fr}}
 </style></head><body>
 
 <!-- SVG icon sprite -->
@@ -385,6 +411,7 @@ details.diag>summary b{color:var(--text);font-size:13.5px}
       <div class="kpi-head"><div class="k">Water Level (m BGL)</div><span class="cal-pill" id="kBglCal">—</span><span class="ico"><svg class="i"><use href="#i-drop"/></svg></span></div>
       <div class="value" id="kBgl">—</div>
       <div class="fault-badge hidden" id="kBglFault" role="alert">Sensor Disconnected / Out of Range</div>
+      <div class="field-status hidden" id="kFieldStatus" role="status">—</div>
       <div class="muted" id="kBglSub">Distance from ground level down to the water surface</div>
     </div>
     <div class="card kpi temp-card big" id="kpiTemp">
@@ -398,11 +425,20 @@ details.diag>summary b{color:var(--text);font-size:13.5px}
   <details class="diag" id="diag">
     <summary><b>Sensor Diagnostics</b><span class="diag-mini" id="diagSummary">No telemetry yet</span><span class="muted" id="fUpdated" style="margin-left:auto">No telemetry yet</span></summary>
     <div class="diag-body">
+      <table class="diag-table" aria-label="Sensor diagnostics">
+        <tbody>
+          <tr><th scope="row">Water depth from casing top (DTW)</th><td id="dDtw">—</td></tr>
+          <tr><th scope="row">Water above probe (Head)</th><td id="dHead">—</td></tr>
+          <tr><th scope="row">Pressure signal (ADS1115)</th><td id="dLevelV">—</td></tr>
+          <tr><th scope="row">Saved Air Zero signal</th><td id="dAirZero">—</td></tr>
+          <tr><th scope="row">Signal difference (Vp − Vair)</th><td id="dDiffMv">—</td></tr>
+          <tr><th scope="row">Reading noise</th><td id="dNoise">—</td></tr>
+          <tr><th scope="row">Temperature signal</th><td id="dTempV">—</td></tr>
+          <tr><th scope="row">Signal CSQ</th><td id="dCsq">—</td></tr>
+        </tbody>
+      </table>
       <div class="diag-grid">
-        <div class="sensor-cell"><div class="k">Level Voltage · ADS1115</div><b id="dLevelV">—</b></div>
-        <div class="sensor-cell"><div class="k">Temperature Voltage · GPIO25</div><b id="dTempV">—</b></div>
-        <div class="sensor-cell"><div class="k">Signal CSQ</div><b id="dCsq">—</b></div>
-        <div class="sensor-cell"><div class="k">Air Zero V</div><b id="dAirZero">—</b></div>
+        <div class="sensor-cell"><div class="k">Field status</div><b id="dFieldStatus">—</b></div>
         <div class="sensor-cell"><div class="k">Level status</div><b id="dLevelStatus">—</b></div>
         <div class="sensor-cell"><div class="k">Temperature status</div><b id="dTempStatus">—</b></div>
         <div class="sensor-cell"><div class="k">Controller BGL</div><b id="dCtrlBgl">—</b></div>
@@ -454,7 +490,7 @@ details.diag>summary b{color:var(--text);font-size:13.5px}
   </div>
 
   <div class="card step" id="calStep1">
-    <div class="step-head"><span class="step-num">1</span><div><h3>Step 1 — Air Calibration</h3><p class="note">Hang the sensor in open air, out of the water, and wait for a fresh reading. Its live voltage becomes the zero (0 m of water), saved in SpaceIoT and sent to the controller.</p></div></div>
+    <div class="step-head"><span class="step-num">1</span><div><h3>Step 1 — Air Calibration</h3><p class="note">Hang the sensor in open air, out of the water, and press Run Air Calibration. For 30 seconds the reading is averaged and checked (open-air value, steady signal); the result becomes the zero (0 m of water), saved in SpaceIoT and in the controller.</p></div></div>
     <div class="step-body">
       <div class="cal-readouts">
         <div class="readout"><span>Live sensor voltage</span><strong id="calLiveV">—</strong></div>
@@ -491,7 +527,48 @@ details.diag>summary b{color:var(--text);font-size:13.5px}
       <p class="note apply-status" id="calSaveState" style="margin:12px 0 0">—</p>
     </div>
   </div>
+
+  <details class="card step adv" id="calAdvanced">
+    <summary><b>Advanced (Dip Meter Match &amp; Water Density)</b></summary>
+    <div class="step-body">
+      <div class="adv-part">
+        <h4>Match to Dip Meter</h4>
+        <p class="note">Measure the water level with a dip meter, enter it and press Match: the Correction Factor becomes the difference to the live reading (at most ±2.00 m), saved in SpaceIoT (audited) and sent to the controller.</p>
+        <div class="adv-grid">
+          <div class="field"><label for="calDip">Dip meter reading (m BGL)</label><input id="calDip" type="number" inputmode="decimal" step="0.01" placeholder="e.g. 21.35"></div>
+          <div class="readout"><span>Live reading before correction</span><strong id="calDipRaw">—</strong></div>
+        </div>
+        <div class="inline-status">
+          <button id="calDipMatch" class="primary">Match</button>
+          <span class="cmd-track" aria-label="Dip meter match progress"><span id="calDipSaved">Saved</span><span id="calDipCmd">CORRECTION</span></span>
+        </div>
+        <p class="note apply-status" id="calDipState" style="margin:12px 0 0">—</p>
+      </div>
+      <div class="adv-part">
+        <h4>Water Density</h4>
+        <p class="note">Fresh water is 1000 kg/m³. Brackish or mineral-rich water is denser and reads a shorter water column: head × 1000 / density.</p>
+        <div class="adv-grid">
+          <div class="field"><label for="calDensity">Water Density (kg/m³)</label><input id="calDensity" type="number" inputmode="decimal" min="900" max="1300" step="1" placeholder="1000"></div>
+          <div class="readout"><span>Saved density</span><strong id="calDensitySaved">—</strong></div>
+        </div>
+        <div class="inline-status">
+          <button id="calDensitySave" class="primary">Save Density</button>
+          <span class="cmd-track" aria-label="Water density progress"><span id="calDensityDone">Saved</span><span id="calCmdDENSITY">DENSITY</span></span>
+        </div>
+        <p class="note apply-status" id="calDensityState" style="margin:12px 0 0">—</p>
+      </div>
+    </div>
+  </details>
 </section>
+<div class="overlay hidden" id="airOverlay" role="dialog" aria-modal="true" aria-labelledby="airOverlayTitle">
+  <div class="overlay-card">
+    <h3 id="airOverlayTitle">Calibrating... 30 s</h3>
+    <div class="progress" aria-hidden="true"><div id="airOverlayBar"></div></div>
+    <p id="airOverlayMsg">Keep the probe still in open air and do not touch the cable</p>
+    <p class="muted" id="airOverlayLive">—</p>
+    <button id="airOverlayClose" class="hidden">Close</button>
+  </div>
+</div>
 <section id="log" class="hidden">
   <div class="card">
     <div class="card-head"><h2 class="card-title"><span class="ico"><svg class="i"><use href="#i-file"/></svg></span>Event log</h2>
@@ -681,6 +758,7 @@ function gmOnTelemetry(t,retained,at){
   const lv=levelView(t);
   if(lv.state==='ok'){gm.trend.push({t:at,v:lv.bgl});gm.trend=gm.trend.filter(p=>p.t>=Date.now()-TREND_WINDOW_MS).slice(-900);}
   cmdVerify(t);
+  airOnTelemetry(t,at);
 }
 function gmStaleAfter(){
   if(!gm.gaps.length)return STALE_DEFAULT_MS;
@@ -689,11 +767,12 @@ function gmStaleAfter(){
 }
 function gmDataFresh(){return gm.telemetryAt!=null&&Date.now()-gm.telemetryAt<=gmStaleAfter();}
 
-/* ---------- Water level & temperature (formula and fault rules from glt500t-calibration.js) ----------
+/* ---------- Water level & temperature (formula and field status from glt500t-calibration.js) ----------
    With a saved site calibration the level is calculated here from the live level voltage:
-     BGL = (wire − casing) − ((V − airZero) / span × range) + correction.
-   Without one, the controller's own reported level is shown. A non-OK level_status (under_range /
-   over_range) or a voltage outside the valid band is a sensor fault: no number is ever shown. */
+     head = ((V − airZero) / 2.0) × 60 × (1000 / density);  DTW = wire − head;
+     BGL  = DTW − casing + correction.
+   Without one, the controller's own reported level is shown. The field status (ADC missing, out of
+   range, below the air zero) decides whether a number is shown at all. */
 function activeCalibration(){
   if(!GLT)return null;
   if(cal.persisted||!gm.telemetry)return cal.data;
@@ -702,17 +781,19 @@ function activeCalibration(){
   if(Number.isFinite(t.wire_length_m))c.wireLengthM=t.wire_length_m;
   if(Number.isFinite(t.casing_height_m))c.casingHeightM=t.casing_height_m;
   if(Number.isFinite(t.correction_m))c.correctionM=t.correction_m;
+  if(Number.isFinite(t.water_density_kg_m3))c.waterDensityKgM3=t.water_density_kg_m3;
   return c;
 }
 function levelView(t){
-  const base={state:'no_data',bgl:null,depth:null,source:null,label:null,status:''};
+  const base={state:'no_data',bgl:null,depth:null,dtw:null,raw:null,source:null,label:null,status:'',field:'no_data',severity:'warn',message:''};
   if(!GLT||!t)return base;
   const hasV=Number.isFinite(t.level_voltage_v);
   const r=GLT.evaluateLevel({levelVoltageV:hasV?t.level_voltage_v:null,levelStatus:t.level_status,calibration:activeCalibration()});
-  if(r.state==='fault')return {...base,state:'fault',label:r.faultLabel,status:r.status};
-  if(r.state==='ok'&&(cal.persisted||!Number.isFinite(t.water_level_bgl_m)))return {...base,state:'ok',bgl:r.waterLevelBglM,depth:r.waterDepthM,source:cal.persisted?'scada':'controller-config',status:'ok'};
-  if(Number.isFinite(t.water_level_bgl_m))return {...base,state:'ok',bgl:t.water_level_bgl_m,depth:Number.isFinite(t.depth_m)?t.depth_m:null,source:'controller',status:String(t.level_status||'ok')};
-  return base;
+  const fs={field:r.fieldStatus,severity:r.severity,message:r.message,depth:r.headM,dtw:r.dtwM,raw:r.bglRawM};
+  if(r.state==='fault')return {...base,...fs,state:'fault',label:r.faultLabel,status:r.status};
+  if(r.state==='ok'&&(cal.persisted||!Number.isFinite(t.water_level_bgl_m)))return {...base,...fs,state:'ok',bgl:r.waterLevelBglM,source:cal.persisted?'scada':'controller-config',status:'ok'};
+  if(Number.isFinite(t.water_level_bgl_m))return {...base,...fs,state:'ok',bgl:t.water_level_bgl_m,depth:Number.isFinite(t.depth_m)?t.depth_m:r.headM,dtw:Number.isFinite(t.dtw_m)?t.dtw_m:r.dtwM,source:'controller',status:String(t.level_status||'ok')};
+  return {...base,...fs};
 }
 function tempView(t){
   if(!GLT||!t)return {state:'no_data',valueC:null,faultLabel:null};
@@ -745,7 +826,8 @@ function gmAlarms(){
   if(gm.telemetryAt&&!gmDataFresh())a.push(['stale','No telemetry for '+fmtAge(Date.now()-gm.telemetryAt)+' — data is stale.']);
   if(!gm.telemetry)return a;
   const lv=levelView(gm.telemetry),tv=tempView(gm.telemetry);
-  if(lv.state==='fault')a.push(['level','Level sensor: '+lv.label+' ('+lv.status+').']);
+  if(lv.state==='fault')a.push(['level','Level sensor: '+lv.label+' ('+(lv.field==='below_air_zero'?lv.field:lv.status)+').']);
+  else if(lv.field==='check_cable_length')a.push(['cable','Level sensor: '+lv.message+'.']);
   if(tv.state==='fault')a.push(['temp','Temperature sensor: '+tv.faultLabel+' ('+String(gm.telemetry.temperature_status).toLowerCase()+').']);
   if(lv.state==='ok'&&lv.bgl<0)a.push(['above','Water above ground level by '+(-lv.bgl).toFixed(2)+' m (negative BGL) — check the installation.']);
   return a;
@@ -771,7 +853,10 @@ function renderLive(){
   setText('kBgl',lv.state==='ok'?lv.bgl.toFixed(2)+' m':'—');
   $('kBglFault').classList.toggle('hidden',lv.state!=='fault');
   if(lv.state==='fault')setText('kBglFault',lv.label);
-  setText('kBglSub',!has?'Waiting for telemetry':lv.state==='fault'?'Level status: '+lv.status+' — no water level is shown until the sensor reads in range.':lv.state==='ok'?((lv.bgl<0?'⚠ Water above ground level · ':'')+SOURCE_TEXT[lv.source]+(stale?' · STALE':'')):'The controller did not report a level.');
+  const showBanner=has&&lv.state!=='fault'&&lv.field!=='no_data';
+  $('kFieldStatus').className='field-status '+lv.severity+(showBanner?'':' hidden');
+  setText('kFieldStatus',showBanner?lv.message:'—');
+  setText('kBglSub',!has?'Waiting for telemetry':lv.state==='fault'?(lv.field==='below_air_zero'?'Head '+lv.depth.toFixed(2)+' m — no water level is shown until Air Calibration is redone.':'Level status: '+lv.status+' — no water level is shown until the sensor reads in range.'):lv.state==='ok'?((lv.bgl<0?'⚠ Water above ground level · ':'')+SOURCE_TEXT[lv.source]+(stale?' · STALE':'')):'The controller did not report a level.');
   $('kpiBgl').classList.toggle('faulted',lv.state==='fault');
   $('kpiBgl').classList.toggle('alarming',lv.state==='fault'||(lv.state==='ok'&&lv.bgl<0));
   const valid=cal.data&&cal.data.calibrationStatus==='VALID';
@@ -784,19 +869,25 @@ function renderLive(){
   $('kpiTemp').classList.toggle('faulted',tv.state==='fault');
   setText('kTempSub',!has?'Waiting for telemetry':tv.state==='fault'?'Temperature status: '+String(t.temperature_status).toLowerCase():tv.state==='ok'?'Water temperature at the sensor'+(stale?' · STALE':''):'Not reported by this controller');
   // Sensor diagnostics (collapsed by default)
-  const lvV=fmtNum(t.level_voltage_v,3),tvV=fmtNum(t.temperature_voltage_v,3);
+  const lvV=fmtNum(t.level_voltage_v,4),tvV=fmtNum(t.temperature_voltage_v,3);
   const air=cal.data?cal.data.airZeroVoltageV:null;
+  const airUsed=GLT?GLT.geometryOf(activeCalibration()).airZeroVoltageV:air;
+  setText('dDtw',Number.isFinite(lv.dtw)?lv.dtw.toFixed(3)+' m':'—');
+  setText('dHead',Number.isFinite(lv.depth)?lv.depth.toFixed(3)+' m':'—');
   setText('dLevelV',lvV==null?'—':lvV+' V');
+  setText('dDiffMv',Number.isFinite(t.level_voltage_v)&&Number.isFinite(airUsed)?((t.level_voltage_v-airUsed)*1000).toFixed(1)+' mV':'—');
+  setText('dNoise',Number.isFinite(t.noise_mv)?'± '+t.noise_mv.toFixed(2)+' mV':'—');
   setText('dTempV',tvV==null?'—':tvV+' V');
   setText('dCsq',Number.isFinite(t.signal_csq)?t.signal_csq+(t.signal_csq===99?' (unknown)':' ('+(-113+2*t.signal_csq)+' dBm)'):'—');
-  setText('dAirZero',(Number.isFinite(air)?air.toFixed(3)+' V saved':'—')+(Number.isFinite(t.air_zero_v)?' · controller '+t.air_zero_v.toFixed(3)+' V':''));
+  setText('dAirZero',(Number.isFinite(air)?air.toFixed(4)+' V saved':'—')+(Number.isFinite(t.air_zero_v)?' · controller '+t.air_zero_v.toFixed(4)+' V':''));
+  setText('dFieldStatus',has?lv.field+(t.field_status&&t.field_status!==lv.field?' · controller '+t.field_status:''):'—');
   setText('dLevelStatus',t.level_status||'—');setText('dTempStatus',t.temperature_status||'—');
   setText('dCtrlBgl',fmtNum(t.water_level_bgl_m,2)!=null?fmtNum(t.water_level_bgl_m,2)+' m':'—');
   const geo=['wire_length_m','casing_height_m','correction_m'].map(k=>Number.isFinite(t[k])?(k==='correction_m'?signedM(t[k],3):t[k].toFixed(3)):'—');
   setText('dCtrlGeo',has?geo.join(' · ')+' m':'—');
   setText('dCalCount',Number.isFinite(t.cal_count)?String(t.cal_count):'—');
   setText('dUptime',fmtUptime(t.uptime_s)+(Number.isFinite(t.seq)?' · #'+t.seq:''));setText('dFw',t.fw||'—');
-  setText('diagSummary',has?'Level '+(lvV==null?'—':lvV+' V')+' · Temp '+(tvV==null?'—':tvV+' V')+' · CSQ '+(Number.isFinite(t.signal_csq)?t.signal_csq:'—')+' · Air zero '+(Number.isFinite(air)?air.toFixed(3)+' V':'—'):'No telemetry yet');
+  setText('diagSummary',has?'Level '+(lvV==null?'—':lvV+' V')+' · Temp '+(tvV==null?'—':tvV+' V')+' · CSQ '+(Number.isFinite(t.signal_csq)?t.signal_csq:'—')+' · Air zero '+(Number.isFinite(air)?air.toFixed(4)+' V':'—'):'No telemetry yet');
   setText('fUpdated',gm.telemetryAt?'Updated '+fmtAge(Date.now()-gm.telemetryAt)+' ago'+(stale?' · stale':''):'No telemetry yet');
   renderWell(lv,has);drawTrend();
 }
@@ -821,7 +912,7 @@ function renderWell(lv,has){
     $('wellWater').setAttribute('y',String(BOTTOM));$('wellWater').setAttribute('height','0');
     $('wellWaterLine').setAttribute('y1',String(BOTTOM));$('wellWaterLine').setAttribute('y2',String(BOTTOM));
     $('wellBglArrow').setAttribute('y2',String(GL));setText('wellBglLabel','—');
-    $('wellNote').textContent=!has?'Waiting for telemetry.':lv.state==='fault'?'Sensor Disconnected / Out of Range: the water level is not drawn.':'The controller did not report a water level.';
+    $('wellNote').textContent=!has?'Waiting for telemetry.':lv.state==='fault'?lv.label+': the water level is not drawn.':'The controller did not report a water level.';
     return;
   }
   const wy=y(Math.max(0,bgl));
@@ -853,11 +944,13 @@ function drawTrend(){
   ctx.fillStyle='#155EEF';pts.forEach(p=>{ctx.beginPath();ctx.arc(x(p.t),y(p.v),2.5,0,Math.PI*2);ctx.fill();});
 }
 
-/* ---------- Controller commands: AIR_CAL / WIRE / CASING / CORRECTION → API → ACK → telemetry ----------
+/* ---------- Controller commands: AIR_CAL / WIRE / CASING / CORRECTION / DENSITY → API → ACK → telemetry ----------
    Sent through the SpaceIoT backend (POST /api/ground-monitoring/command: role check, rate limit,
    activity log) to {site}/calibration/cmd. A command is done when the controller ACKs it; when its
    telemetry reports the value back it is also marked verified. */
-const CMD_FIELD={AIR_CAL:'air_zero_v',WIRE:'wire_length_m',CASING:'casing_height_m',CORRECTION:'correction_m'};
+const CMD_FIELD={AIR_CAL:'air_zero_v',WIRE:'wire_length_m',CASING:'casing_height_m',CORRECTION:'correction_m',DENSITY:'water_density_kg_m3'};
+const CMD_DECIMALS={AIR_CAL:4,DENSITY:1};
+const cmdVal=(key,v)=>typeof v==='number'?v.toFixed(CMD_DECIMALS[key]??3):String(v);
 const CMD_STATE_TEXT={sending:'sending…',sent:'awaiting ACK',acked:'ACK ✓',verified:'ACK ✓ · verified',rejected:'rejected',failed:'not sent',no_ack:'no ACK'};
 let cmds={};
 function cmdClearAll(){for(const c of Object.values(cmds)){clearTimeout(c.ackTimer);clearTimeout(c.verifyTimer);}cmds={};}
@@ -875,29 +968,32 @@ async function cmdSend(key,value){
   cmds[key]=c;renderCal();
   const r=await gmBridgeRequest('command',c.topic,{command:{key,value}});
   if(cmds[key]!==c||c.topic!==gm.topic)return c;
-  if(!r.ok){c.state='failed';c.reason=gmErrorText(r);logEvent('command',key+'='+value.toFixed(3)+' NOT sent to '+gm.siteId+': '+c.reason);renderCal();return c;}
+  if(!r.ok){c.state='failed';c.reason=gmErrorText(r);logEvent('command',key+'='+cmdVal(key,value)+' NOT sent to '+gm.siteId+': '+c.reason);renderCal();return c;}
   c.commandId=typeof r.data.commandId==='string'?r.data.commandId:null;c.state='sent';
-  logEvent('command','Sent '+(r.data.payload||key+'='+value.toFixed(3))+' to '+gm.siteId+' (QoS 1).');
+  logEvent('command','Sent '+(r.data.payload||key+'='+cmdVal(key,value))+' to '+gm.siteId+' (QoS 1).');
   c.ackTimer=setTimeout(()=>{if(cmds[key]!==c||c.state!=='sent')return;c.state='no_ack';c.reason='No ACK within 60 s: the controller may be offline or run firmware without this command.';logEvent('ack','No ACK for '+key+' from '+gm.siteId+' within 60 s.');renderCal();},ACK_TIMEOUT_MS);
   renderCal();return c;
 }
 function cmdOnAck(a,commandId){
   const key=String(a.key||'').toUpperCase(),val=Number(a.value);
-  logEvent('ack','ACK '+key+'='+(Number.isFinite(val)?val.toFixed(3):a.value)+' · '+a.result+(a.reason?' ('+a.reason+')':'')+(Number.isFinite(a.cal_count)?' · cal_count '+a.cal_count:'')+'.');
+  logEvent('ack','ACK '+key+'='+(Number.isFinite(val)?cmdVal(key,val):a.value)+' · '+a.result+(a.reason?' ('+a.reason+')':'')+(Number.isFinite(a.cal_count)?' · cal_count '+a.cal_count:'')+'.');
   const c=cmds[key];if(!c||c.state!=='sent')return;
-  const matches=commandId&&c.commandId?commandId===c.commandId:(Number.isFinite(val)&&Math.abs(val-c.value)<=VALUE_TOLERANCE);
+  // AIR_CAL=START is answered after 30 s with the measured air zero (or a rejection): match it by commandId.
+  const matches=commandId&&c.commandId?commandId===c.commandId:typeof c.value==='string'?true:(Number.isFinite(val)&&Math.abs(val-c.value)<=VALUE_TOLERANCE);
   if(!matches)return;
   clearTimeout(c.ackTimer);
-  if(a.accepted!==true){c.state='rejected';c.reason='Rejected by the controller: '+(a.reason||a.result)+'.';renderCal();return;}
+  if(a.accepted!==true){c.state='rejected';c.rawReason=String(a.reason||a.result);c.reason='Rejected by the controller: '+(a.reason||a.result)+'.';renderCal();airOnAck(c,a);return;}
+  if(typeof c.value==='string'&&Number.isFinite(val))c.value=val;
   c.state='acked';
   c.verifyTimer=setTimeout(()=>{c.verifyTimer=null;},VERIFY_TIMEOUT_MS);
   renderCal();
+  airOnAck(c,a);
 }
 function cmdVerify(t){
   for(const c of Object.values(cmds)){
     if(c.state!=='acked'||!c.verifyTimer)continue;
     const f=CMD_FIELD[c.key];
-    if(Number.isFinite(t[f])&&Math.abs(t[f]-c.value)<=VALUE_TOLERANCE){clearTimeout(c.verifyTimer);c.verifyTimer=null;c.state='verified';logEvent('command',c.key+'='+c.value.toFixed(3)+' verified by telemetry from '+gm.siteId+'.');}
+    if(typeof c.value==='number'&&Number.isFinite(t[f])&&Math.abs(t[f]-c.value)<=VALUE_TOLERANCE){clearTimeout(c.verifyTimer);c.verifyTimer=null;c.state='verified';logEvent('command',c.key+'='+cmdVal(c.key,c.value)+' verified by telemetry from '+gm.siteId+'.');}
   }
 }
 function cmdChip(id,key){
@@ -910,7 +1006,9 @@ const cmdProblem=keys=>keys.map(k=>cmds[k]).find(c=>c&&(c.state==='failed'||c.st
 
 /* ---------- Site Calibration tab: Step 1 Air Calibration, Step 2 dimensions & correction ---------- */
 const DIM_KEYS=['WIRE','CASING','CORRECTION'];
-const calUi={air:{saved:null,note:''},dims:{saved:null,note:''},busy:false};
+const calUi={air:{saved:null,note:''},dims:{saved:null,note:''},dip:{saved:null,note:''},dens:{saved:null,note:''},busy:false};
+const CAL_BUTTONS=['calAirRun','calSave','calReset','calDipMatch','calDensitySave'];
+const corrInput=v=>v.toFixed(Math.abs(v*100-Math.round(v*100))>1e-6?3:2);
 function calEditBlocked(){
   if(!GLT)return 'The calibration module (glt500t-calibration.js) did not load: reload the dashboard.';
   if(!gmBridge.available)return 'Calibration is only available inside the SpaceIoT app (SCADA › Ground Monitoring).';
@@ -928,13 +1026,15 @@ function calPrefill(force){
   if(!cal.data||(cal.touched&&!force))return;
   $('calWire').value=cal.data.wireLengthM.toFixed(2);
   $('calCasing').value=cal.data.casingHeightM.toFixed(2);
-  $('calCorr').value=cal.data.correctionM.toFixed(2);
+  $('calCorr').value=corrInput(cal.data.correctionM);
+  $('calDensity').value=String(cal.data.waterDensityKgM3);
   cal.touched=false;
 }
 async function calLoad(){
   const key=gm.topic||'';
   cal.siteKey=key;cal.persisted=false;cal.dimsSaved=false;cal.data=GLT?GLT.factoryDefaults():null;cal.touched=false;
-  calUi.air={saved:null,note:''};calUi.dims={saved:null,note:''};
+  calUi.air={saved:null,note:''};calUi.dims={saved:null,note:''};calUi.dip={saved:null,note:''};calUi.dens={saved:null,note:''};
+  if(airRun&&!airRun.done&&airRun.key!==key)airFinish(false,'The site changed during the calibration: nothing was saved for the new site.');
   if(!GLT||!gmBridge.available||!key){cal.state='waiting';renderCal();return;}
   const seq=++cal.loadSeq;cal.state='loading';renderCal();
   const r=await gmBridgeRequest('load',key);
@@ -946,7 +1046,7 @@ async function calLoad(){
 function calFollowSite(){if(GLT&&gmBridge.available&&(gm.topic||'')!==cal.siteKey)calLoad();}
 function calDimInput(){
   const num=(id,empty)=>{const raw=String($(id).value??'').trim();if(raw==='')return empty;const n=Number(raw);return Number.isFinite(n)?n:NaN;};
-  return {wireLengthM:num('calWire',null),casingHeightM:num('calCasing',0),correctionM:num('calCorr',0)};
+  return {wireLengthM:num('calWire',null),casingHeightM:num('calCasing',0),correctionM:num('calCorr',0),waterDensityKgM3:cal.data?cal.data.waterDensityKgM3:undefined};
 }
 function calRenderPreview(){
   const chk=GLT.validateSiteDimensions(calDimInput());
@@ -959,14 +1059,14 @@ function calRenderPreview(){
   if(!t){setText('calPreviewBgl','—');setText('calPreviewDepth','Waiting for telemetry');return chk;}
   const r=GLT.evaluateLevel({levelVoltageV:Number.isFinite(t.level_voltage_v)?t.level_voltage_v:null,levelStatus:t.level_status,calibration:{...cal.data,...v}});
   setText('calPreviewBgl',r.state==='ok'?r.waterLevelBglM.toFixed(2)+' m BGL':r.state==='fault'?'— '+r.faultLabel:'—');
-  setText('calPreviewDepth',r.state==='ok'?r.waterDepthM.toFixed(2)+' m':'—');
+  setText('calPreviewDepth',Number.isFinite(r.headM)?r.headM.toFixed(2)+' m':'—');
   return chk;
 }
 function calSetNote(id,text,cls){$(id).textContent=text;$(id).className='note apply-status'+(cls?' '+cls:'');}
 function renderCal(){
   if(!GLT){
     $('calBridgeState').className='status bad';$('calBridgeState').textContent='Calibration module (glt500t-calibration.js) did not load — reload the dashboard';
-    ['calAirRun','calSave','calReset'].forEach(id=>{$(id).disabled=true;});return;
+    CAL_BUTTONS.forEach(id=>{$(id).disabled=true;});return;
   }
   const bs=$('calBridgeState');
   bs.textContent=gmBridge.state==='standalone'?'Not available (open inside the SpaceIoT app)':!gmBridge.available?'Connecting to the SpaceIoT app…':!cal.siteKey?'Select a site':cal.state==='loading'?'Loading…':cal.state==='error'?'Could not load calibration':cal.persisted?(cal.data.calibrationStatus==='VALID'?'Calibrated':'Air calibration required'):'Not calibrated — factory defaults';
@@ -974,20 +1074,20 @@ function renderCal(){
   const air=cal.data.airCalibratedAt?true:false;
   $('calProg1').className=air?'done':'';
   ['calProg2','calProg3','calProg4'].forEach(id=>{$(id).className=cal.dimsSaved?'done':'';});
-  setText('calMeta',cal.siteKey?'Site '+cal.siteKey+' · last change '+fmtDate(cal.data.lastCalibrationDate)+(cal.data.calibratedBy?' by '+cal.data.calibratedBy:'')+' · formula: BGL = (Wire − Casing) − Water depth + Correction':'No site selected.');
+  setText('calMeta',cal.siteKey?'Site '+cal.siteKey+' · last change '+fmtDate(cal.data.lastCalibrationDate)+(cal.data.calibratedBy?' by '+cal.data.calibratedBy:'')+' · formula: BGL = (Wire − Head) − Casing + Correction':'No site selected.');
   // Step 1
   const t=gm.telemetry;
   const lvStatus=t?(GLT.isSensorFaultStatus(t.level_status)?String(t.level_status).toLowerCase():GLT.levelStatusFromVoltage(t.level_voltage_v)):null;
   setText('calLiveV',!t?'Waiting for telemetry':(Number.isFinite(t.level_voltage_v)?t.level_voltage_v.toFixed(3)+' V':'—')+(lvStatus&&lvStatus!=='ok'?' · '+GLT.LEVEL_FAULT_LABEL:'')+(t&&!gmDataFresh()?' · stale':''));
-  setText('calAirZero',cal.data.airZeroVoltageV.toFixed(3)+' V'+(air?' · captured '+fmtDate(cal.data.airCalibratedAt):' (factory)'));
+  setText('calAirZero',cal.data.airZeroVoltageV.toFixed(4)+' V'+(air?' · captured '+fmtDate(cal.data.airCalibratedAt):' (factory)'));
   const blocked=calEditBlocked();
-  for(const id of ['calAirRun','calSave','calReset']){$(id).disabled=!!blocked||calUi.busy;$(id).title=blocked||'';}
+  for(const id of CAL_BUTTONS){$(id).disabled=!!blocked||calUi.busy;$(id).title=blocked||'';}
   $('calAirSaved').className=calUi.air.saved===true?'good':calUi.air.saved===false?'bad':calUi.air.saved==='on'?'on':'';
   cmdChip('calCmdAIR_CAL','AIR_CAL');
   const airProblem=cmdProblem(['AIR_CAL']);
-  calSetNote('calAirState',calUi.air.note||(blocked&&blocked!=='Select a site first.'?blocked:'Sensor in open air? Press Run Air Calibration: the live voltage becomes the zero.'),calUi.air.saved===false||airProblem?'bad':cmdDone(['AIR_CAL'])?'good':'');
+  calSetNote('calAirState',calUi.air.note||(blocked&&blocked!=='Select a site first.'?blocked:'Sensor in open air? Press Run Air Calibration: 30 seconds of readings are averaged and checked, then become the zero.'),calUi.air.saved===false||(airProblem&&calUi.air.saved!=='on')?'bad':cmdDone(['AIR_CAL'])?'good':'');
   if(airProblem&&calUi.air.saved===true)calSetNote('calAirState','Air zero saved in SpaceIoT. Controller: '+airProblem.reason,'bad');
-  else if(calUi.air.saved===true&&cmdDone(['AIR_CAL']))calSetNote('calAirState','Air zero '+cal.data.airZeroVoltageV.toFixed(3)+' V saved and acknowledged by the controller.','good');
+  else if(calUi.air.saved===true&&cmdDone(['AIR_CAL']))calSetNote('calAirState','Air zero '+cal.data.airZeroVoltageV.toFixed(4)+' V saved and acknowledged by the controller.','good');
   // Step 2
   calRenderPreview();
   $('calDimSaved').className=calUi.dims.saved===true?'good':calUi.dims.saved===false?'bad':calUi.dims.saved==='on'?'on':'';
@@ -996,28 +1096,121 @@ function renderCal(){
   if(dimProblem&&calUi.dims.saved===true)calSetNote('calSaveState','Saved in SpaceIoT. Controller '+dimProblem.key+': '+dimProblem.reason,'bad');
   else if(calUi.dims.saved===true&&cmdDone(DIM_KEYS))calSetNote('calSaveState','Saved and acknowledged by the controller: wire '+cal.data.wireLengthM.toFixed(3)+' m, casing '+cal.data.casingHeightM.toFixed(3)+' m, correction '+signedM(cal.data.correctionM,3)+' m.','good');
   else calSetNote('calSaveState',calUi.dims.note||(blocked&&blocked!=='Select a site first.'?blocked:'Enter the three measurements, check the preview, then Save & Send to Controller.'),calUi.dims.saved===false?'bad':'');
+  // Advanced: dip meter match and water density
+  const dr=calDipReading();
+  setText('calDipRaw',!dr?'Waiting for a fresh reading':Number.isFinite(dr.bglRawM)&&dr.state==='ok'?dr.bglRawM.toFixed(3)+' m BGL':'— '+dr.message);
+  $('calDipSaved').className=calUi.dip.saved===true?'good':calUi.dip.saved===false?'bad':calUi.dip.saved==='on'?'on':'';
+  cmdChip('calDipCmd','CORRECTION');
+  const dipProblem=calUi.dip.saved===true?cmdProblem(['CORRECTION']):null;
+  if(dipProblem)calSetNote('calDipState','Correction saved in SpaceIoT. Controller: '+dipProblem.reason,'bad');
+  else if(calUi.dip.saved===true&&cmdDone(['CORRECTION']))calSetNote('calDipState','Matched: correction '+signedM(cal.data.correctionM,3)+' m saved and acknowledged by the controller.','good');
+  else calSetNote('calDipState',calUi.dip.note||(blocked&&blocked!=='Select a site first.'?blocked:'Probe under water? Enter the dip meter reading and press Match.'),calUi.dip.saved===false?'bad':'');
+  setText('calDensitySaved',cal.data.waterDensityKgM3.toFixed(1)+' kg/m³');
+  $('calDensityDone').className=calUi.dens.saved===true?'good':calUi.dens.saved===false?'bad':calUi.dens.saved==='on'?'on':'';
+  cmdChip('calCmdDENSITY','DENSITY');
+  const densProblem=calUi.dens.saved===true?cmdProblem(['DENSITY']):null;
+  if(densProblem)calSetNote('calDensityState','Density saved in SpaceIoT. Controller: '+densProblem.reason,'bad');
+  else if(calUi.dens.saved===true&&cmdDone(['DENSITY']))calSetNote('calDensityState','Water density '+cal.data.waterDensityKgM3.toFixed(1)+' kg/m³ saved and acknowledged by the controller.','good');
+  else calSetNote('calDensityState',calUi.dens.note||(blocked&&blocked!=='Select a site first.'?blocked:'Between 900 and 1300 kg/m³ (fresh water 1000).'),calUi.dens.saved===false?'bad':'');
 }
+/* ---------- Step 1: 30-second Air Calibration (AIR_CAL=START) ----------
+   The controller ignores the first 2 s, averages the next 28 s and answers with the new air zero (it has
+   already stored it) or why it refused (sensor_fault, insufficient_samples, out_of_air_window,
+   not_steady). The dashboard then saves that value in SpaceIoT. Older firmware answers AIR_CAL=START
+   with unknown_key / invalid_number / "not a number": the dashboard then checks the telemetry it
+   received over the same 30 s the same way (0.70–0.88 V, at most 3 mV spread), saves the average and
+   sends AIR_CAL=<average>. */
+const AIR_MS=GLT?GLT.SPEC.AIR_CAL_DURATION_S*1000:30000,AIR_SETTLE_MS=GLT?GLT.SPEC.AIR_CAL_SETTLE_S*1000:2000,AIR_GRACE_MS=25000;
+const AIR_FALLBACK_RE=/unknown_key|invalid_number|not a number|unsupported/i;
+let airRun=null;
+function airReasonText(reason){const r=String(reason||'');const code=Object.keys(GLT.AIR_WINDOW_REASONS).find(k=>r===k||r.startsWith(k));return code?GLT.AIR_WINDOW_REASONS[code]:r==='busy'?'An Air Calibration is already running on the controller.':'Rejected by the controller: '+r+'.';}
+function airOverlay(title,cls,msg,pct){
+  $('airOverlay').classList.remove('hidden');
+  $('airOverlayTitle').textContent=title;$('airOverlayTitle').className=cls||'';
+  if(msg!=null)$('airOverlayMsg').textContent=msg;
+  $('airOverlayBar').style.width=Math.max(0,Math.min(100,pct))+'%';
+}
+function airTick(){
+  if(!airRun||airRun.done)return;
+  if(airRun.key!==cal.siteKey){airFinish(false,'The site changed during the calibration.');return;}
+  const el=Date.now()-airRun.startedAt,left=Math.max(0,Math.ceil((AIR_MS-el)/1000));
+  if(el<AIR_MS)airOverlay('Calibrating... '+left+' s','',null,el/AIR_MS*100);
+  else airOverlay(airRun.mode==='fallback'?'Checking the readings...':'Waiting for the controller...','',null,100);
+  setText('airOverlayLive',Number.isFinite(airRun.lastV)?'Live sensor voltage '+airRun.lastV.toFixed(4)+' V'+(airRun.mode==='fallback'?' · '+airRun.samples.length+' readings':''):'Waiting for a reading');
+  if(el>=AIR_MS&&airRun.mode==='fallback'&&!airRun.saving)airFallback();
+  else if(el>=AIR_MS+AIR_GRACE_MS&&airRun.mode==='controller'&&!airRun.saving)airFinish(false,'No result from the controller within '+Math.round((AIR_MS+AIR_GRACE_MS)/1000)+' s: it may be offline.');
+}
+function airOnTelemetry(t,at){
+  if(!airRun||airRun.done)return;
+  airRun.lastV=Number.isFinite(t.level_voltage_v)?t.level_voltage_v:null;
+  const el=at-airRun.startedAt;
+  if(el<AIR_SETTLE_MS||el>AIR_MS)return;
+  const fault=GLT.isSensorFaultStatus(t.level_status);
+  airRun.samples.push(fault||!Number.isFinite(t.level_voltage_v)?null:t.level_voltage_v);
+}
+function airOnAck(c,a){
+  if(!airRun||airRun.done||c.key!=='AIR_CAL'||c!==airRun.cmd)return;
+  if(a.accepted===true){
+    const v=Number(a.value);
+    if(!Number.isFinite(v)){airFinish(false,'The controller did not report the air zero it stored.');return;}
+    airSave(v,'controller',{});return;
+  }
+  const reason=String(a.reason||a.result||'');
+  if(AIR_FALLBACK_RE.test(reason)){
+    airRun.mode='fallback';delete cmds.AIR_CAL;
+    logEvent('info','Controller '+gm.siteId+' has no 30-second Air Calibration ('+reason+'): the dashboard averages the live readings instead.');
+    $('airOverlayMsg').textContent='Keep the probe still in open air and do not touch the cable · this controller has no 30-second routine, the dashboard averages its readings';
+    renderCal();return;
+  }
+  airFinish(false,airReasonText(reason));
+}
+function airFallback(){
+  airRun.saving=true;
+  const chk=GLT.checkAirWindow(airRun.samples,GLT.SPEC.AIR_CAL_MIN_TELEMETRY_SAMPLES);
+  if(!chk.ok){airFinish(false,GLT.AIR_WINDOW_REASONS[chk.reason]+(chk.averageV!=null?' (average '+chk.averageV.toFixed(4)+' V, spread '+(chk.spreadV*1000).toFixed(1)+' mV)':''));return;}
+  airSave(chk.averageV,'dashboard',{samples:chk.count,spreadMv:Math.round(chk.spreadV*1e5)/100});
+}
+async function airSave(value,source,extra){
+  const run=airRun;run.saving=true;
+  setText('airOverlayTitle','Saving...');
+  const r=await gmBridgeRequest('airCal',run.key,{calibration:{airZeroVoltageV:value,levelStatus:'ok',source,...extra}});
+  if(airRun!==run||run.done)return;
+  if(!r.ok||!r.data.calibration){airFinish(false,'Not saved in SpaceIoT: '+gmErrorText(r));return;}
+  calApply(r.data);calUi.air={saved:true,note:''};
+  logEvent('info','Air Calibration saved for '+run.key+': air zero '+cal.data.airZeroVoltageV.toFixed(4)+' V ('+(source==='controller'?'controller 30 s average':'dashboard 30 s average')+').');
+  airFinish(true,'Air zero '+cal.data.airZeroVoltageV.toFixed(4)+' V saved'+(source==='controller'?' in SpaceIoT and in the controller.':' in SpaceIoT. Sending AIR_CAL to the controller…'));
+  if(source==='dashboard'){const why=cmdReady();if(why){calUi.air.note='Air zero saved in SpaceIoT. Not sent to the controller: '+why;renderAll();return;}await cmdSend('AIR_CAL',cal.data.airZeroVoltageV);renderAll();}
+}
+function airFinish(ok,msg){
+  if(!airRun||airRun.done)return;
+  airRun.done=true;clearInterval(airRun.timer);
+  airOverlay(ok?'✓ Calibration complete':'✗ Calibration failed',ok?'good':'bad',msg,100);
+  $('airOverlayClose').classList.remove('hidden');
+  calUi.busy=false;
+  if(!ok){calUi.air={saved:false,note:'Air Calibration failed: '+msg};logEvent('info','Air Calibration failed for '+airRun.key+': '+msg);}
+  else if(!calUi.air.note)calUi.air.note='';
+  renderAll();
+}
+function airClose(){if(airRun&&!airRun.done)return;$('airOverlay').classList.add('hidden');$('airOverlayClose').classList.add('hidden');airRun=null;}
 async function calRunAir(){
   const blocked=calEditBlocked();if(blocked){calUi.air.note=blocked;renderCal();return;}
   const t=gm.telemetry;
   if(!t||!gmDataFresh()){calUi.air={saved:false,note:'No fresh live reading: wait for the controller to report before running Air Calibration.'};renderCal();return;}
   const chk=GLT.validateAirCalibration({airZeroVoltageV:Number.isFinite(t.level_voltage_v)?t.level_voltage_v:null,levelStatus:t.level_status});
   if(!chk.ok){calUi.air={saved:false,note:chk.errors[0].message};logEvent('info','Air Calibration refused for '+gm.siteId+': '+chk.errors[0].message);renderCal();return;}
-  if(!confirm('Run Air Calibration for '+gm.siteId+'?\n\nThe sensor must be hanging in open air, out of the water.\n'+chk.value.toFixed(3)+' V becomes the Air Zero Voltage (0 m of water).'))return;
-  const key=cal.siteKey;
-  calUi.busy=true;calUi.air={saved:'on',note:'Saving the air zero '+chk.value.toFixed(3)+' V…'};delete cmds.AIR_CAL;renderCal();
-  const r=await gmBridgeRequest('airCal',key,{calibration:{airZeroVoltageV:chk.value,levelStatus:String(t.level_status||'ok').slice(0,24)}});
-  calUi.busy=false;
-  if(key!==cal.siteKey)return;
-  if(!r.ok||!r.data.calibration){calUi.air={saved:false,note:'Not saved: '+gmErrorText(r)};renderCal();return;}
-  calApply(r.data);calUi.air={saved:true,note:''};
-  logEvent('info','Air Calibration saved for '+key+': air zero '+cal.data.airZeroVoltageV.toFixed(3)+' V.');
   const why=cmdReady();
-  if(why){calUi.air.note='Air zero '+cal.data.airZeroVoltageV.toFixed(3)+' V saved in SpaceIoT. Not sent to the controller: '+why;renderAll();return;}
-  calUi.air.note='Air zero '+cal.data.airZeroVoltageV.toFixed(3)+' V saved. Sending AIR_CAL to the controller…';
+  if(why){calUi.air={saved:false,note:'Air Calibration runs on the controller: '+why};renderCal();return;}
+  if(!confirm('Run the 30-second Air Calibration for '+gm.siteId+'?\n\nThe sensor must hang in open air, out of the water.\nKeep the probe still and do not touch the cable until it finishes.'))return;
+  calUi.busy=true;calUi.air={saved:'on',note:'Air Calibration running (30 s)…'};delete cmds.AIR_CAL;
+  airRun={key:cal.siteKey,startedAt:Date.now(),samples:[],mode:'controller',done:false,saving:false,cmd:null,lastV:t.level_voltage_v,timer:setInterval(airTick,250)};
+  $('airOverlayClose').classList.add('hidden');
+  airOverlay('Calibrating... '+Math.round(AIR_MS/1000)+' s','','Keep the probe still in open air and do not touch the cable',0);
   renderAll();
-  await cmdSend('AIR_CAL',cal.data.airZeroVoltageV);
-  renderAll();
+  const run=airRun;
+  const c=await cmdSend('AIR_CAL','START');
+  if(airRun!==run||run.done)return;
+  run.cmd=c;
+  if(c.state==='failed')airFinish(false,'AIR_CAL=START was not sent: '+c.reason);
 }
 async function calSaveDims(){
   const blocked=calEditBlocked();if(blocked){calUi.dims.note=blocked;renderCal();return;}
@@ -1058,7 +1251,60 @@ async function calReset(){
   for(const c of [{key:'AIR_CAL',value:cal.data.airZeroVoltageV},{key:'CORRECTION',value:cal.data.correctionM}]){const sent=await cmdSend(c.key,c.value);if(sent.state==='failed')break;}
   renderAll();
 }
+/* ---------- Advanced: Match to Dip Meter, Water Density ---------- */
+function calDipReading(){
+  const t=gm.telemetry;
+  if(!GLT||!t||!gmDataFresh()||!cal.data)return null;
+  return GLT.evaluateLevel({levelVoltageV:Number.isFinite(t.level_voltage_v)?t.level_voltage_v:null,levelStatus:t.level_status,calibration:cal.data});
+}
+async function calDipMatch(){
+  const blocked=calEditBlocked();if(blocked){calUi.dip.note=blocked;renderCal();return;}
+  const raw=String($('calDip').value??'').trim(),dip=raw===''?NaN:Number(raw);
+  const reading=calDipReading();
+  if(!reading){calUi.dip={saved:false,note:'No fresh live reading: wait for the controller to report before matching.'};renderCal();return;}
+  const m=GLT.dipMeterCorrection({dipMeterBglM:dip,reading});
+  if(!m.ok){calUi.dip={saved:false,note:m.errors[0].message};logEvent('info','Dip meter match refused for '+gm.siteId+': '+m.errors[0].message);renderCal();return;}
+  if(!confirm('Match '+gm.siteId+' to the dip meter?\n\nDip meter reading '+dip.toFixed(3)+' m BGL\nLive reading before correction '+reading.bglRawM.toFixed(3)+' m BGL\nNew Correction Factor '+signedM(m.correctionM,3)+' m'))return;
+  const key=cal.siteKey,d=cal.data;
+  calUi.busy=true;calUi.dip={saved:'on',note:'Saving…'};delete cmds.CORRECTION;renderCal();
+  const r=await gmBridgeRequest('save',key,{calibration:{wireLengthM:d.wireLengthM,casingHeightM:d.casingHeightM,correctionM:m.correctionM,waterDensityKgM3:d.waterDensityKgM3,dipMeterBglM:dip}});
+  calUi.busy=false;
+  if(key!==cal.siteKey)return;
+  if(!r.ok||!r.data.calibration){calUi.dip={saved:false,note:'Not saved: '+gmErrorText(r)};renderCal();return;}
+  calApply(r.data);calUi.dip={saved:true,note:''};
+  $('calCorr').value=corrInput(cal.data.correctionM);
+  logEvent('info','Matched '+key+' to the dip meter ('+dip.toFixed(3)+' m BGL): correction '+signedM(cal.data.correctionM,3)+' m.');
+  const why=cmdReady();
+  if(why){calUi.dip.note='Correction saved in SpaceIoT. Not sent to the controller: '+why;renderAll();return;}
+  calUi.dip.note='Saved. Sending CORRECTION to the controller…';renderAll();
+  await cmdSend('CORRECTION',cal.data.correctionM);
+  renderAll();
+}
+async function calDensitySave(){
+  const blocked=calEditBlocked();if(blocked){calUi.dens.note=blocked;renderCal();return;}
+  const raw=String($('calDensity').value??'').trim(),dens=raw===''?NaN:Number(raw),d=cal.data;
+  const chk=GLT.validateSiteDimensions({wireLengthM:d.wireLengthM,casingHeightM:d.casingHeightM,correctionM:d.correctionM,waterDensityKgM3:dens});
+  const err=chk.errors.find(e=>e.field==='waterDensityKgM3')||chk.errors[0];
+  if(!chk.ok){calUi.dens={saved:false,note:err.message};renderCal();return;}
+  if(!confirm('Save water density '+chk.value.waterDensityKgM3.toFixed(1)+' kg/m³ for '+gm.siteId+' and send it to the controller?'))return;
+  const key=cal.siteKey;
+  calUi.busy=true;calUi.dens={saved:'on',note:'Saving…'};delete cmds.DENSITY;renderCal();
+  const r=await gmBridgeRequest('save',key,{calibration:{wireLengthM:d.wireLengthM,casingHeightM:d.casingHeightM,correctionM:d.correctionM,waterDensityKgM3:chk.value.waterDensityKgM3}});
+  calUi.busy=false;
+  if(key!==cal.siteKey)return;
+  if(!r.ok||!r.data.calibration){calUi.dens={saved:false,note:'Not saved: '+gmErrorText(r)};renderCal();return;}
+  calApply(r.data);calUi.dens={saved:true,note:''};$('calDensity').value=String(cal.data.waterDensityKgM3);
+  logEvent('info','Water density saved for '+key+': '+cal.data.waterDensityKgM3.toFixed(1)+' kg/m³.');
+  const why=cmdReady();
+  if(why){calUi.dens.note='Density saved in SpaceIoT. Not sent to the controller: '+why;renderAll();return;}
+  calUi.dens.note='Saved. Sending DENSITY to the controller…';renderAll();
+  await cmdSend('DENSITY',cal.data.waterDensityKgM3);
+  renderAll();
+}
 $('calAirRun').onclick=()=>{if(!$('calAirRun').disabled)calRunAir();};
+$('calDipMatch').onclick=()=>{if(!$('calDipMatch').disabled)calDipMatch();};
+$('calDensitySave').onclick=()=>{if(!$('calDensitySave').disabled)calDensitySave();};
+$('airOverlayClose').onclick=()=>airClose();
 $('calSave').onclick=()=>{if(!$('calSave').disabled)calSaveDims();};
 $('calReset').onclick=()=>{if(!$('calReset').disabled)calReset();};
 ['calWire','calCasing','calCorr'].forEach(id=>$(id).addEventListener('input',()=>{cal.touched=true;if(calUi.dims.saved!=='on')calUi.dims={saved:null,note:''};renderCal();}));

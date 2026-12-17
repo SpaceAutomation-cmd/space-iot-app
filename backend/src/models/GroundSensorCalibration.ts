@@ -7,7 +7,7 @@ import { CALIBRATION_STATUSES, GLT500T_SPEC } from '../services/glt500tCalibrati
  * own copy in NVS, see firmware/groundwater_glt500t, and is sent every change over …/calibration/cmd).
  *
  * Current fields: airZeroVoltageV + airCalibratedAt (Air Calibration), wireLengthM, casingHeightM,
- * correctionM. They have no schema defaults on purpose: a record written before 2026-12 (two-point
+ * correctionM, waterDensityKgM3 (missing = 1000 kg/m³). They have no schema defaults on purpose: a record written before 2026-12 (two-point
  * schema: activeProfile, actualZeroV, actualSpanV, spanReferenceHeadM, installationDepthM, cableLengthM)
  * must stay distinguishable so services/glt500tCalibration.ts normalizeStoredCalibration can map it
  * (missing casing → 0 m, field zero → air zero, installation depth → wire length). The legacy fields are
@@ -15,13 +15,14 @@ import { CALIBRATION_STATUSES, GLT500T_SPEC } from '../services/glt500tCalibrati
  */
 export interface ICalibrationHistoryEntry {
   at: Date;
-  action: 'save' | 'air-calibration' | 'restore-factory';
+  action: 'save' | 'air-calibration' | 'restore-factory' | 'dip-meter-match';
   by: mongoose.Types.ObjectId;
   byName: string;
   airZeroVoltageV?: number | null;
   wireLengthM?: number | null;
   casingHeightM?: number | null;
   correctionM?: number | null;
+  waterDensityKgM3?: number | null;
   calibrationStatus: string;
   notes: string;
   // Legacy (two-point schema) history entries
@@ -43,6 +44,7 @@ export interface IGroundSensorCalibration extends mongoose.Document {
   wireLengthM: number | null;
   casingHeightM: number | null;
   correctionM: number | null;
+  waterDensityKgM3: number | null;
   calibrationStatus: 'VALID' | 'REQUIRED' | 'INVALID';
   lastCalibrationDate: Date | null;
   calibratedBy: string | null;
@@ -62,13 +64,14 @@ export interface IGroundSensorCalibration extends mongoose.Document {
 
 const historySchema = new Schema<ICalibrationHistoryEntry>({
   at: { type: Date, required: true },
-  action: { type: String, enum: ['save', 'air-calibration', 'restore-factory'], required: true },
+  action: { type: String, enum: ['save', 'air-calibration', 'restore-factory', 'dip-meter-match'], required: true },
   by: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   byName: { type: String, default: '' },
   airZeroVoltageV: { type: Number },
   wireLengthM: { type: Number },
   casingHeightM: { type: Number },
   correctionM: { type: Number },
+  waterDensityKgM3: { type: Number },
   calibrationStatus: { type: String, enum: [...CALIBRATION_STATUSES, 'INVALID'], required: true },
   notes: { type: String, default: '', maxlength: 1000 },
   activeProfile: { type: String },
@@ -89,6 +92,7 @@ const schema = new Schema<IGroundSensorCalibration>({
   wireLengthM: { type: Number },
   casingHeightM: { type: Number },
   correctionM: { type: Number },
+  waterDensityKgM3: { type: Number },
   calibrationStatus: { type: String, enum: [...CALIBRATION_STATUSES, 'INVALID'], default: 'REQUIRED' },
   lastCalibrationDate: { type: Date, default: null },
   calibratedBy: { type: String, default: null },

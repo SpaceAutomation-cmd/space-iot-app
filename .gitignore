@@ -40,3 +40,6 @@ certs/
 
 # Local agent/brainstorm scratch output
 .superpowers/
+
+# Firmware: local credentials next to a sketch (see firmware/groundwater_glt500t/README.md)
+firmware/**/glt500t_secrets.h

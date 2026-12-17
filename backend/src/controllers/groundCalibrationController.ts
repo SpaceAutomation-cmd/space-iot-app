@@ -3,6 +3,7 @@ import { GroundSensorCalibration, IGroundSensorCalibration, ICalibrationHistoryE
 import {
   GLT500T_SPEC, Glt500tCalibration, calibrationStatusOf, factoryDefaults, levelStatusFromVoltage, isSensorFaultStatus,
   normalizeStoredCalibration, validateAirCalibration, validateSiteDimensions, AIR_CAL_SENSOR_FAULT_MESSAGE,
+  AIR_WINDOW_REASONS, DIP_MATCH_TOO_LARGE_MESSAGE, dipMeterCorrection, evaluateLevel,
 } from '../services/glt500tCalibration';
 import { ENGINEERING_ROLES } from '../middleware/controllerAccess';
 import { logActivity } from '../utils/logActivity';
@@ -12,15 +13,21 @@ import { getGroundMonitoringService } from './groundMonitoringController';
  * /api/ground-monitoring/calibration/:siteKey — GLT500T field calibration of a Ground Monitoring site.
  *
  *   GET                       the stored calibration (or factory defaults, persisted: false)
- *   PUT                       Step 2: { wireLengthM, casingHeightM, correctionM, notes? }
- *   POST …/air-calibration    Step 1: { airZeroVoltageV, levelStatus? } (live voltage in open air)
+ *   PUT                       Step 2 / Advanced: { wireLengthM, casingHeightM?, correctionM?, waterDensityKgM3?,
+ *                             notes?, dipMeterBglM? }. Omitted casing / correction = 0 m; omitted density =
+ *                             the stored one. With dipMeterBglM ("Match to Dip Meter") the correction is
+ *                             dipMeterBglM − raw BGL, from the backend's live reading when it has one.
+ *   POST …/air-calibration    Step 1: { airZeroVoltageV?, levelStatus?, source?, samples?, spreadMv? }
+ *                             source 'controller' (the controller's 30 s average, AIR_CAL=START),
+ *                             'dashboard' (the dashboard's 30 s average, older firmware) or 'instant'
+ *                             (default; airZeroVoltageV omitted = the backend's latest live voltage)
  *   POST …/restore-factory    air zero back to 0.500 V and correction 0 m (wire and casing kept)
  *
  * `siteKey` is the site's MQTT topic root (e.g. capuf/glt500t/bw3), URL-encoded as one path segment.
  * Records are owner-scoped, like every 4G controller API. The API is called only by the authenticated
  * SCADA wrapper (app/scada/ground-monitoring/page.tsx), never by the sandboxed dashboard, which has no
  * token. The controller copy is updated separately through POST /api/ground-monitoring/command
- * (AIR_CAL / WIRE / CASING / CORRECTION), which the dashboard sends after a successful save here.
+ * (AIR_CAL / WIRE / CASING / CORRECTION / DENSITY), which the dashboard sends after a successful save here.
  */
 
 /** Topic root: 1–10 segments of letters, digits, '.', '_' or '-' (no '.' or '..' segment), at most 128 characters. */
@@ -44,7 +51,7 @@ function historyView(doc: Partial<IGroundSensorCalibration> | null) {
     return {
       at: iso(h.at), action: h.action, byName: h.byName,
       airZeroVoltageV: v.airZeroVoltageV, wireLengthM: v.wireLengthM, casingHeightM: v.casingHeightM, correctionM: v.correctionM,
-      calibrationStatus: h.calibrationStatus, notes: h.notes ?? '',
+      waterDensityKgM3: v.waterDensityKgM3, calibrationStatus: h.calibrationStatus, notes: h.notes ?? '',
     };
   });
 }
@@ -53,7 +60,7 @@ function historyEntry(action: ICalibrationHistoryEntry['action'], user: any, cal
   return {
     at, action, by: user._id, byName: actorName(user),
     airZeroVoltageV: cal.airZeroVoltageV, wireLengthM: cal.wireLengthM, casingHeightM: cal.casingHeightM, correctionM: cal.correctionM,
-    calibrationStatus: cal.calibrationStatus, notes: cal.notes,
+    waterDensityKgM3: cal.waterDensityKgM3, calibrationStatus: cal.calibrationStatus, notes: cal.notes,
   };
 }
 
@@ -67,6 +74,7 @@ async function persist(user: any, siteKey: string, existing: IGroundSensorCalibr
     wireLengthM: next.wireLengthM,
     casingHeightM: next.casingHeightM,
     correctionM: next.correctionM,
+    waterDensityKgM3: next.waterDensityKgM3,
     calibrationStatus: next.calibrationStatus,
     lastCalibrationDate: entry.at,
     calibratedBy: actorName(user),
@@ -94,6 +102,21 @@ const bodyObject = (req: Request): Record<string, unknown> | null =>
 
 const view = (doc: unknown) => normalizeStoredCalibration(doc as Record<string, any> | null);
 
+const LIVE_MAX_AGE_MS = 60_000;
+
+/** The backend's latest telemetry for the site, when it is at most a minute old. */
+function liveTelemetry(siteKey: string) {
+  try {
+    const snap = getGroundMonitoringService().snapshot(siteKey);
+    if (!snap.telemetry || !snap.telemetryAt || Date.now() - Date.parse(snap.telemetryAt) > LIVE_MAX_AGE_MS) return null;
+    return snap.telemetry;
+  } catch {
+    return null;
+  }
+}
+
+const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
 /** GET — the stored calibration, or the factory defaults (persisted: false). */
 export async function getCalibration(req: Request, res: Response) {
   const siteKey = siteKeyOr400(req, res);
@@ -118,22 +141,57 @@ export async function saveCalibration(req: Request, res: Response) {
   if (!body) {
     return res.status(400).json({ error: 'Invalid calibration', code: 'CALIBRATION_INVALID', errors: [{ code: 'BODY_INVALID', field: null, message: 'Send the site dimensions as a JSON object.' }] });
   }
-  const check = validateSiteDimensions(body);
-  if (!check.ok || !check.value) {
-    return res.status(400).json({ error: 'Invalid calibration', code: 'CALIBRATION_INVALID', errors: check.errors });
+  const dip = body.dipMeterBglM;
+  if (dip !== undefined && !isFiniteNumber(dip)) {
+    return res.status(400).json({ error: 'Invalid calibration', code: 'CALIBRATION_INVALID', errors: [{ code: 'DIP_INVALID', field: 'dipMeterBglM', message: 'Enter the dip meter reading in metres below ground level.' }] });
   }
   try {
     const existing = await GroundSensorCalibration.findOne({ owner: req.user._id, siteTopic: siteKey });
     const before = view(existing);
+    const { dipMeterBglM: _dip, ...dims } = body;
+    const check = validateSiteDimensions({ waterDensityKgM3: before.waterDensityKgM3, ...dims });
+    if (!check.ok || !check.value) {
+      return res.status(400).json({ error: 'Invalid calibration', code: 'CALIBRATION_INVALID', errors: check.errors });
+    }
     const at = new Date();
     const next: Glt500tCalibration = { ...before, ...check.value, lastCalibrationDate: at.toISOString(), calibratedBy: actorName(req.user) };
     next.calibrationStatus = calibrationStatusOf(next);
-    const saved = await persist(req.user, siteKey, existing, next, historyEntry('save', req.user, next, at));
+
+    // "Match to Dip Meter": correction = dip − raw BGL (backend's live reading, else the dashboard's value).
+    let match: { dipMeterBglM: number; bglRawM: number | null; source: 'live' | 'dashboard' } | null = null;
+    if (isFiniteNumber(dip)) {
+      const t = liveTelemetry(siteKey);
+      if (t && t.level_voltage_v !== undefined) {
+        const reading = evaluateLevel({ levelVoltageV: t.level_voltage_v, levelStatus: t.level_status, calibration: next });
+        const m = dipMeterCorrection({ dipMeterBglM: dip, reading });
+        if (!m.ok || m.correctionM == null) {
+          const code = m.errors[0]?.code ?? 'DIP_INVALID';
+          void logActivity(req.user, 'GROUND_CALIBRATION_DIP_MATCH_REFUSED', 'ground_monitoring', siteKey, undefined, { siteKey, dipMeterBglM: dip, bglRawM: reading.bglRawM, reason: code });
+          return res.status(code === 'DIP_DIFFERENCE_TOO_LARGE' || code === 'DIP_INVALID' ? 400 : 409).json({ error: 'Dip meter match refused', message: m.errors[0]?.message, code, errors: m.errors });
+        }
+        next.correctionM = m.correctionM;
+        match = { dipMeterBglM: dip, bglRawM: reading.bglRawM, source: 'live' };
+      } else {
+        if (Math.abs(next.correctionM) > GLT500T_SPEC.DIP_MATCH_MAX_CORRECTION_M + 1e-9) {
+          return res.status(400).json({ error: 'Dip meter match refused', message: DIP_MATCH_TOO_LARGE_MESSAGE, code: 'DIP_DIFFERENCE_TOO_LARGE', errors: [{ code: 'DIP_DIFFERENCE_TOO_LARGE', field: 'dipMeterBglM', message: DIP_MATCH_TOO_LARGE_MESSAGE }] });
+        }
+        match = { dipMeterBglM: dip, bglRawM: null, source: 'dashboard' };
+      }
+    }
+
+    const action = match ? 'dip-meter-match' : 'save';
+    const saved = await persist(req.user, siteKey, existing, next, historyEntry(action, req.user, next, at));
     const after = view(saved);
-    void logActivity(req.user, 'GROUND_CALIBRATION_SAVED', 'ground_monitoring', siteKey, saved?._id ? String(saved._id) : undefined, {
-      siteKey, wireLengthM: after.wireLengthM, casingHeightM: after.casingHeightM, correctionM: after.correctionM,
-      sensorDepthM: after.wireLengthM - after.casingHeightM,
-    }, { before: { ...before }, after: { ...after } });
+    if (match) {
+      void logActivity(req.user, 'GROUND_CALIBRATION_DIP_MATCH', 'ground_monitoring', siteKey, saved?._id ? String(saved._id) : undefined, {
+        siteKey, ...match, previousCorrectionM: before.correctionM, correctionM: after.correctionM,
+      }, { before: { ...before }, after: { ...after } });
+    } else {
+      void logActivity(req.user, 'GROUND_CALIBRATION_SAVED', 'ground_monitoring', siteKey, saved?._id ? String(saved._id) : undefined, {
+        siteKey, wireLengthM: after.wireLengthM, casingHeightM: after.casingHeightM, correctionM: after.correctionM,
+        waterDensityKgM3: after.waterDensityKgM3, sensorDepthM: after.wireLengthM - after.casingHeightM,
+      }, { before: { ...before }, after: { ...after } });
+    }
     return res.json({ siteKey, persisted: true, calibration: after, history: historyView(saved), canEdit: true });
   } catch (err) {
     console.error('[ground-calibration] save failed:', err);
@@ -141,10 +199,17 @@ export async function saveCalibration(req: Request, res: Response) {
   }
 }
 
+const AIR_SOURCES = ['instant', 'controller', 'dashboard'] as const;
+type AirSource = (typeof AIR_SOURCES)[number];
+
 /**
- * POST …/air-calibration — Step 1: the live level voltage with the sensor in open air becomes the zero.
- * Refused (409 SENSOR_FAULT) when the dashboard or the backend's own live cache shows the sensor out of
- * range / disconnected. Audited.
+ * POST …/air-calibration — Step 1: a voltage measured with the sensor in open air becomes the zero.
+ *   source 'controller'  the controller's 30-second average (its applied AIR_CAL=START ACK)
+ *   source 'dashboard'   the dashboard's 30-second telemetry average (controllers without AIR_CAL=START);
+ *                        samples / spreadMv must pass the same open-air checks
+ *   source 'instant'     airZeroVoltageV, or (omitted) the backend's latest live voltage
+ * The 30-second sources must lie in the open-air window (0.70–0.88 V). Refused (409 SENSOR_FAULT) when
+ * the dashboard or the backend's own live cache shows the sensor out of range / disconnected. Audited.
  */
 export async function airCalibration(req: Request, res: Response) {
   const siteKey = siteKeyOr400(req, res);
@@ -153,8 +218,15 @@ export async function airCalibration(req: Request, res: Response) {
   if (!body) {
     return res.status(400).json({ error: 'Invalid air calibration', code: 'CALIBRATION_INVALID', errors: [{ code: 'BODY_INVALID', field: null, message: 'Send { airZeroVoltageV } as a JSON object.' }] });
   }
+  if (body.source !== undefined && !(AIR_SOURCES as readonly unknown[]).includes(body.source)) {
+    return res.status(400).json({ error: 'Invalid air calibration', code: 'CALIBRATION_INVALID', errors: [{ code: 'SOURCE_INVALID', field: 'source', message: `source must be one of ${AIR_SOURCES.join(', ')}.` }] });
+  }
+  const source = (body.source ?? 'instant') as AirSource;
+  const samples = isFiniteNumber(body.samples) && Number.isInteger(body.samples) && body.samples >= 0 && body.samples <= 1_000_000 ? body.samples : null;
+  const spreadMv = isFiniteNumber(body.spreadMv) && body.spreadMv >= 0 && body.spreadMv <= 10_000 ? Math.round(body.spreadMv * 100) / 100 : null;
   // The backend's latest telemetry for this site (when it has any) must agree that the sensor is healthy.
   let liveStatus: unknown = body.levelStatus;
+  let liveVoltage: number | undefined;
   try {
     const t = getGroundMonitoringService().snapshot(siteKey).telemetry;
     if (t && (isSensorFaultStatus(t.level_status) || (t.level_voltage_v !== undefined && levelStatusFromVoltage(t.level_voltage_v) !== 'ok'))) {
@@ -163,11 +235,25 @@ export async function airCalibration(req: Request, res: Response) {
   } catch {
     // No live cache for this key: the dashboard's status is used.
   }
-  const check = validateAirCalibration({ airZeroVoltageV: body.airZeroVoltageV, levelStatus: liveStatus });
+  if (body.airZeroVoltageV === undefined && source === 'instant') liveVoltage = liveTelemetry(siteKey)?.level_voltage_v;
+  const airZero = body.airZeroVoltageV === undefined ? liveVoltage : body.airZeroVoltageV;
+  const check = validateAirCalibration({ airZeroVoltageV: airZero, levelStatus: liveStatus });
+  if (check.ok && check.value != null && source !== 'instant') {
+    // The 30-second result: an open-air value, steady, from enough readings.
+    const S = GLT500T_SPEC;
+    let reason: keyof typeof AIR_WINDOW_REASONS | null = null;
+    if (check.value < S.AIR_WINDOW_MIN_V || check.value > S.AIR_WINDOW_MAX_V) reason = 'out_of_air_window';
+    else if (source === 'dashboard' && (samples == null || samples < S.AIR_CAL_MIN_TELEMETRY_SAMPLES)) reason = 'insufficient_samples';
+    else if (source === 'dashboard' && (spreadMv == null || spreadMv > S.AIR_CAL_MAX_SPREAD_V * 1000 + 1e-6)) reason = 'not_steady';
+    if (reason) {
+      void logActivity(req.user, 'GROUND_AIR_CALIBRATION_REFUSED', 'ground_monitoring', siteKey, undefined, { siteKey, reason, source, airZeroVoltageV: check.value, samples, spreadMv });
+      return res.status(400).json({ error: 'Invalid air calibration', message: AIR_WINDOW_REASONS[reason], code: reason.toUpperCase(), errors: [{ code: reason.toUpperCase(), field: 'airZeroVoltageV', message: AIR_WINDOW_REASONS[reason] }] });
+    }
+  }
   if (!check.ok || check.value == null) {
     const fault = check.errors.some((e) => e.code === 'SENSOR_FAULT');
     if (fault) {
-      void logActivity(req.user, 'GROUND_AIR_CALIBRATION_REFUSED', 'ground_monitoring', siteKey, undefined, { siteKey, reason: 'sensor_fault', levelStatus: typeof liveStatus === 'string' ? liveStatus.slice(0, 24) : null });
+      void logActivity(req.user, 'GROUND_AIR_CALIBRATION_REFUSED', 'ground_monitoring', siteKey, undefined, { siteKey, reason: 'sensor_fault', source, levelStatus: typeof liveStatus === 'string' ? liveStatus.slice(0, 24) : null });
     }
     return res.status(fault ? 409 : 400).json({
       error: fault ? 'Sensor fault' : 'Invalid air calibration',
@@ -187,7 +273,7 @@ export async function airCalibration(req: Request, res: Response) {
     const saved = await persist(req.user, siteKey, existing, next, historyEntry('air-calibration', req.user, next, at));
     const after = view(saved);
     void logActivity(req.user, 'GROUND_AIR_CALIBRATION', 'ground_monitoring', siteKey, saved?._id ? String(saved._id) : undefined, {
-      siteKey, airZeroVoltageV: after.airZeroVoltageV, previousAirZeroVoltageV: before.airZeroVoltageV,
+      siteKey, airZeroVoltageV: after.airZeroVoltageV, previousAirZeroVoltageV: before.airZeroVoltageV, source, samples, spreadMv,
     }, { before: { ...before }, after: { ...after } });
     return res.json({ siteKey, persisted: true, calibration: after, history: historyView(saved), canEdit: true });
   } catch (err) {

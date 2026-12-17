@@ -161,7 +161,8 @@ const char *temperatureStatus(float v) {
 // ---------------------------------------------------------------- MQTT ----------------------
 void publishAck(const char *key, float value, bool ok, const char *reason) {
   char buf[220], num[20];
-  if (glt500t::isNum(value)) snprintf(num, sizeof num, "%.3f", value); else snprintf(num, sizeof num, "null");
+  int decimals = strcmp(key, "AIR_CAL") == 0 ? 4 : strcmp(key, "DENSITY") == 0 ? 1 : 3;
+  if (glt500t::isNum(value)) snprintf(num, sizeof num, "%.*f", decimals, value); else snprintf(num, sizeof num, "null");
   if (ok) {
     snprintf(buf, sizeof buf, "{\"key\":\"%s\",\"value\":%s,\"result\":\"ok\",\"cal_count\":%lu}",
              key, num, (unsigned long)calCount);
@@ -226,9 +227,11 @@ void publishTelemetry() {
     json += "\""; json += k; json += "\":\""; json += v; json += "\",";
   };
   if (r.valid) {
-    addNum("water_level_bgl_m", r.bglM, 3);   // (wire - casing) - water depth + correction
-    addNum("depth_m", r.waterDepthM, 3);
+    addNum("water_level_bgl_m", r.bglM, 3);   // (wire - head) - casing + correction
   }
+  addNum("depth_m", r.waterDepthM, 3);        // head: water above the probe (NaN on a fault: omitted)
+  addNum("head_m", r.waterDepthM, 3);
+  addNum("dtw_m", r.dtwM, 3);
   addNum("level_voltage_v", lastLevelV, 4);
 #if TEMP_SOURCE != TEMP_SOURCE_NONE
   const char *tStatus = temperatureStatus(lastTempV);
@@ -236,14 +239,16 @@ void publishTelemetry() {
   addNum("temperature_voltage_v", lastTempV, 4);
   addStr("temperature_status", tStatus);
 #endif
-  addNum("air_zero_v", cal.airZeroV, 3);
+  addNum("air_zero_v", cal.airZeroV, 4);
   addNum("wire_length_m", cal.wireLengthM, 3);
   addNum("casing_height_m", cal.casingHeightM, 3);
   addNum("correction_m", cal.correctionM, 3);
+  addNum("water_density_kg_m3", cal.waterDensityKgM3, 1);
   json += "\"uptime_s\":"; json += String(now / 1000); json += ",";
   json += "\"cal_count\":"; json += String(calCount); json += ",";
   json += "\"seq\":"; json += String(++seq); json += ",";
   addStr("level_status", glt500t::levelStatusName(r.status));
+  addStr("field_status", glt500t::fieldStatusName(r.fieldStatus));
   json += "\"fw\":\"" FW_VERSION "\"}";
   mqtt.publish(TOPIC_TELEMETRY, json.c_str(), false);
 }

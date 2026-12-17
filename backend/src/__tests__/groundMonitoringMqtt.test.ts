@@ -85,6 +85,7 @@ const TELEMETRY = {
   water_level_bgl_m: 18.42, temperature_c: 27.1, level_voltage_v: 1.234, temperature_voltage_v: 0.745, depth_m: 50,
   wire_length_m: 52, correction_m: 0.15, uptime_s: 3600, level_status: 'OK', temperature_status: 'OK',
   cal_count: 3, seq: 120, signal_csq: 21, fw: '2.0.1',
+  head_m: 27.5, dtw_m: 24.5, noise_mv: 0.42, water_density_kg_m3: 1000, field_status: 'ok',
 };
 
 // ─── Protocol ────────────────────────────────────────────────────────────────
@@ -115,6 +116,7 @@ describe('Ground Monitoring protocol', () => {
     assert.equal('depth_m' in t, false);
     assert.equal('fw' in t, false, 'over-long text dropped');
     assert.equal('extra' in t, false);
+    assert.deepEqual([t.head_m, t.dtw_m, t.noise_mv, t.water_density_kg_m3, t.field_status], [27.5, 24.5, 0.42, 1000, 'ok'], 'v2.2 fields');
     assert.equal(parseTelemetry('not json'), null);
     assert.equal(parseTelemetry('[1,2]'), null);
     assert.equal(parseTelemetry('{"unknown":1}'), null);
@@ -139,11 +141,25 @@ describe('Ground Monitoring protocol', () => {
     assert.equal(parseAck('{"key":"WIRE;DROP","result":"ok"}'), null);
   });
 
-  test('AIR_CAL 0.35..1.5 V, WIRE 0.1..1000 m, CASING 0..20 m, signed CORRECTION ±60 m; JSON numbers only, rounded to 3 dp', () => {
+  test('AIR_CAL=START (the 30 s routine) and DENSITY 900..1300 kg/m³ (1 dp)', () => {
+    assert.deepEqual(validateGroundCommand('AIR_CAL', 'START'), { ok: true, key: 'AIR_CAL', value: 'START', payload: 'AIR_CAL=START' });
+    assert.equal((validateGroundCommand('air_cal', ' start ') as any).payload, 'AIR_CAL=START');
+    assert.deepEqual(validateGroundCommand('DENSITY', 1025), { ok: true, key: 'DENSITY', value: 1025, payload: 'DENSITY=1025.0' });
+    assert.equal((validateGroundCommand('DENSITY', 1000.04) as any).payload, 'DENSITY=1000.0');
+    const code = (c: unknown, v: unknown) => (validateGroundCommand(c, v) as any).code;
+    assert.equal(code('DENSITY', 899.9), 'VALUE_OUT_OF_RANGE');
+    assert.equal(code('DENSITY', 1300.1), 'VALUE_OUT_OF_RANGE');
+    assert.equal(code('DENSITY', 'START'), 'VALUE_INVALID', 'only AIR_CAL takes a word');
+    assert.equal(code('WIRE', 'START'), 'VALUE_INVALID');
+    assert.equal(code('AIR_CAL', 'STOP'), 'VALUE_INVALID');
+  });
+
+  test('AIR_CAL 0.35..1.5 V (4 dp), WIRE 0.1..1000 m, CASING 0..20 m, signed CORRECTION ±60 m; JSON numbers only, rounded to 3 dp', () => {
     assert.deepEqual(validateGroundCommand('WIRE', 52), { ok: true, key: 'WIRE', value: 52, payload: 'WIRE=52.000' });
     assert.deepEqual(validateGroundCommand('wire', 0.1), { ok: true, key: 'WIRE', value: 0.1, payload: 'WIRE=0.100' });
     assert.equal((validateGroundCommand('WIRE', 1000) as any).payload, 'WIRE=1000.000');
-    assert.deepEqual(validateGroundCommand('AIR_CAL', 0.81), { ok: true, key: 'AIR_CAL', value: 0.81, payload: 'AIR_CAL=0.810' });
+    assert.deepEqual(validateGroundCommand('AIR_CAL', 0.81), { ok: true, key: 'AIR_CAL', value: 0.81, payload: 'AIR_CAL=0.8100' });
+    assert.equal((validateGroundCommand('AIR_CAL', 0.81234) as any).payload, 'AIR_CAL=0.8123');
     assert.equal((validateGroundCommand('CASING', 0) as any).payload, 'CASING=0.000');
     assert.equal((validateGroundCommand('CASING', 0.6) as any).payload, 'CASING=0.600');
     assert.equal((validateGroundCommand('CORRECTION', 0) as any).payload, 'CORRECTION=0.000');

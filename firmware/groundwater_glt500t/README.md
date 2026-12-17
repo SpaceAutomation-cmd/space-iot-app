@@ -9,12 +9,28 @@ The field procedure is in [docs/glt500t-calibration.md](../../docs/glt500t-calib
 ## Formula
 
 ```
-sensor_depth_m    = wire_length_m − casing_height_m
-water_depth_m     = max(0, ((level_voltage_v − air_zero_v) / 2.0) × 60)
-water_level_bgl_m = (wire_length_m − casing_height_m) − water_depth_m + correction_m
+head_m (depth_m)  = ((level_voltage_v − air_zero_v) / 2.0) × 60 × (1000 / water_density_kg_m3)
+dtw_m             = wire_length_m − head_m
+bgl_raw_m         = dtw_m − casing_height_m
+water_level_bgl_m = bgl_raw_m + correction_m
 ```
 
+The head is not clamped: below the air zero it goes negative, and the field status says why. `water_density_kg_m3` is 1000 unless set (900–1300).
+
 A level voltage below 0.35 V or above 2.6 V (sensor unplugged, floating ADC input) is reported as `level_status` `under_range` / `over_range`, and no `water_level_bgl_m` is published.
+
+### Field status
+
+`field_status` (telemetry) names the banner SCADA shows. The first that applies wins:
+
+| `field_status` | When | Level shown |
+|---|---|---|
+| `adc_error` | the ADS1115 failed 5 reads in a row | no |
+| `out_of_range` | level voltage outside 0.35–2.60 V | no |
+| `below_air_zero` | head < −0.15 m | no |
+| `check_cable_length` | DTW < −0.05 m (more water above the probe than the wire allows) | yes, flagged |
+| `not_submerged` | head < 0.02 m (warning) | yes |
+| `ok` | "Reading is valid" | yes |
 
 ## Reference sketch: `glt500t_wifi.ino` (ESP32 + Wi-Fi)
 
@@ -27,8 +43,8 @@ A complete controller for one well, speaking the protocol the backend reads ([do
 | Topics | `{prefix}/{siteId}` telemetry every 60 s · `{prefix}/{siteId}/status` `online` / retained LWT `offline` · `…/calibration/cmd` in · `…/calibration/ack` out |
 | Level | ADS1115 (`Adafruit_ADS1X15`, I2C 0x48) channel A0, `GAIN_ONE`; level from `glt500t::evaluate()` |
 | Temperature | optional: `TEMP_SOURCE_GPIO34` (ESP32 ADC1) or `TEMP_SOURCE_ADS_A1`; off by default. Enabling it requires the two-point volts → °C conversion from the temperature sensor's datasheet. A temperature voltage outside 0.05–3.20 V is reported as `under_range` / `over_range` without a value |
-| Commands | `AIR_CAL`, `AIR_CAL=<V>`, `WIRE=<m>`, `CASING=<m>`, `CORRECTION=<±m>` and a combined JSON object, through `glt500t::applyCommand()`; stored in NVS and acknowledged with `cal_count` |
-| BGL | `water_level_bgl_m = (wire_length_m − casing_height_m) − water_depth_m + correction_m`, also published: `air_zero_v`, `wire_length_m`, `casing_height_m`, `correction_m`, `level_status` |
+| Commands | `AIR_CAL`, `AIR_CAL=<V>`, `WIRE=<m>`, `CASING=<m>`, `CORRECTION=<±m>`, `DENSITY=<kg/m³>` and a combined JSON object, through `glt500t::applyCommand()`; stored in NVS and acknowledged with `cal_count`. `AIR_CAL=START` is answered `rejected` (`unsupported: …`): the dashboard then averages 30 s of telemetry itself |
+| BGL | the formula above; also published: `air_zero_v` (4 dp), `wire_length_m`, `casing_height_m`, `correction_m`, `water_density_kg_m3`, `depth_m` / `head_m`, `dtw_m`, `level_status`, `field_status` |
 
 A controller upgraded from the WIRE/CORRECTION-only sketch keeps its stored wire length and correction (read once from the old `gwctl` keys).
 
@@ -40,7 +56,7 @@ Libraries: PubSubClient 2.8+, Adafruit ADS1X15 2.x, ESP32 Arduino core 2.x or 3.
 
 ## 4G sketch: `glt500t_ec200u/glt500t_ec200u.ino` (ESP32 + Quectel EC200U-CN)
 
-The same protocol, telemetry and calibration commands as the Wi-Fi sketch, over LTE through the modem's own TLS MQTT stack (`AT+QMT*`). SCADA's Site Calibration actions (`AIR_CAL`, `WIRE`, `CASING`, `CORRECTION`, and Reset to Factory = `AIR_CAL=0.500` + `CORRECTION=0.000`) are each applied, stored in NVS and acknowledged with `"result":"applied"`, so the dashboard shows the controller ACK.
+The same protocol, telemetry and calibration commands as the Wi-Fi sketch, over LTE through the modem's own TLS MQTT stack (`AT+QMT*`). SCADA's Site Calibration actions (`AIR_CAL=START`, `WIRE`, `CASING`, `CORRECTION`, `DENSITY`, and Reset to Factory = `AIR_CAL=0.500` + `CORRECTION=0.000`) are each applied, stored in NVS and acknowledged with `"result":"applied"`, so the dashboard shows the controller ACK. This sketch also runs the 30-second Air Calibration itself (below).
 
 ### Wiring
 
@@ -61,8 +77,16 @@ The same protocol, telemetry and calibration commands as the Wi-Fi sketch, over 
 
 1. Boards Manager: install **esp32 by Espressif Systems** (2.x or 3.x). Library Manager: install **Adafruit ADS1X15** (2.x). `Wire` and `Preferences` come with the ESP32 core.
 2. Open `glt500t_ec200u/glt500t_ec200u.ino`. The folder already holds `glt500t_calibration.h`; it must stay identical to `../glt500t_calibration.h`, and `backend/src/__tests__/groundCalibration.test.ts` fails if it differs.
-3. In the configuration block set `CELL_APN`, `MQTT_HOST`, `MQTT_USER`, `MQTT_PASS` and `MQTT_TOPIC_ROOT` (`capuf/glt500t/<site-id>`, the site registered in SCADA). The sketch does not compile while any `YOUR_*` / `replace-with-*` value is left. Keep the real values out of git.
-4. Check `TEMP_V_LOW` / `TEMP_C_LOW` / `TEMP_V_HIGH` / `TEMP_C_HIGH` against your sensor's temperature output. The default, 0.5–2.5 V = 0–100 °C, is a placeholder line, not a datasheet value.
+3. Put the real credentials in **`glt500t_ec200u/glt500t_secrets.h`** (create it next to the `.ino`; `firmware/**/glt500t_secrets.h` is git-ignored). The sketch includes it when present, and each value there overrides the placeholder:
+   ```cpp
+   #define CELL_APN        "your.apn"
+   #define MQTT_HOST       "<cluster-id>.s1.eu.hivemq.cloud"
+   #define MQTT_USER       "your-hivemq-user"
+   #define MQTT_PASS       "your-hivemq-password"
+   #define MQTT_TOPIC_ROOT "capuf/glt500t/<site-id>"   // the site registered in SCADA
+   ```
+   `CELL_APN_USER` / `CELL_APN_PASS` can go there too. The sketch does not compile while any `YOUR_*` / `replace-with-*` value is left. Never put real values in the `.ino` itself.
+4. Check `TEMP_V_LOW` / `TEMP_C_LOW` / `TEMP_V_HIGH` / `TEMP_C_HIGH` against your sensor's temperature output. The default line is 0.5–2.5 V = 0–60 °C.
 5. Tools › Board: **ESP32 Dev Module**, select the port, Upload. Serial Monitor at 115200 shows the stored calibration and the connection steps (`LOG_AT 1` echoes the AT traffic with the MQTT password masked).
 
 ### Behaviour
@@ -73,12 +97,15 @@ The same protocol, telemetry and calibration commands as the Wi-Fi sketch, over 
 | MQTT | `AT+QMTCFG` version 3.1.1, `pdpcid` 1, `recv/mode` 0,1, `keepalive` 60, clean `session`, `ssl` 1 → context 2; Last Will retained `offline` on `<root>/status`; `AT+QMTOPEN` / `AT+QMTCONN`; subscribe to `<root>/calibration/cmd` at QoS 1; publish retained `online` |
 | TLS | `sslversion` 4 (all), `ciphersuite` 0xFFFF, `sni` 1. **`seclevel` 0 by default: encrypted, but the broker certificate is not verified.** For production set `MQTT_TLS_VERIFY_SERVER 1` and paste the broker root CA (HiveMQ Cloud: ISRG Root X1) into `MQTT_ROOT_CA_PEM`; the sketch uploads it to the modem (`AT+QFUPL`, `UFS:glt500t_ca.pem`) and uses `seclevel` 1 |
 | Reconnect | `+QMTSTAT`, a failed `+QMTPING`, a PDP deactivation or 3 failed publishes mark the link down; reconnect with a 5 s … 2 min backoff; the modem is restarted (`AT+CFUN=1,1`) after 5 failed attempts. Every AT wait has a timeout |
-| Telemetry | every `PUBLISH_INTERVAL_MS` (5 s): `water_level_bgl_m` and `depth_m` (only while the level is in range), `temperature_c` (only while `temperature_status` is `ok`), `level_voltage_v` (mean of the in-range samples since the last publish), `temperature_voltage_v`, `wire_length_m`, `casing_height_m`, `air_zero_v`, `correction_m`, `uptime_s`, `level_status` (`ok`, `under_range`, `over_range`, `adc_error`), `temperature_status`, `cal_count`, `seq`, `signal_csq`, `fw` (`2.1.0-4g`) |
-| AIR_CAL | refused (`"result":"rejected"`, reason `sensor <status>: connect sensor in open air`) while the level is `under_range`, `over_range` or `adc_error`; nothing is stored |
-| NVS | namespace `glt500t`: `air_zero_v` (default 0.500), `wire_length_m` (**30.000 on first boot**; the SCADA and API factory default is 50 m, and SCADA Step 2 overwrites it), `casing_height_m` (0), `correction_m` (0), `air_cal`, `cal_count` |
+| Level signal | ADS1115 A0 every 20 ms into a 64-sample ring; `level_voltage_v` is its trimmed mean (lowest and highest 8 dropped), `noise_mv` its standard deviation. `Wire.setTimeOut(50)`: a hung I2C bus never stalls the loop; 5 failed reads in a row → `level_status` / `field_status` `adc_error` |
+| Temperature | 0.5–2.5 V = 0–60 °C; 32-sample block averages (every 50 ms), smoothed with an EMA (α 0.15) |
+| Telemetry | every `PUBLISH_INTERVAL_MS` (5 s): `water_level_bgl_m`, `depth_m`, `head_m`, `dtw_m` (only while the level is in range), `temperature_c` (only while `temperature_status` is `ok`), `level_voltage_v`, `noise_mv`, `temperature_voltage_v`, `wire_length_m`, `casing_height_m`, `air_zero_v`, `correction_m`, `water_density_kg_m3`, `uptime_s`, `level_status` (`ok`, `under_range`, `over_range`, `adc_error`), `temperature_status`, `field_status`, `cal_count`, `seq`, `signal_csq`, `fw` (`2.2.0-4g`) |
+| `AIR_CAL=START` | the 30-second Air Calibration, non-blocking (telemetry and MQTT keep running): 2 s settle, then 28 s of 1-second averages. Accepted when ≥ 150 samples were collected, the average is 0.70–0.88 V and the spread of the 1-second averages is ≤ 3 mV: saved to NVS, `cal_count` + 1, ACK `applied` with the average (4 dp). Otherwise ACK `rejected` with reason `out_of_air_window`, `not_steady`, `insufficient_samples` or `sensor_fault`, and nothing is stored. A second AIR_CAL while one runs → `busy` |
+| AIR_CAL | refused (`"result":"rejected"`; reason `sensor_fault` for `START`, else `sensor <status>: connect sensor in open air`) while the level is `under_range`, `over_range` or `adc_error`; nothing is stored |
+| NVS | namespace `glt500t`: `air_zero_v` (default 0.500), `wire_length_m` (**30.000 on first boot**; the SCADA and API factory default is 50 m, and SCADA Step 2 overwrites it), `casing_height_m` (0), `correction_m` (0), `dens` (water density, 1000 when missing), `air_cal`, `cal_count` |
 | Unknown keys | `KEY=value` with any other key is acknowledged as rejected with reason `unknown_key` |
 
-**Compile status:** not compiled for the ESP32: there is no Arduino toolchain on the machine it was written on, and none in CI. The sketch and the header were host-compiled with GCC (`-Wall -Wextra`, no warnings from them) against stub Arduino / ESP32 headers. A scripted EC200U simulation exercised bring-up, the TLS options in both modes, every calibration command and ACK, the sensor-fault refusals, telemetry and both reconnect paths. Compile it once in the Arduino IDE (or `arduino-cli compile --fqbn esp32:esp32:esp32`) before deploying.
+**Compile status:** not compiled for the ESP32: there is no Arduino toolchain on the machine it was written on, and none in CI. The sketch and the header were host-compiled with GCC (`-Wall -Wextra`, no warnings from them) against stub Arduino / ESP32 headers. A scripted EC200U simulation exercised bring-up, the TLS options in both modes, every calibration command and ACK, the 30-second Air Calibration (success and each rejection), the I2C failure path, the temperature filter, the sensor-fault refusals, telemetry and both reconnect paths. Compile it once in the Arduino IDE (or `arduino-cli compile --fqbn esp32:esp32:esp32`) before deploying.
 
 ## Sensor
 
@@ -98,6 +125,7 @@ The same protocol, telemetry and calibration commands as the Wi-Fi sketch, over 
 | `wire_length_m` | total wire length, top of casing → sensor probe | `WIRE=<m>` (0.1–1000) |
 | `casing_height_m` | casing height above ground level | `CASING=<m>` (0–20) |
 | `correction_m` | signed correction factor | `CORRECTION=<±m>` (−60 to +60) |
+| `dens` | water density, kg/m³ (1000 when missing) | `DENSITY=<kg/m³>` (900–1300) |
 | `air_cal` | 1 once an Air Calibration was captured | |
 
 `load()` and `save()` refuse a record that fails `validate()` (every value in range and the casing below the wire length), so a corrupted NVS record falls back to the factory defaults and never produces a wrong level. The factory constants are `constexpr` in flash and are never written.
@@ -107,9 +135,10 @@ The same protocol, telemetry and calibration commands as the Wi-Fi sketch, over 
 | Payload | Effect | ACK `key` / `value` |
 |---|---|---|
 | `AIR_CAL` | captures the averaged live level voltage as `air_zero_v`; refused while the sensor is under / over range | `AIR_CAL` / captured V |
-| `AIR_CAL=0.812` | stores this air zero (SCADA sends the voltage it saved, so both copies are identical) | `AIR_CAL` / 0.812 |
-| `WIRE=52.000` · `CASING=0.600` · `CORRECTION=-0.200` | stores the value | the key / the value |
-| `{"air_zero_v":0.81,"wire_length_m":52,"casing_height_m":0.6,"correction_m":-0.2}` | any subset, applied atomically | `CAL` / null |
+| `AIR_CAL=START` | the 30-second routine (4G sketch; see above). The header alone answers `rejected`, reason `unsupported: AIR_CAL=START needs the 30 s routine`, and sets `startAirCal` | `AIR_CAL` / average V |
+| `AIR_CAL=0.8120` | stores this air zero, rounded to 4 dp (SCADA sends the voltage it saved, so both copies are identical) | `AIR_CAL` / 0.8120 |
+| `WIRE=52.000` · `CASING=0.600` · `CORRECTION=-0.200` · `DENSITY=1025.0` | stores the value | the key / the value |
+| `{"air_zero_v":0.81,"wire_length_m":52,"casing_height_m":0.6,"correction_m":-0.2,"water_density_kg_m3":1000}` | any subset, applied atomically | `CAL` / null |
 
 Rejected commands are acknowledged with `"result":"rejected"` and a `reason`; nothing is stored.
 
@@ -124,9 +153,10 @@ void setup() { glt500t::load(cal); }
 
 void loop() {
   float v = readProbeVolts();                       // your existing ADC code, unchanged
-  glt500t::Reading r = glt500t::evaluate(v, cal);
-  if (r.valid) { /* r.bglM, r.waterDepthM, r.sensorDepthM */ }
+  glt500t::Reading r = glt500t::evaluate(v, cal, adcError);   // adcError: your ADC read failed
+  if (r.valid) { /* r.bglM, r.waterDepthM (head), r.dtwM, r.bglRawM, r.sensorDepthM */ }
   else         { /* glt500t::levelStatusName(r.status): under_range / over_range / no_data */ }
+  // glt500t::fieldStatusName(r.fieldStatus): ok / not_submerged / below_air_zero / ...
 }
 
 void onCalibrationCommand(const char* payload, float liveV) {

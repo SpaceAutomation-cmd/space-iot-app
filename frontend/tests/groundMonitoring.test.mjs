@@ -190,7 +190,7 @@ describe('Live Data tab', () => {
     assert.equal(page.$('kBgl').textContent, '18.42 m', 'no saved site calibration: the controller value');
     assert.equal(page.$('kTemp').textContent, '27.1 °C');
     assert.equal(page.$('diag').getAttribute('open'), null, 'diagnostics collapsed by default');
-    assert.equal(page.$('dLevelV').textContent, '1.234 V');
+    assert.equal(page.$('dLevelV').textContent, '1.2340 V');
     assert.equal(page.$('dTempV').textContent, '0.745 V');
     assert.equal(page.$('dCtrlGeo').textContent, '52.000 · — · +0.150 m');
     assert.equal(page.$('dCalCount').textContent, '3');
@@ -361,14 +361,18 @@ describe('SCADA wrapper bridge: live data, status and commands', async () => {
     return { frame, calls, joins, bridge, send, left: () => left };
   }
 
-  test('schema: status (with or without a site), watch and command; commands only AIR_CAL / WIRE / CASING / CORRECTION in range', () => {
+  test('schema: status (with or without a site), watch and command; commands only AIR_CAL / WIRE / CASING / CORRECTION / DENSITY in range', () => {
     assert.deepEqual(B.parseBridgeMessage(req({ action: 'status', siteKey: undefined })), { type: 'request', requestId: 'r1', action: 'status' });
     assert.deepEqual(B.parseBridgeMessage(req({ action: 'command', command: { key: 'WIRE', value: 52 } })).command, { key: 'WIRE', value: 52 });
+    assert.deepEqual(B.parseBridgeMessage(req({ action: 'command', command: { key: 'AIR_CAL', value: 'START' } })).command, { key: 'AIR_CAL', value: 'START' });
+    assert.deepEqual(B.parseBridgeMessage(req({ action: 'command', command: { key: 'DENSITY', value: 1025 } })).command, { key: 'DENSITY', value: 1025 });
     const bad = [
       req({ siteKey: undefined }), req({ action: 'command' }), req({ action: 'command', command: { key: 'REBOOT', value: 1 } }),
       req({ action: 'command', command: { key: 'WIRE', value: '52' } }), req({ action: 'command', command: { key: 'WIRE', value: 0.01 } }),
       req({ action: 'command', command: { key: 'CORRECTION', value: 61 } }), req({ action: 'command', command: { key: 'WIRE', value: 5, retain: true } }),
       req({ action: 'watch', command: { key: 'WIRE', value: 5 } }), req({ action: 'status', siteKey: undefined, calibration: {} }), req({ siteKey: 'capuf/#' }),
+      req({ action: 'command', command: { key: 'AIR_CAL', value: 'start' } }), req({ action: 'command', command: { key: 'WIRE', value: 'START' } }),
+      req({ action: 'command', command: { key: 'DENSITY', value: 800 } }), req({ action: 'command', command: { key: 'DENSITY', value: 1400 } }),
     ];
     for (const m of bad) assert.equal(B.parseBridgeMessage(m), null, JSON.stringify(m));
   });

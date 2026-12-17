@@ -21,7 +21,7 @@ GLT500T controller ──TLS 8883──► HiveMQ Cloud (private) ◄──TLS�
 
 | Topic | Direction | Payload |
 |---|---|---|
-| `{prefix}/{siteId}` | controller → backend | telemetry JSON: `water_level_bgl_m`, `temperature_c`, `level_voltage_v`, `temperature_voltage_v`, `depth_m`, `wire_length_m`, `correction_m`, `uptime_s`, `level_status`, `temperature_status`, `cal_count`, `seq`, `signal_csq`, `fw` |
+| `{prefix}/{siteId}` | controller → backend | telemetry JSON: `water_level_bgl_m`, `temperature_c`, `level_voltage_v`, `temperature_voltage_v`, `depth_m`, `head_m`, `dtw_m`, `noise_mv`, `wire_length_m`, `casing_height_m`, `air_zero_v`, `correction_m`, `water_density_kg_m3`, `uptime_s`, `level_status`, `temperature_status`, `field_status`, `cal_count`, `seq`, `signal_csq`, `fw` |
 | `{prefix}/{siteId}/status` | controller (LWT) → backend | `online` / `offline` |
 | `{prefix}/{siteId}/calibration/ack` | controller → backend | `{ key, value, result, reason?, cal_count? }` |
 | `{prefix}/{siteId}/calibration/cmd` | backend → controller | `WIRE=<m>` or `CORRECTION=<m>`, QoS 1, never retained |
@@ -83,7 +83,7 @@ Every write is audited (`GROUND_SITE_CREATED`, `_UPDATED`, `_DELETED`, `_DENIED`
   - two primary cards, Water Level (m BGL) and Water Temperature (°C), with "Sensor Disconnected" fault states;
   - a well schematic (ground level, casing, wire, water level) and a 15-minute trend;
   - a collapsible Sensor Diagnostics strip (ADS1115 level voltage, GPIO25 temperature voltage, CSQ, air zero).
-- **Calibration:** Site Calibration (see [glt500t-calibration.md](glt500t-calibration.md)): Step 1 Air Calibration and Step 2 Site Dimensions & Correction. Each is saved through the app, then sent to the controller as `AIR_CAL` / `WIRE`, `CASING`, `CORRECTION`; progress shows as Sent → ACK → Telemetry verified.
+- **Calibration:** Site Calibration (see [glt500t-calibration.md](glt500t-calibration.md)): Step 1 Air Calibration and Step 2 Site Dimensions & Correction. Each is saved through the app, then sent to the controller as `AIR_CAL=START` (30 s routine) or `AIR_CAL=<V>` / `WIRE`, `CASING`, `CORRECTION`, `DENSITY`; progress shows as Sent → ACK → Telemetry verified.
 - **Event Log:** this session's events, with CSV export.
 
 The dashboard is sandboxed: no `allow-same-origin`, CSP `connect-src 'none'`, and only its own `glt500t-calibration.js` is loaded. It accepts messages only from its parent window, with the origin pinned. The wrapper accepts messages only from the iframe's window with origin `null`. The wrapper never forwards tokens, headers or broker credentials to the dashboard.

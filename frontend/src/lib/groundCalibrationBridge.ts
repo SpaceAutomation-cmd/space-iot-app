@@ -8,7 +8,7 @@
  *   airCal                  Step 1 Air Calibration            → POST …/calibration/:site/air-calibration
  *   status                  broker state, known sites, cache → GET /api/ground-monitoring/status
  *   watch                   live data for one site           → Socket.IO joinGroundSite (this page's socket)
- *   command                 AIR_CAL / WIRE / CASING / CORRECTION → POST /api/ground-monitoring/command
+ *   command                 AIR_CAL / WIRE / CASING / CORRECTION / DENSITY → POST /api/ground-monitoring/command
  * Pushed to the dashboard ('live' messages): telemetry / status / ack of the watched site, broker state,
  * the socket link state, and a fresh snapshot after the socket reconnects.
  *
@@ -32,19 +32,24 @@ const MAX_MESSAGE_CHARS = 8192;
 const MAX_IN_FLIGHT = 4;
 const WATCH_TIMEOUT_MS = 10_000;
 
-/** Same limits as the backend (services/glt500tCalibration.ts DEVICE_COMMANDS); the API re-checks. */
+/**
+ * Same limits as the backend (services/glt500tCalibration.ts DEVICE_COMMANDS); the API re-checks.
+ * `word`: the one non-numeric value a key takes (AIR_CAL=START, the controller's 30-second routine).
+ */
 export const GROUND_COMMAND_LIMITS = {
-  AIR_CAL: { min: 0.35, max: 1.5 },
-  WIRE: { min: 0.1, max: 1000 },
-  CASING: { min: 0, max: 20 },
-  CORRECTION: { min: -60, max: 60 },
+  AIR_CAL: { min: 0.35, max: 1.5, word: 'START' },
+  WIRE: { min: 0.1, max: 1000, word: null },
+  CASING: { min: 0, max: 20, word: null },
+  CORRECTION: { min: -60, max: 60, word: null },
+  DENSITY: { min: 900, max: 1300, word: null },
 } as const;
 export type GroundCommandKey = keyof typeof GROUND_COMMAND_LIMITS;
 const COMMAND_KEYS = Object.keys(GROUND_COMMAND_LIMITS) as GroundCommandKey[];
 
 /** Fields each calibration write may carry (anything else makes the message invalid). */
-const SAVE_NUMBER_FIELDS = ['wireLengthM', 'casingHeightM', 'correctionM'] as const;
-const AIR_NUMBER_FIELDS = ['airZeroVoltageV'] as const;
+const SAVE_NUMBER_FIELDS = ['wireLengthM', 'casingHeightM', 'correctionM', 'waterDensityKgM3', 'dipMeterBglM'] as const;
+const AIR_NUMBER_FIELDS = ['airZeroVoltageV', 'samples', 'spreadMv'] as const;
+const AIR_SOURCES = ['instant', 'controller', 'dashboard'];
 
 export interface BridgeRequest {
   type: 'request';
@@ -53,7 +58,7 @@ export interface BridgeRequest {
   /** Calibration site key / site topic; absent only for `status` without a site. */
   siteKey?: string;
   calibration?: Record<string, unknown>;
-  command?: { key: GroundCommandKey; value: number };
+  command?: { key: GroundCommandKey; value: number | string };
 }
 export type BridgeInbound = { type: 'ready' } | BridgeRequest;
 
@@ -66,8 +71,8 @@ export function validSiteKey(v: unknown): v is string {
 
 /**
  * The calibration fields a write may carry, type-checked; anything else makes the message invalid.
- *   save   (Step 2)  wireLengthM, casingHeightM, correctionM, notes
- *   airCal (Step 1)  airZeroVoltageV, levelStatus
+ *   save   (Step 2 / Advanced)  wireLengthM, casingHeightM, correctionM, waterDensityKgM3, dipMeterBglM, notes
+ *   airCal (Step 1)             airZeroVoltageV, levelStatus, source, samples, spreadMv
  */
 export function sanitizeCalibrationInput(v: unknown, action: 'save' | 'airCal' = 'save'): Record<string, unknown> | null {
   if (!isPlainObject(v)) return null;
@@ -83,6 +88,9 @@ export function sanitizeCalibrationInput(v: unknown, action: 'save' | 'airCal' =
     } else if (action === 'airCal' && k === 'levelStatus') {
       if (typeof value !== 'string' || value.length > 24) return null;
       out[k] = value;
+    } else if (action === 'airCal' && k === 'source') {
+      if (typeof value !== 'string' || !AIR_SOURCES.includes(value)) return null;
+      out[k] = value;
     } else {
       return null;
     }
@@ -90,16 +98,20 @@ export function sanitizeCalibrationInput(v: unknown, action: 'save' | 'airCal' =
   return out;
 }
 
-/** { key: AIR_CAL | WIRE | CASING | CORRECTION, value: finite number within the firmware limits }, exactly. */
-export function sanitizeCommand(v: unknown): { key: GroundCommandKey; value: number } | null {
+/**
+ * { key: AIR_CAL | WIRE | CASING | CORRECTION | DENSITY, value: finite number within the firmware limits
+ * (or the key's word, e.g. AIR_CAL 'START') }, exactly.
+ */
+export function sanitizeCommand(v: unknown): { key: GroundCommandKey; value: number | string } | null {
   if (!isPlainObject(v)) return null;
   const keys = Object.keys(v);
   if (keys.length !== 2 || !keys.includes('key') || !keys.includes('value')) return null;
   if (typeof v.key !== 'string' || !(COMMAND_KEYS as string[]).includes(v.key)) return null;
   const key = v.key as GroundCommandKey;
   const value = v.value;
-  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
   const lim = GROUND_COMMAND_LIMITS[key];
+  if (lim.word && value === lim.word) return { key, value };
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
   if (value < lim.min || value > lim.max) return null;
   return { key, value };
 }
@@ -163,8 +175,9 @@ export function filterResponseBody(body: unknown): Record<string, unknown> {
 const TELEMETRY_NUMBERS = [
   'water_level_bgl_m', 'temperature_c', 'level_voltage_v', 'temperature_voltage_v', 'depth_m',
   'wire_length_m', 'casing_height_m', 'correction_m', 'air_zero_v', 'uptime_s', 'cal_count', 'seq', 'signal_csq',
+  'head_m', 'dtw_m', 'noise_mv', 'water_density_kg_m3',
 ];
-const TELEMETRY_TEXTS = ['level_status', 'temperature_status', 'fw'];
+const TELEMETRY_TEXTS = ['level_status', 'temperature_status', 'field_status', 'fw'];
 const shortText = (v: unknown, max = 48): string | undefined => (typeof v === 'string' && v.length <= max ? v : undefined);
 const finite = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 
