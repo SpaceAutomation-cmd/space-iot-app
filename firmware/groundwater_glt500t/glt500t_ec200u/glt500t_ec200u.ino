@@ -43,7 +43,7 @@
 
 // Cellular
 #ifndef CELL_APN
-#define CELL_APN            "YOUR_SIM_APN"          // e.g. jionet, airtelgprs.com, www
+#define CELL_APN            ""          // e.g. jionet, airtelgprs.com, www
 #endif
 #ifndef CELL_APN_USER
 #define CELL_APN_USER       ""                      // usually empty
@@ -69,10 +69,49 @@
 #endif
 
 // TLS server verification. 0 = encrypted but the broker certificate is NOT checked (quick bring-up).
-// Production: set 1 and paste the broker's root CA below (HiveMQ Cloud: ISRG Root X1,
-// https://letsencrypt.org/certs/isrgrootx1.pem). It is uploaded to the modem (UFS) and seclevel=1 is used.
+// Production: #define MQTT_TLS_VERIFY_SERVER 1 in glt500t_secrets.h. The root CA (below, or MQTT_ROOT_CA
+// from glt500t_secrets.h for another broker) is uploaded to the modem (UFS) and seclevel=1 is used.
+#ifndef MQTT_TLS_VERIFY_SERVER
 #define MQTT_TLS_VERIFY_SERVER  0
-static const char MQTT_ROOT_CA_PEM[] = "";
+#endif
+// Default root CA: ISRG Root X1 (Let's Encrypt), which HiveMQ Cloud (*.s1.eu.hivemq.cloud:8883) chains to.
+// Public certificate, not a secret: https://letsencrypt.org/certs/isrgrootx1.pem, valid to 2035-06-04,
+// SHA-256 96:BC:EC:06:26:49:76:F3:74:60:77:9A:CF:28:C5:A7:CF:E8:A3:C0:AA:E1:1A:8F:FC:EE:05:C0:BD:DF:08:C6.
+#ifndef MQTT_ROOT_CA
+#define MQTT_ROOT_CA \
+  "-----BEGIN CERTIFICATE-----\n" \
+  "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\n" \
+  "-----END CERTIFICATE-----\n"
+#endif
+static const char MQTT_ROOT_CA_PEM[] = MQTT_ROOT_CA;
 
 #define PUBLISH_INTERVAL_MS 5000UL
 #define LEVEL_SAMPLE_MS     20UL        // ADS1115 level sample every 20 ms (64-sample ring = 1.28 s)
@@ -128,7 +167,10 @@ static_assert(!hasChar(MQTT_TOPIC_ROOT, '+') && !hasChar(MQTT_TOPIC_ROOT, '#') &
               quotable(MQTT_TOPIC_ROOT), "MQTT_TOPIC_ROOT: no wildcards, spaces or quotes");
 static_assert(MQTT_PORT == 8883, "TLS only: MQTT_PORT must be 8883");
 static_assert(PUBLISH_INTERVAL_MS >= 1000UL, "PUBLISH_INTERVAL_MS must be at least 1000");
-static_assert(MQTT_TLS_VERIFY_SERVER == 0 || sizeof(MQTT_ROOT_CA_PEM) > 100, "MQTT_TLS_VERIFY_SERVER=1 needs MQTT_ROOT_CA_PEM");
+static_assert(MQTT_TLS_VERIFY_SERVER == 0 || MQTT_TLS_VERIFY_SERVER == 1, "MQTT_TLS_VERIFY_SERVER must be 0 or 1");
+static_assert(MQTT_TLS_VERIFY_SERVER == 0 || (sizeof(MQTT_ROOT_CA) > 100 && startsWith(MQTT_ROOT_CA, "-----BEGIN CERTIFICATE-----") &&
+              (startsWith(MQTT_ROOT_CA + sizeof(MQTT_ROOT_CA) - 27, "-----END CERTIFICATE-----\n") ||
+               startsWith(MQTT_ROOT_CA + sizeof(MQTT_ROOT_CA) - 26, "-----END CERTIFICATE-----"))), "MQTT_TLS_VERIFY_SERVER=1 needs a PEM root CA in MQTT_ROOT_CA");
 static_assert(TEMP_V_HIGH > TEMP_V_LOW, "TEMP_V_HIGH must be above TEMP_V_LOW");
 
 static const char TOPIC_TELEMETRY[] = MQTT_TOPIC_ROOT;

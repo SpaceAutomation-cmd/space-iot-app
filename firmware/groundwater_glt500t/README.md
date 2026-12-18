@@ -52,7 +52,7 @@ Every credential is a `REPLACE_WITH_*` placeholder: Wi-Fi SSID and password, bro
 
 Libraries: PubSubClient 2.8+, Adafruit ADS1X15 2.x, ESP32 Arduino core 2.x or 3.x.
 
-**Compile status:** not compile-checked. Arduino CLI is not installed on the machine this was written on, and no Arduino toolchain runs in CI. Build it once in the Arduino IDE or with `arduino-cli compile --fqbn esp32:esp32:esp32` (after setting the placeholders) before deploying.
+**Compile status:** compiles with `arduino-cli compile --fqbn esp32:esp32:esp32` (esp32 core 3.1.3, Adafruit ADS1X15 2.6.2) with `MQTT_TLS_VERIFY_SERVER 1`: 363 088 bytes flash (27 %), 24 424 bytes RAM (7 %). It is not compiled in CI. A scripted EC200U host simulation (GCC, stub Arduino / ESP32 headers, `-Wall -Wextra`, no warnings) exercises bring-up, the TLS options in both modes (with verification it checks the uploaded CA bytes and the `cacert` / `seclevel` 1 / `ignorelocaltime` options), every calibration command and ACK, the 30-second Air Calibration (success and each rejection), the I2C failure path, the temperature filter, the sensor-fault refusals, telemetry and both reconnect paths.
 
 ## 4G sketch: `glt500t_ec200u/glt500t_ec200u.ino` (ESP32 + Quectel EC200U-CN)
 
@@ -84,6 +84,7 @@ The same protocol, telemetry and calibration commands as the Wi-Fi sketch, over 
    #define MQTT_USER       "your-hivemq-user"
    #define MQTT_PASS       "your-hivemq-password"
    #define MQTT_TOPIC_ROOT "capuf/glt500t/<site-id>"   // the site registered in SCADA
+   #define MQTT_TLS_VERIFY_SERVER 1                      // verify the broker certificate (seclevel 1)
    ```
    `CELL_APN_USER` / `CELL_APN_PASS` can go there too. The sketch does not compile while any `YOUR_*` / `replace-with-*` value is left. Never put real values in the `.ino` itself.
 4. Check `TEMP_V_LOW` / `TEMP_C_LOW` / `TEMP_V_HIGH` / `TEMP_C_HIGH` against your sensor's temperature output. The default line is 0.5–2.5 V = 0–60 °C.
@@ -95,7 +96,7 @@ The same protocol, telemetry and calibration commands as the Wi-Fi sketch, over 
 |---|---|
 | Bring-up | `AT`, `ATE0`, `AT+CMEE=2`, `AT+GSN` (client id `glt500t-<IMEI>`), `AT+CPIN?`, `AT+CEREG?` (home or roaming), `AT+CSQ`, `AT+QICSGP` / `AT+QIACT=1` unless PDP context 1 is already active |
 | MQTT | `AT+QMTCFG` version 3.1.1, `pdpcid` 1, `recv/mode` 0,1, `keepalive` 60, clean `session`, `ssl` 1 → context 2; Last Will retained `offline` on `<root>/status`; `AT+QMTOPEN` / `AT+QMTCONN`; subscribe to `<root>/calibration/cmd` at QoS 1; publish retained `online` |
-| TLS | `sslversion` 4 (all), `ciphersuite` 0xFFFF, `sni` 1. **`seclevel` 0 by default: encrypted, but the broker certificate is not verified.** For production set `MQTT_TLS_VERIFY_SERVER 1` and paste the broker root CA (HiveMQ Cloud: ISRG Root X1) into `MQTT_ROOT_CA_PEM`; the sketch uploads it to the modem (`AT+QFUPL`, `UFS:glt500t_ca.pem`) and uses `seclevel` 1 |
+| TLS | `sslversion` 4 (all), `ciphersuite` 0xFFFF, `sni` 1. The `.ino` defaults to `MQTT_TLS_VERIFY_SERVER 0` (`seclevel` 0: encrypted, broker certificate not verified). For production put `#define MQTT_TLS_VERIFY_SERVER 1` in `glt500t_secrets.h`: the sketch uploads `MQTT_ROOT_CA` to the modem (`AT+QFUPL`, `UFS:glt500t_ca.pem`) and uses `seclevel` 1. `MQTT_ROOT_CA` defaults to ISRG Root X1 (SHA-256 `96:BC:EC:06:…:08:C6`), the root of HiveMQ Cloud `*.s1.eu.hivemq.cloud:8883`; define your own PEM there for another broker. A `static_assert` refuses `MQTT_TLS_VERIFY_SERVER 1` without a PEM root CA |
 | Reconnect | `+QMTSTAT`, a failed `+QMTPING`, a PDP deactivation or 3 failed publishes mark the link down; reconnect with a 5 s … 2 min backoff; the modem is restarted (`AT+CFUN=1,1`) after 5 failed attempts. Every AT wait has a timeout |
 | Level signal | ADS1115 A0 every 20 ms into a 64-sample ring; `level_voltage_v` is its trimmed mean (lowest and highest 8 dropped), `noise_mv` its standard deviation. `Wire.setTimeOut(50)`: a hung I2C bus never stalls the loop; 5 failed reads in a row → `level_status` / `field_status` `adc_error` |
 | Temperature | 0.5–2.5 V = 0–60 °C; 32-sample block averages (every 50 ms), smoothed with an EMA (α 0.15) |
