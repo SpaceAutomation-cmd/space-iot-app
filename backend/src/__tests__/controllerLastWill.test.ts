@@ -120,6 +120,24 @@ describe('FW-04 — last will on the state topic', () => {
     assert.equal(statusEvents().filter((s) => s === 'offline').length, 1);
   });
 
+  test('restart: stored "online" with old telemetry is corrected to offline at start-up (sweep alone never would)', async () => {
+    const doc = stored();
+    doc.status = 'online';
+    doc.controller.lastTelemetryAt = new Date(now() - 10 * 60_000);
+    const fresh = await seed(devices, {
+      owner: OWNER, name: 'Fresh', protocol: 'gsm', status: 'online',
+      controller: { controllerId: 'c4g-00112233445566cc', model: 'io-4di4do-2ai2ao', lastTelemetryAt: new Date(now() - 2_000) },
+    });
+    const savedError = console.error;
+    console.error = () => undefined;                       // presence load has no stub here
+    try { await svc.start(); } finally { console.error = savedError; }
+    assert.equal(stored().status, 'offline', 'the dead controller is no longer stored online');
+    assert.deepEqual(emitted.filter((e) => e.event === 'controllerStatus').map((e) => [e.data.deviceId, e.data.linkState]), [[String(doc._id), 'offline']], 'and every open view is told');
+    assert.equal(devices.docs.find((d) => String(d._id) === String(fresh._id)).status, 'online', 'a live controller is untouched');
+    await svc.tick();
+    assert.equal(stored().status, 'offline');
+  });
+
   test('firmware registers the will before connecting: QoS 0, not retained, state topic, payload "offline"', () => {
     const ino = code(readRepo('firmware/spaceiot_4g_io_controller/spaceiot_4g_io_controller.ino'));
     const will = ino.indexOf('AT+QMTCFG=\\"will\\"');

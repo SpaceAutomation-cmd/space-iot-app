@@ -24,6 +24,12 @@ import {
 } from '@/store/slices/controllerSlice';
 
 export const MAX_CONTROLLER_ROOMS = 25;
+/**
+ * Telemetry is coalesced: the latest packet per controller is dispatched at most every
+ * TELEMETRY_FLUSH_MS, so many controllers reporting every 2 s cannot re-render the page per packet.
+ * Command updates, status, presence and alarms are dispatched at once.
+ */
+export const TELEMETRY_FLUSH_MS = 300;
 
 type JoinAck = { ok: true; snapshot: ControllerLiveSnapshot } | { ok: false; error: string };
 
@@ -101,9 +107,20 @@ export function useControllerListSocket(deviceIds: string[]): ControllerListSock
       pending.clear();
       setJoinedCount(0);
     };
+    const queued = new Map<string, ControllerTelemetryEvent>();
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    const flush = () => {
+      flushTimer = null;
+      const batch = Array.from(queued.values());
+      queued.clear();
+      for (const ev of batch) dispatch(controllerTelemetryReceived(ev));
+    };
     const onTelemetry = (payload: unknown) => {
       if (!isTelemetry(payload)) return;
-      dispatch(controllerTelemetryReceived({ ...payload, anchorMono: performance.now() }));
+      const prev = queued.get(payload.deviceId);
+      // A reboot flagged by an earlier packet in the same batch is kept.
+      queued.set(payload.deviceId, { ...payload, rebooted: !!(payload.rebooted || prev?.rebooted), anchorMono: performance.now() });
+      if (!flushTimer) flushTimer = setTimeout(flush, TELEMETRY_FLUSH_MS);
     };
     const onStatus = (payload: unknown) => {
       if (!isStatus(payload)) return;
@@ -140,6 +157,8 @@ export function useControllerListSocket(deviceIds: string[]): ControllerListSock
     socket.on('controllerAlarm', onAlarm);
 
     return () => {
+      if (flushTimer) clearTimeout(flushTimer);
+      queued.clear();
       socket.off('controllerCommandUpdate', onCommandUpdate);
       socket.off('controllerDeleted', onDeleted);
       socket.off('controllerAlarm', onAlarm);

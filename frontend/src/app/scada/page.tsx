@@ -531,15 +531,26 @@ export default function ScadaPage() {
   useEffect(() => {
     const socket = createAuthenticatedSocket();
     socketRef.current = socket;
-    socket.on('connect', () => {
-      if (roomRef.current) socket.emit('joinManifold', roomRef.current);
-    });
-    socket.on('manifoldStatus', (d: unknown) => dispatch(updateValveStatus(d)));
-    socket.on('manifoldOnline', (d: Parameters<typeof updateManifoldStatus>[0]) => dispatch(updateManifoldStatus(d)));
-    socket.on('commandAcknowledged', (d: Parameters<typeof commandAcknowledged>[0]) => dispatch(commandAcknowledged(d)));
-    socket.on('commandStatus', (d: Parameters<typeof commandStatusUpdate>[0]) => dispatch(commandStatusUpdate(d)));
-    socket.on('deviceTelemetry', (d: Parameters<typeof updateDeviceSensorData>[0]) => dispatch(updateDeviceSensorData(d)));
+    // Named handlers, each removed with the same reference on unmount.
+    const onConnect = () => { if (roomRef.current) socket.emit('joinManifold', roomRef.current); };
+    const onManifoldStatus = (d: unknown) => dispatch(updateValveStatus(d));
+    const onManifoldOnline = (d: Parameters<typeof updateManifoldStatus>[0]) => dispatch(updateManifoldStatus(d));
+    const onCommandAck = (d: Parameters<typeof commandAcknowledged>[0]) => dispatch(commandAcknowledged(d));
+    const onCommandStatus = (d: Parameters<typeof commandStatusUpdate>[0]) => dispatch(commandStatusUpdate(d));
+    const onTelemetry = (d: Parameters<typeof updateDeviceSensorData>[0]) => dispatch(updateDeviceSensorData(d));
+    socket.on('connect', onConnect);
+    socket.on('manifoldStatus', onManifoldStatus);
+    socket.on('manifoldOnline', onManifoldOnline);
+    socket.on('commandAcknowledged', onCommandAck);
+    socket.on('commandStatus', onCommandStatus);
+    socket.on('deviceTelemetry', onTelemetry);
     return () => {
+      socket.off('connect', onConnect);
+      socket.off('manifoldStatus', onManifoldStatus);
+      socket.off('manifoldOnline', onManifoldOnline);
+      socket.off('commandAcknowledged', onCommandAck);
+      socket.off('commandStatus', onCommandStatus);
+      socket.off('deviceTelemetry', onTelemetry);
       socketRef.current = null;
       socket.disconnect();
     };

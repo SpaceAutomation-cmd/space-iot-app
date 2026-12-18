@@ -82,13 +82,26 @@ function GroundMonitoringView() {
   useEffect(() => {
     const socket = createAuthenticatedSocket();
     socketRef.current = socket;
-    socket.on('connect', () => bridge.onLinkChange(true));
-    socket.on('disconnect', () => bridge.onLinkChange(false));
-    socket.on('groundTelemetry', (data: unknown) => bridge.pushLive('telemetry', data));
-    socket.on('groundStatus', (data: unknown) => bridge.pushLive('status', data));
-    socket.on('groundAck', (data: unknown) => bridge.pushLive('ack', data));
-    socket.on('groundBroker', (data: unknown) => bridge.pushLive('broker', data));
+    // Named handlers: each one is removed with the same reference on unmount (no listener leaks).
+    const onConnect = () => bridge.onLinkChange(true);
+    const onDisconnect = () => bridge.onLinkChange(false);
+    const onTelemetry = (data: unknown) => bridge.pushLive('telemetry', data);
+    const onStatus = (data: unknown) => bridge.pushLive('status', data);
+    const onAck = (data: unknown) => bridge.pushLive('ack', data);
+    const onBroker = (data: unknown) => bridge.pushLive('broker', data);
+    socket.on('connect', onConnect);
+    socket.on('disconnect', onDisconnect);
+    socket.on('groundTelemetry', onTelemetry);
+    socket.on('groundStatus', onStatus);
+    socket.on('groundAck', onAck);
+    socket.on('groundBroker', onBroker);
     return () => {
+      socket.off('connect', onConnect);
+      socket.off('disconnect', onDisconnect);
+      socket.off('groundTelemetry', onTelemetry);
+      socket.off('groundStatus', onStatus);
+      socket.off('groundAck', onAck);
+      socket.off('groundBroker', onBroker);
       bridge.dispose();
       socketRef.current = null;
       socket.disconnect();

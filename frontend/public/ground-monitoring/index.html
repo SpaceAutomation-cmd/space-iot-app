@@ -591,14 +591,16 @@ function fmtTime(t){return new Date(t).toLocaleString('en-IN',{day:'2-digit',mon
 function fmtDate(s){if(!s)return 'never';const t=Date.parse(s);return Number.isFinite(t)?new Date(t).toLocaleString('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):String(s);}
 
 /* ---------- Constants ---------- */
-const STALE_MIN_MS=120000,STALE_DEFAULT_MS=15*60000,TREND_WINDOW_MS=15*60000;
+/* FRESH_MS: no fresh reading for this long = not live (the backend's GROUND_STALE_TIMEOUT_MS default, 90 s).
+   TREND_MAX_POINTS / LOG_MAX cap the in-memory buffers; RENDER_MIN_MS coalesces telemetry renders. */
+const FRESH_MS=90000,TREND_WINDOW_MS=15*60000,TREND_MAX_POINTS=300,RENDER_MIN_MS=250,GM_MAX_PENDING=32;
 const ACK_TIMEOUT_MS=60000,VERIFY_TIMEOUT_MS=10*60000,VALUE_TOLERANCE=0.0005;
 const OK_STATUS=/^(ok|valid|normal|good)$/i;
 /* GLT500T maths, limits and fault rules: glt500t-calibration.js (mirror of the backend's). */
 const GLT=typeof GLT500T!=='undefined'?GLT500T:null;
 
 /* ---------- Event log ---------- */
-const LOG_MAX=500;let logRows=[];
+const LOG_MAX=150;let logRows=[];
 function logEvent(type,text){logRows.unshift({t:Date.now(),type,text:String(text)});if(logRows.length>LOG_MAX)logRows.length=LOG_MAX;renderLog();}
 function renderLog(){
   $('logCount').textContent=logRows.length+' event'+(logRows.length===1?'':'s');
@@ -661,6 +663,7 @@ window.addEventListener('message',gmOnMessage);
 function gmBridgeRequest(action,siteKey,extra){
   return new Promise(resolve=>{
     if(!gmBridge.available){resolve({ok:false,status:0,data:{code:'BRIDGE_UNAVAILABLE',error:'Only available inside the SpaceIoT app (SCADA › Ground Monitoring).'}});return;}
+    if(gmBridge.pending.size>=GM_MAX_PENDING){resolve({ok:false,status:429,data:{code:'BRIDGE_BUSY',error:'Too many requests waiting for the SpaceIoT app.'}});return;}
     const id='r'+(++gmBridge.seq)+'_'+Date.now().toString(36);
     const timer=setTimeout(()=>{gmBridge.pending.delete(id);resolve({ok:false,status:0,data:{code:'BRIDGE_TIMEOUT',error:'The SpaceIoT app did not answer.'}});},GM_BRIDGE_TIMEOUT_MS);
     gmBridge.pending.set(id,{resolve,timer});
@@ -674,7 +677,7 @@ function gmBridgeRequest(action,siteKey,extra){
 function gmErrorText(r){const d=r.data||{};const list=Array.isArray(d.errors)?d.errors.map(e=>e&&e.message).filter(Boolean):[];return list.length?list.join(' '):(d.message||d.error||('Request failed'+(r.status?' (HTTP '+r.status+')':'')));}
 
 /* ---------- Live state ---------- */
-const gm={topic:'',siteId:'',prefix:'',sites:[],broker:null,link:null,status:null,statusAt:null,telemetry:null,telemetryAt:null,lastSeq:null,gaps:[],trend:[],alarms:new Map(),watchSeq:0};
+const gm={topic:'',siteId:'',prefix:'',sites:[],broker:null,link:null,status:null,statusAt:null,statusReason:null,telemetry:null,telemetryAt:null,lastSeq:null,gaps:[],trend:[],alarms:new Map(),watchSeq:0};
 /* Site calibration of the active site (GET /api/ground-monitoring/calibration through the app). */
 const cal={data:GLT?GLT.factoryDefaults():null,persisted:false,dimsSaved:false,siteKey:'',loadSeq:0,state:'waiting',touched:false};
 
@@ -706,7 +709,8 @@ async function gmSelectSite(topic){
   if(!GM_SITE_KEY_RE.test(topic)||topic.length>128)return;
   const changed=topic!==gm.topic;
   if(changed){
-    gm.topic=topic;gm.siteId=topic.split('/').pop();gm.status=null;gm.statusAt=null;gm.telemetry=null;gm.telemetryAt=null;gm.lastSeq=null;gm.gaps=[];gm.trend=[];
+    if(airRun&&!airRun.done)airFinish(false,'Site changed: Air Calibration cancelled.');
+    gm.topic=topic;gm.siteId=topic.split('/').pop();gm.status=null;gm.statusAt=null;gm.statusReason=null;gm.telemetry=null;gm.telemetryAt=null;gm.lastSeq=null;gm.gaps=[];gm.trend=[];
     cmdClearAll();
     logEvent('link','Site '+gm.siteId+' selected ('+topic+').');
   }
@@ -722,8 +726,9 @@ function gmApplySnapshot(d){
   if(!d||d.siteTopic!==gm.topic)return;
   gmApplyBroker(d.broker);
   const s=d.snapshot&&typeof d.snapshot==='object'?d.snapshot:{};
-  if(s.status==='online'||s.status==='offline'){gm.status=s.status;gm.statusAt=Date.parse(s.statusAt)||null;}
-  if(s.telemetry&&typeof s.telemetry==='object'){gmOnTelemetry(s.telemetry,true,Date.parse(s.telemetryAt)||Date.now());}
+  if(s.status==='online'||s.status==='offline'){gm.status=s.status;gm.statusAt=Date.parse(s.statusAt)||null;gm.statusReason=typeof s.statusReason==='string'?s.statusReason:null;}
+  // telemetryAt is the backend's last FRESH reading; null = only a retained replay (shown, never live).
+  if(s.telemetry&&typeof s.telemetry==='object'){gmOnTelemetry(s.telemetry,true,Date.parse(s.telemetryAt)||null);}
   renderAll();
 }
 $('siteSelect').addEventListener('change',()=>{const v=$('siteSelect').value;if(v)gmSelectSite(v);});
@@ -742,30 +747,36 @@ function gmOnLive(event,d){
   if(event==='broker'){gmApplyBroker(d);renderAll();return;}
   if(event==='snapshot'){gmApplySnapshot(d);return;}
   if(d.siteTopic!==gm.topic)return;
-  if(event==='telemetry'&&d.telemetry&&typeof d.telemetry==='object'){gmOnTelemetry(d.telemetry,d.retained===true,Date.now());renderAll();return;}
+  if(event==='telemetry'&&d.telemetry&&typeof d.telemetry==='object'){const fresh=d.retained!==true;gmOnTelemetry(d.telemetry,!fresh,fresh?Date.now():null);if(fresh&&gm.status!=='online'){gm.status='online';gm.statusReason='telemetry';}gmRenderSoon();return;}
   if(event==='status'&&(d.status==='online'||d.status==='offline')){
-    if(gm.status!==d.status)logEvent('status','Controller '+gm.siteId+' is '+d.status.toUpperCase()+(d.retained?' (retained)':'')+'.');
-    gm.status=d.status;gm.statusAt=Date.now();renderAll();return;
+    const reason=typeof d.reason==='string'?d.reason:null;
+    if(gm.status!==d.status)logEvent('status','Controller '+gm.siteId+' is '+d.status.toUpperCase()+(reason&&STATUS_REASON_TEXT[reason]?' ('+STATUS_REASON_TEXT[reason]+')':d.retained?' (retained)':'')+'.');
+    gm.status=d.status;gm.statusAt=Date.now();gm.statusReason=reason;renderAll();return;
   }
   if(event==='ack'&&d.ack&&typeof d.ack==='object'){cmdOnAck(d.ack,typeof d.commandId==='string'?d.commandId:null);renderAll();}
 }
+const STATUS_REASON_TEXT={lwt:'last will',stale_timeout:'no telemetry within 90 s',no_data:'no live data since the backend started'};
+/* Coalesced render for high-frequency telemetry: the first packet renders at once, a burst inside
+   RENDER_MIN_MS becomes one trailing render. Status, ACK and command updates still render at once. */
+let renderAt=-Infinity,renderTimer=null;
+function gmRenderSoon(){
+  const wait=renderAt+RENDER_MIN_MS-Date.now();
+  if(wait<=0){renderAll();return;}
+  if(!renderTimer)renderTimer=setTimeout(()=>{renderTimer=null;renderAll();},wait);
+}
 function gmOnTelemetry(t,retained,at){
-  if(!retained&&gm.telemetryAt){const gap=at-gm.telemetryAt;if(gap>1000){gm.gaps.push(gap);if(gm.gaps.length>10)gm.gaps.shift();}}
+  if(!retained&&at!=null&&gm.telemetryAt){const gap=at-gm.telemetryAt;if(gap>1000){gm.gaps.push(gap);if(gm.gaps.length>10)gm.gaps.shift();}}
   if(!retained&&gm.telemetry==null)logEvent('data','First live reading from '+gm.siteId+'.');
   if(Number.isFinite(t.seq)&&Number.isFinite(gm.lastSeq)&&!retained&&t.seq<gm.lastSeq)logEvent('status','Controller sequence restarted ('+gm.lastSeq+' → '+t.seq+'): the controller rebooted.');
   if(Number.isFinite(t.seq))gm.lastSeq=t.seq;
-  gm.telemetry=t;gm.telemetryAt=at;
+  gm.telemetry=t;
+  if(at!=null)gm.telemetryAt=at;
   const lv=levelView(t);
-  if(lv.state==='ok'){gm.trend.push({t:at,v:lv.bgl});gm.trend=gm.trend.filter(p=>p.t>=Date.now()-TREND_WINDOW_MS).slice(-900);}
+  if(lv.state==='ok'&&at!=null){gm.trend.push({t:at,v:lv.bgl});gm.trend=gm.trend.filter(p=>p.t>=Date.now()-TREND_WINDOW_MS).slice(-TREND_MAX_POINTS);}
   cmdVerify(t);
-  airOnTelemetry(t,at);
+  if(at!=null)airOnTelemetry(t,at);
 }
-function gmStaleAfter(){
-  if(!gm.gaps.length)return STALE_DEFAULT_MS;
-  const g=gm.gaps.slice().sort((a,b)=>a-b)[Math.floor(gm.gaps.length/2)];
-  return Math.max(STALE_MIN_MS,3*g);
-}
-function gmDataFresh(){return gm.telemetryAt!=null&&Date.now()-gm.telemetryAt<=gmStaleAfter();}
+function gmDataFresh(){return gm.telemetryAt!=null&&Date.now()-gm.telemetryAt<=FRESH_MS;}
 
 /* ---------- Water level & temperature (formula and field status from glt500t-calibration.js) ----------
    With a saved site calibration the level is calculated here from the live level voltage:
@@ -810,8 +821,12 @@ function renderLamps(){
   else if(gm.broker.connected)setLamp('lampBroker','good','Connected');
   else setLamp('lampBroker',gm.broker.state==='connecting'||gm.broker.state==='reconnecting'?'warn':'bad',gm.broker.state==='connecting'?'Connecting':gm.broker.state==='reconnecting'?'Reconnecting':'Disconnected');
   if(!gm.topic)setLamp('lampController','','No site');
-  else if(gm.status==='online')setLamp('lampController','good','Online');
+  /* Online needs BOTH a status that is not offline AND a fresh reading: a powered-off controller whose
+     retained "online" is still on the broker never stays green. */
   else if(gm.status==='offline')setLamp('lampController','bad','Offline');
+  else if(gmDataFresh())setLamp('lampController','good','Online');
+  else if(gm.telemetryAt)setLamp('lampController','bad','Offline');
+  else if(gm.status==='online')setLamp('lampController','warn','No data');
   else setLamp('lampController','','Unknown');
   if(!gm.telemetryAt)setLamp('lampData','','No data');
   else{const age=Date.now()-gm.telemetryAt;setLamp('lampData',gmDataFresh()?'good':'bad',(gmDataFresh()?'Live · ':'Stale · ')+fmtAge(age)+' ago');}
@@ -822,7 +837,7 @@ function gmAlarms(){
   if(gm.link===false)a.push(['link','Live link to the SpaceIoT backend lost — readings are not updating.']);
   if(gm.broker&&!gm.broker.configured)a.push(['broker','Ground Monitoring broker is not configured on the SpaceIoT backend.']);
   else if(gm.broker&&!gm.broker.connected)a.push(['broker','SpaceIoT backend is disconnected from the Ground Monitoring broker.']);
-  if(gm.status==='offline')a.push(['offline','Controller '+gm.siteId+' is OFFLINE (last will).']);
+  if(gm.status==='offline')a.push(['offline','Controller '+gm.siteId+' is OFFLINE ('+(STATUS_REASON_TEXT[gm.statusReason]||'last will')+').']);
   if(gm.telemetryAt&&!gmDataFresh())a.push(['stale','No telemetry for '+fmtAge(Date.now()-gm.telemetryAt)+' — data is stale.']);
   if(!gm.telemetry)return a;
   const lv=levelView(gm.telemetry),tv=tempView(gm.telemetry);
@@ -1309,7 +1324,7 @@ $('calSave').onclick=()=>{if(!$('calSave').disabled)calSaveDims();};
 $('calReset').onclick=()=>{if(!$('calReset').disabled)calReset();};
 ['calWire','calCasing','calCorr'].forEach(id=>$(id).addEventListener('input',()=>{cal.touched=true;if(calUi.dims.saved!=='on')calUi.dims={saved:null,note:''};renderCal();}));
 
-function renderAll(){renderLamps();renderLive();renderAlarms();renderCal();}
+function renderAll(){renderAt=Date.now();if(renderTimer){clearTimeout(renderTimer);renderTimer=null;}renderLamps();renderLive();renderAlarms();renderCal();}
 
 /* ---------- Init ---------- */
 renderLog();showTab('live');

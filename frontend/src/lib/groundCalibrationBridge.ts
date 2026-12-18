@@ -210,6 +210,10 @@ export function filterBroker(b: unknown) {
   };
 }
 
+/** Why the backend gave a site its status (services/groundMonitoringMqttService.ts GroundStatusReason). */
+export const GROUND_STATUS_REASONS = ['telemetry', 'status', 'lwt', 'stale_timeout', 'no_data'] as const;
+const statusReason = (v: unknown) => ((GROUND_STATUS_REASONS as readonly unknown[]).includes(v) ? (v as string) : null);
+
 function filterSnapshot(s: unknown) {
   if (!isPlainObject(s)) return {};
   return {
@@ -217,6 +221,7 @@ function filterSnapshot(s: unknown) {
     telemetryAt: shortText(s.telemetryAt, 40) ?? null,
     status: s.status === 'online' || s.status === 'offline' ? s.status : null,
     statusAt: shortText(s.statusAt, 40) ?? null,
+    statusReason: statusReason(s.statusReason),
   };
 }
 
@@ -232,7 +237,7 @@ export function filterLiveEvent(event: LiveEvent, d: unknown): Record<string, un
     return telemetry ? { ...head, retained: d.retained === true, telemetry } : null;
   }
   if (event === 'status') {
-    return d.status === 'online' || d.status === 'offline' ? { ...head, retained: d.retained === true, status: d.status } : null;
+    return d.status === 'online' || d.status === 'offline' ? { ...head, retained: d.retained === true, status: d.status, reason: statusReason(d.reason) } : null;
   }
   const ack = filterAck(d.ack);
   return ack ? { ...head, ack, commandId: shortText(d.commandId, 64) ?? null } : null;

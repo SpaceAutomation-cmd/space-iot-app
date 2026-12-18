@@ -212,6 +212,15 @@ export class ControllerService implements PresenceSink {
       if (!c?.controllerId) continue;
       this.live.set(c.controllerId, this.entryFromDoc(d));
     }
+    // A controller stored as 'online' whose last telemetry is already too old (e.g. it powered off
+    // while the backend was down) starts 'offline' in memory, so tick() sees no transition and would
+    // never correct the stored status: correct it now and tell any open view.
+    for (const entry of this.live.values()) {
+      if (entry.link !== 'offline' && entry.link !== 'provisioning') continue;
+      this.emitStatus(entry);
+      await NetworkDevice.updateOne({ _id: entry.deviceId, status: 'online' }, { $set: { status: 'offline' } })
+        .catch((e: unknown) => console.error('[Controllers] status write error:', e));
+    }
     await this.loadPresence().catch((e) => console.error('[Controllers] presence load error:', e));
     if (!this.timer) {
       this.timer = setInterval(() => { this.tick().catch((e) => console.error('[Controllers] tick error:', e)); }, TICK_MS);

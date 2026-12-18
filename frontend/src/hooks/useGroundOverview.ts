@@ -13,6 +13,9 @@ import { createAuthenticatedSocket } from '@/lib/socket';
 import { fetchGroundSiteList, ManagedGroundSite, pickGroundReading } from '@/lib/groundSites';
 import { applyGroundEvent, GroundLive } from '@/lib/assetOverview';
 
+/** Live events are applied in batches at most this often (latest values win; nothing is dropped). */
+export const GROUND_OVERVIEW_FLUSH_MS = 300;
+
 type OverviewAck = { ok: true; sites?: unknown } | { ok: false; error?: string };
 
 /** Join ack snapshots → live map entries (malformed entries ignored). */
@@ -79,17 +82,32 @@ export function useGroundOverview(enabled: boolean): GroundOverviewState {
         });
       });
     };
+    // Events are queued in order and applied together, so N sites reporting every 2 s cause one
+    // render per GROUND_OVERVIEW_FLUSH_MS instead of one per packet.
+    let queue: Array<{ topic: string; event: 'telemetry' | 'status'; data: unknown }> = [];
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    const flush = () => {
+      flushTimer = null;
+      const batch = queue;
+      queue = [];
+      setLive((prev) => {
+        let next: Map<string, GroundLive> | null = null;
+        for (const { topic, event, data } of batch) {
+          const updated = applyGroundEvent((next ?? prev).get(topic), event, data, pickGroundReading);
+          if (!updated) continue;
+          next = next ?? new Map(prev);
+          next.set(topic, updated);
+        }
+        return next ?? prev;
+      });
+      setLastEventAt(Date.now());
+    };
     const onEvent = (event: 'telemetry' | 'status') => (data: unknown) => {
       const topic = data && typeof data === 'object' ? (data as { siteTopic?: unknown }).siteTopic : null;
       if (typeof topic !== 'string') return;
-      setLive((prev) => {
-        const updated = applyGroundEvent(prev.get(topic), event, data, pickGroundReading);
-        if (!updated) return prev;
-        const next = new Map(prev);
-        next.set(topic, updated);
-        return next;
-      });
-      setLastEventAt(Date.now());
+      if (queue.length >= 1000) queue.shift();                  // bounded even if the tab is throttled
+      queue.push({ topic, event, data });
+      if (!flushTimer) flushTimer = setTimeout(flush, event === 'status' ? 0 : GROUND_OVERVIEW_FLUSH_MS);
     };
     const onConnect = () => { setConnected(true); join(); };
     const onDisconnect = () => setConnected(false);
@@ -100,6 +118,8 @@ export function useGroundOverview(enabled: boolean): GroundOverviewState {
     socket.on('groundTelemetry', onTelemetry);
     socket.on('groundStatus', onStatus);
     return () => {
+      if (flushTimer) clearTimeout(flushTimer);
+      queue = [];
       socket.emit('leaveGroundOverview');
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);

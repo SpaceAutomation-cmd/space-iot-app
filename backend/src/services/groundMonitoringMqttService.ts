@@ -295,14 +295,49 @@ export const persistGroundTelemetry = (doc: IGroundTelemetry): Promise<unknown> 
 
 export type BrokerState = 'not_configured' | 'connecting' | 'connected' | 'reconnecting' | 'offline' | 'error';
 
+/**
+ * Why a site has its status:
+ *   telemetry       fresh (non-retained) telemetry arrived
+ *   status          the controller published "online" live
+ *   lwt             "offline" on {site}/status (Last Will or a clean shutdown): offline at once
+ *   stale_timeout   no fresh telemetry within the freshness window (GROUND_STALE_TIMEOUT_MS)
+ *   no_data         a retained "online" replayed by the broker with no fresh telemetry behind it
+ */
+export type GroundStatusReason = 'telemetry' | 'status' | 'lwt' | 'stale_timeout' | 'no_data';
+
 export interface SiteSnapshot {
   siteTopic: string;
   siteId: string;
+  /** Latest telemetry, fresh or retained (a retained replay is shown, never counted as live). */
   telemetry: GroundTelemetry | null;
+  /** When the backend last received FRESH (non-retained) telemetry; null if only retained data. */
   telemetryAt: string | null;
+  /** The backend's verdict (single source of truth), not just the last MQTT status message. */
   status: 'online' | 'offline' | null;
   statusAt: string | null;
+  statusReason: GroundStatusReason | null;
+  /** Last message of any kind from the site. */
+  lastSeenAt: string | null;
   lastAck: (GroundAck & { receivedAt: string; commandId: string | null }) | null;
+}
+
+/** Default freshness window: no fresh telemetry for this long = offline (stale_timeout). */
+export const DEFAULT_GROUND_STALE_TIMEOUT_MS = 90_000;
+/** How often the staleness sweep runs. */
+export const GROUND_STALE_SWEEP_MS = 15_000;
+
+/** GROUND_STALE_TIMEOUT_MS (10 s … 24 h); default 90 s when unset or invalid. */
+export function groundStaleTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = String(env.GROUND_STALE_TIMEOUT_MS ?? '').trim();
+  if (!/^\d+$/.test(raw)) return DEFAULT_GROUND_STALE_TIMEOUT_MS;
+  const n = Number(raw);
+  return n >= 10_000 && n <= 86_400_000 ? n : DEFAULT_GROUND_STALE_TIMEOUT_MS;
+}
+
+interface SiteRecord extends SiteSnapshot {
+  seenAt: number;
+  /** Last evidence that the controller is alive now: fresh telemetry or a live "online". */
+  aliveAt?: number;
 }
 
 export interface CommandActor { _id?: any; name?: string; email?: string; role?: string }
@@ -334,7 +369,10 @@ export class GroundMonitoringService {
   private client: MqttClient | null = null;
   private state: BrokerState = 'not_configured';
   private configured = false;
-  private readonly sites = new Map<string, SiteSnapshot & { seenAt: number }>();
+  private readonly sites = new Map<string, SiteRecord>();
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  /** Freshness window (GROUND_STALE_TIMEOUT_MS). */
+  readonly staleTimeoutMs: number;
   private readonly pending = new Map<string, PendingCommand>();
   private readonly history = new Map<string, HistoryMark>();
   private historyErrorLoggedAt = 0;
@@ -358,6 +396,7 @@ export class GroundMonitoringService {
     this.historyIntervalMs = historySaveIntervalMs(env);
     this.statusDebounceMs = statusSaveDebounceMs(env);
     this.requireRegistered = requireRegisteredGroundSites(env);
+    this.staleTimeoutMs = groundStaleTimeoutMs(env);
   }
 
   /** Replace the registry (enabled GroundSite topics). */
@@ -413,6 +452,7 @@ export class GroundMonitoringService {
       return;
     }
     this.configured = true;
+    this.startStaleSweep();
     const clientId = String(this.env.GROUND_MQTT_CLIENT_ID ?? '').trim() || `spaceiot-backend-ground-${crypto.randomBytes(4).toString('hex')}`;
     this.setState('connecting');
     console.log(`[Ground MQTT] Connecting (prefix ${this.prefix})`);
@@ -441,7 +481,44 @@ export class GroundMonitoringService {
     });
   }
 
+  /** Run sweepStale() every GROUND_STALE_SWEEP_MS until stop(). Idempotent; never keeps the process alive. */
+  startStaleSweep(): void {
+    if (this.sweepTimer) return;
+    this.sweepTimer = setInterval(() => {
+      try { this.sweepStale(); } catch (err) { console.error('[Ground MQTT] Stale sweep failed:', (err as Error).message); }
+    }, GROUND_STALE_SWEEP_MS);
+    this.sweepTimer.unref?.();
+  }
+
+  /**
+   * Mark offline (reason stale_timeout) every "online" site with no sign of life (fresh telemetry,
+   * or a live "online") within the freshness window, and broadcast it. Returns the sites changed.
+   */
+  sweepStale(): string[] {
+    const now = this.now();
+    const changed: string[] = [];
+    for (const s of this.sites.values()) {
+      if (s.status !== 'online') continue;
+      if (s.aliveAt !== undefined && now - s.aliveAt <= this.staleTimeoutMs) continue;
+      this.setStatus(s, 'offline', 'stale_timeout', false);
+      changed.push(s.siteTopic);
+    }
+    return changed;
+  }
+
+  private setStatus(s: SiteRecord, status: 'online' | 'offline', reason: GroundStatusReason, retained: boolean, emit = true) {
+    const receivedAt = new Date(this.now()).toISOString();
+    s.status = status;
+    s.statusAt = receivedAt;
+    s.statusReason = reason;
+    if (emit) this.deps.emit(groundSiteRoom(s.siteTopic), 'groundStatus', { siteTopic: s.siteTopic, siteId: s.siteId, receivedAt, retained, status, reason });
+  }
+
   stop(): void {
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
     if (this.client) {
       this.client.end(true);
       this.client = null;
@@ -465,10 +542,11 @@ export class GroundMonitoringService {
         }
         if (count >= MAX_UNREGISTERED_SITES && oldest) { this.sites.delete(oldest); this.history.delete(oldest); }
       }
-      s = { siteTopic, siteId, telemetry: null, telemetryAt: null, status: null, statusAt: null, lastAck: null, seenAt: 0 };
+      s = { siteTopic, siteId, telemetry: null, telemetryAt: null, status: null, statusAt: null, statusReason: null, lastSeenAt: null, lastAck: null, seenAt: 0 };
       this.sites.set(siteTopic, s);
     }
     s.seenAt = this.now();
+    s.lastSeenAt = new Date(s.seenAt).toISOString();
     return s;
   }
 
@@ -498,19 +576,36 @@ export class GroundMonitoringService {
       if (!telemetry) return null;
       const s = this.site(siteTopic, siteId);
       s.telemetry = telemetry;
-      s.telemetryAt = receivedAt;
+      // A retained message replays an old reading (e.g. after a reconnect): shown, but not fresh,
+      // not proof the controller is alive, and not history.
+      if (!retained) {
+        s.telemetryAt = receivedAt;
+        s.aliveAt = this.now();
+      }
       this.deps.emit(room, 'groundTelemetry', { siteTopic, siteId, receivedAt, retained, telemetry });
-      // A retained message replays an old reading (e.g. after a reconnect): live only, not history.
-      if (!retained) this.recordHistory(siteTopic, siteId, telemetry);
+      if (!retained) {
+        // Fresh telemetry is the controller talking now: back online (announced when it was offline).
+        if (s.status !== 'online') this.setStatus(s, 'online', 'telemetry', false, s.status === 'offline');
+        this.recordHistory(siteTopic, siteId, telemetry);
+      }
       return 'telemetry';
     }
     if (parsed.kind === 'status') {
       const status = parseStatus(payload);
       if (!status) return null;
       const s = this.site(siteTopic, siteId);
-      s.status = status;
-      s.statusAt = receivedAt;
-      this.deps.emit(room, 'groundStatus', { siteTopic, siteId, receivedAt, retained, status });
+      if (status === 'offline') {
+        this.setStatus(s, 'offline', 'lwt', retained);                     // Last Will: offline at once
+      } else if (!retained) {
+        s.aliveAt = this.now();
+        this.setStatus(s, 'online', 'status', false);
+      } else if (s.aliveAt !== undefined && this.now() - s.aliveAt <= this.staleTimeoutMs) {
+        this.setStatus(s, 'online', 'status', true);
+      } else {
+        // A retained "online" (e.g. replayed at backend start-up) with no fresh telemetry behind it
+        // says nothing about now: not live until a fresh reading arrives.
+        this.setStatus(s, 'offline', 'no_data', true);
+      }
       return 'status';
     }
     const ack = parseAck(payload);
@@ -571,16 +666,16 @@ export class GroundMonitoringService {
   snapshot(siteTopic: string): SiteSnapshot {
     const s = this.sites.get(siteTopic);
     const siteId = siteTopic.slice(this.prefix.length + 1);
-    if (!s) return { siteTopic, siteId, telemetry: null, telemetryAt: null, status: null, statusAt: null, lastAck: null };
-    const { seenAt: _seen, ...view } = s;
+    if (!s) return { siteTopic, siteId, telemetry: null, telemetryAt: null, status: null, statusAt: null, statusReason: null, lastSeenAt: null, lastAck: null };
+    const { seenAt: _seen, aliveAt: _alive, ...view } = s;
     return { ...view };
   }
 
   /** Sites heard from since the backend started, most recent first. */
-  knownSites(): Array<{ siteTopic: string; siteId: string; status: 'online' | 'offline' | null; telemetryAt: string | null }> {
+  knownSites(): Array<{ siteTopic: string; siteId: string; status: 'online' | 'offline' | null; statusReason: GroundStatusReason | null; telemetryAt: string | null }> {
     return [...this.sites.values()]
       .sort((a, b) => b.seenAt - a.seenAt)
-      .map((s) => ({ siteTopic: s.siteTopic, siteId: s.siteId, status: s.status, telemetryAt: s.telemetryAt }));
+      .map((s) => ({ siteTopic: s.siteTopic, siteId: s.siteId, status: s.status, statusReason: s.statusReason, telemetryAt: s.telemetryAt }));
   }
 
   /**

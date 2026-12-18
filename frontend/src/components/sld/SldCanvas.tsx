@@ -8,13 +8,13 @@
  * Every value is drawn as SVG text (React escapes it): no HTML strings. Channel labels are the
  * controller's own configured tags or "Unconfigured"; unavailable values are "—".
  */
-import { useMemo, useRef, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Maximize, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   AssetHealth, ChannelBadge, Freshness, HEALTH_COLORS, SldTopology, fmtNum, wellLevelScale,
 } from '@/lib/assetOverview';
-import { SldCardLayout, clip, layoutSld, SLD } from '@/lib/sldLayout';
+import { SldCardLayout, SldLine, clip, layoutSld, SLD } from '@/lib/sldLayout';
 
 const MIN_SCALE = 0.4;
 const MAX_SCALE = 2.5;
@@ -34,7 +34,7 @@ function Badge({ x, y, text, color }: { x: number; y: number; text: string; colo
   );
 }
 
-function ControllerCard({ card, onOpen }: { card: SldCardLayout; onOpen: () => void }) {
+function ControllerCardView({ card, onOpen }: { card: SldCardLayout; onOpen: () => void }) {
   const c = card.controller!;
   const fresh = linkFreshness(c.link);
   const stroke = HEALTH_COLORS[c.health];
@@ -49,6 +49,7 @@ function ControllerCard({ card, onOpen }: { card: SldCardLayout; onOpen: () => v
       onClick={onOpen}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(); } }}
     >
+      <title>{c.assetId ? `${c.name} (${c.assetId})` : c.name}</title>
       <rect x={card.x} y={card.y} width={card.w} height={card.h} rx={10} className="fill-white dark:fill-slate-900" stroke={stroke} strokeWidth={2} />
       <text x={card.x + 10} y={card.y + 18} fontSize={12} fontWeight={700} className="fill-slate-900 dark:fill-slate-100">{clip(c.name, 22)}</text>
       <Badge x={card.x + card.w - 8} y={card.y + 6} text={fresh} color={FRESH_COLORS[fresh]} />
@@ -81,7 +82,7 @@ function ControllerCard({ card, onOpen }: { card: SldCardLayout; onOpen: () => v
   );
 }
 
-function WellCard({ card, onOpen }: { card: SldCardLayout; onOpen: () => void }) {
+function WellCardView({ card, onOpen }: { card: SldCardLayout; onOpen: () => void }) {
   const w = card.well!;
   const r = w.reading;
   const stroke = HEALTH_COLORS[w.health];
@@ -98,6 +99,7 @@ function WellCard({ card, onOpen }: { card: SldCardLayout; onOpen: () => void })
       onClick={onOpen}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(); } }}
     >
+      <title>{w.name}</title>
       <rect x={card.x} y={card.y} width={card.w} height={card.h} rx={10} className="fill-white dark:fill-slate-900" stroke={stroke} strokeWidth={2} />
       <text x={card.x + 10} y={card.y + 18} fontSize={12} fontWeight={700} className="fill-slate-900 dark:fill-slate-100">{clip(w.name, 20)}</text>
       <Badge x={card.x + card.w - 8} y={card.y + 6} text={w.freshness} color={FRESH_COLORS[w.freshness]} />
@@ -120,7 +122,24 @@ function WellCard({ card, onOpen }: { card: SldCardLayout; onOpen: () => void })
   );
 }
 
+/**
+ * The overview recomputes every second (freshness clock) and on every live batch. A card re-renders
+ * only when what it draws changed (position or its view data), not on every tick.
+ */
+const cardSignature = (c: SldCardLayout) => JSON.stringify([c.x, c.y, c.w, c.h, c.controller, c.well, c.channels, c.hiddenChannels]);
+type CardProps = { card: SldCardLayout; onOpen: () => void };
+const sameCard = (a: CardProps, b: CardProps) => a.card.key === b.card.key && cardSignature(a.card) === cardSignature(b.card);
+const ControllerCard = memo(ControllerCardView, sameCard);
+const WellCard = memo(WellCardView, sameCard);
+
 const flowClass = (h: AssetHealth) => (h === 'online' || h === 'stale' ? 'sld-flow' : '');
+
+const cardHealth = (card: SldCardLayout): AssetHealth => (card.controller?.health ?? card.well?.health ?? 'nodata') as AssetHealth;
+
+/** One straight connector (bus, trunk, rail or feeder). */
+function Wire({ l, health, width, testId }: { l: SldLine; health: AssetHealth; width: number; testId?: string }) {
+  return <line x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2} stroke={HEALTH_COLORS[health]} strokeWidth={width} strokeLinecap="round" className={flowClass(health)} data-testid={testId} />;
+}
 
 export function SldCanvas({ topology }: { topology: SldTopology }) {
   const router = useRouter();
@@ -160,14 +179,23 @@ export function SldCanvas({ topology }: { topology: SldTopology }) {
         <g transform={`scale(${view.scale}) translate(${view.tx} ${view.ty})`}>
           {layout.buses.map((bus) => (
             <g key={bus.key}>
-              <text x={bus.x1} y={bus.top + 22} fontSize={13} fontWeight={700} className="fill-slate-700 dark:fill-slate-200">{clip(bus.label, 60)}</text>
-              <line x1={bus.x1} x2={bus.x2} y1={bus.y} y2={bus.y} stroke={HEALTH_COLORS[bus.health]} strokeWidth={6} strokeLinecap="round" className={flowClass(bus.health)} />
+              <text x={bus.x1} y={bus.top + 22} fontSize={13} fontWeight={700} className="fill-slate-700 dark:fill-slate-200">
+                <title>{bus.label}</title>
+                {clip(bus.label, Math.max(24, Math.floor((bus.x2 - bus.x1) / 7.5)))}
+              </text>
+              <Wire l={{ x1: bus.x1, y1: bus.y, x2: bus.x2, y2: bus.y }} health={bus.health} width={6} />
               {bus.sites.map((s) => (
-                <g key={s.key}>
-                  <line x1={s.x + s.w / 2} x2={s.x + s.w / 2} y1={bus.y} y2={s.y} stroke={HEALTH_COLORS[s.health]} strokeWidth={3} className={flowClass(s.health)} />
-                  {s.spine && <line x1={s.spine.x} x2={s.spine.x} y1={s.spine.y1} y2={s.spine.y2} stroke={HEALTH_COLORS[s.health]} strokeWidth={3} className={flowClass(s.health)} />}
+                <g key={s.key} data-testid="sld-site">
+                  <Wire l={{ x1: s.x + s.w / 2, y1: bus.y, x2: s.x + s.w / 2, y2: s.y }} health={s.health} width={3} />
+                  {s.trunk && <Wire l={s.trunk} health={s.health} width={3} testId="sld-trunk" />}
+                  {s.rail && <Wire l={s.rail} health={s.health} width={3} testId="sld-rail" />}
+                  {s.rowBuses.map((b, i) => <Wire key={`b${i}`} l={b} health={s.health} width={4} testId="sld-distribution-bus" />)}
+                  {s.feeders.map((f, i) => <Wire key={`f${i}`} l={f} health={s.cards[i] ? cardHealth(s.cards[i]) : s.health} width={2.5} testId="sld-feeder" />)}
                   <rect x={s.x} y={s.y} width={s.w} height={s.h} rx={8} fill={HEALTH_COLORS[s.health]} />
-                  <text x={s.x + s.w / 2} y={s.y + 19} fontSize={11.5} fontWeight={700} textAnchor="middle" fill="#fff">{clip(s.label, 30)}</text>
+                  <text x={s.x + s.w / 2} y={s.y + 19} fontSize={11.5} fontWeight={700} textAnchor="middle" fill="#fff">
+                    <title>{s.label}</title>
+                    {clip(s.label, 30)}
+                  </text>
                   {!s.cards.length && <text x={s.x + s.w / 2} y={s.y + s.h + 22} fontSize={10} textAnchor="middle" className="fill-slate-500 dark:fill-slate-400">No controllers or wells at this site</text>}
                   {s.cards.map((card) => (card.kind === 'controller'
                     ? <ControllerCard key={card.key} card={card} onOpen={() => router.push(`/scada/controllers/${encodeURIComponent(card.controller!.id)}`)} />

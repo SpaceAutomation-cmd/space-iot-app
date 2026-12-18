@@ -82,7 +82,7 @@ describe('status derivation', () => {
   test('groundwater: LWT offline, freshness windows, faults, disabled sites, never-reported', () => {
     const at = (minAgo) => new Date(NOW - minAgo * 60_000).toISOString();
     assert.equal(ao.groundFreshness(at(1), 'online', NOW), 'LIVE');
-    assert.equal(ao.groundFreshness(at(16), null, NOW), 'STALE');
+    assert.equal(ao.groundFreshness(at(16), null, NOW), 'OFFLINE', 'no fresh reading for 16 min');
     assert.equal(ao.groundFreshness(at(61), null, NOW), 'OFFLINE');
     assert.equal(ao.groundFreshness(at(1), 'offline', NOW), 'OFFLINE', 'LWT offline wins');
     assert.equal(ao.groundFreshness(null, 'online', NOW), 'NO DATA');
@@ -91,13 +91,31 @@ describe('status derivation', () => {
     assert.equal(ao.groundHealth('OFFLINE', { level_status: 'OPEN' }), 'offline');
     assert.equal(ao.groundHealth('LIVE', { level_status: 'ok', temperature_status: 'Normal' }), 'online');
     assert.equal(ao.groundHealth('NO DATA', null), 'nodata');
-    const live = new Map([[`${P}/bw3`, { telemetry: { water_level_bgl_m: 12.3 }, telemetryAt: at(2), status: 'online' }]]);
+    const live = new Map([[`${P}/bw3`, { telemetry: { water_level_bgl_m: 12.3 }, telemetryAt: at(0.5), status: 'online' }]]);
     const [g, off, none] = ao.groundViews([gSite(), gSite({ id: 'g2', siteTopic: `${P}/x`, enabled: false, telemetryAt: at(1) }), gSite({ id: 'g3', siteTopic: `${P}/y` })], live, NOW);
     assert.equal(g.freshness, 'LIVE');
     assert.equal(g.reading.water_level_bgl_m, 12.3, 'live socket value preferred over the REST snapshot');
     assert.equal(off.freshness, 'OFFLINE', 'a disabled site is never shown live');
     assert.equal(none.health, 'nodata');
     assert.equal(none.reading, null, 'no reading is invented');
+  });
+
+  test('groundwater: a powered-off controller never stays LIVE (stale offline, retained online, recovery)', () => {
+    const ago = (ms) => new Date(NOW - ms).toISOString();
+    assert.equal(ao.GROUND_FRESH_MS, 90_000, 'same default as the backend sweep (GROUND_STALE_TIMEOUT_MS)');
+    assert.equal(ao.groundFreshness(ago(89_000), 'online', NOW), 'LIVE');
+    assert.equal(ao.groundFreshness(ago(91_000), 'online', NOW), 'OFFLINE', 'status "online" alone is not enough');
+    assert.equal(ao.groundFreshness(null, 'online', NOW), 'NO DATA', 'a retained "online" with no fresh reading');
+    // Backend stale sweep → status event { status: 'offline', reason: 'stale_timeout' }
+    const live = { telemetry: { water_level_bgl_m: 4 }, telemetryAt: ago(1_000), status: 'online' };
+    const swept = ao.applyGroundEvent(live, 'status', { siteTopic: `${P}/a`, status: 'offline', reason: 'stale_timeout' }, gs.pickGroundReading);
+    assert.equal(ao.groundFreshness(swept.telemetryAt, swept.status, NOW), 'OFFLINE');
+    // A retained telemetry replay updates the values but never the freshness or the status.
+    const replay = ao.applyGroundEvent(swept, 'telemetry', { siteTopic: `${P}/a`, retained: true, receivedAt: ago(0), telemetry: { water_level_bgl_m: 9 } }, gs.pickGroundReading);
+    assert.deepEqual([replay.telemetry.water_level_bgl_m, replay.telemetryAt, replay.status], [9, swept.telemetryAt, 'offline']);
+    // Fresh telemetry: back online.
+    const back = ao.applyGroundEvent(replay, 'telemetry', { siteTopic: `${P}/a`, receivedAt: ago(0), telemetry: { water_level_bgl_m: 9.1 } }, gs.pickGroundReading);
+    assert.equal(ao.groundFreshness(back.telemetryAt, back.status, NOW), 'LIVE');
   });
 
   test('aggregate health for buses / site nodes', () => {
@@ -307,13 +325,15 @@ describe('SLD topology and layout', () => {
     assert.deepEqual(wells.filter((w) => ao.groundInScope(w, unlinked)).map((w) => w.name), ['free']);
   });
 
-  test('layout: cards stacked under their site, heights from the channel count, no overlap', () => {
+  test('layout: the cards of a site side by side in parallel on a distribution bus, heights from the channel count, no overlap', () => {
     const t = ao.buildSldTopology(tree, { projectId: '', plantId: '', siteId: '' }, ctrl, wells);
     const l = sl.layoutSld(t);
     assert.equal(l.buses.length, 2);
     const site = l.buses[0].sites[0];
     assert.deepEqual(site.cards.map((c) => c.kind), ['controller', 'controller', 'well']);
-    for (let i = 1; i < site.cards.length; i++) assert.ok(site.cards[i].y >= site.cards[i - 1].y + site.cards[i - 1].h, 'no overlap');
+    assert.equal(new Set(site.cards.map((c) => c.y)).size, 1, 'one row: same top edge');
+    assert.equal(new Set(site.cards.map((c) => c.x)).size, 3, 'distinct x: parallel, not stacked');
+    for (let i = 1; i < site.cards.length; i++) assert.ok(site.cards[i].x >= site.cards[i - 1].x + site.cards[i - 1].w, 'no horizontal overlap');
     assert.ok(l.buses[1].top >= l.buses[0].bottom, 'buses do not overlap');
     assert.equal(site.cards[0].h, sl.controllerCardHeight(5));
     assert.equal(sl.controllerCardHeight(40) > sl.controllerCardHeight(24), true);
@@ -322,10 +342,83 @@ describe('SLD topology and layout', () => {
     assert.equal(card.channels.length, 24);
     assert.equal(card.hiddenChannels, 16);
     assert.equal(sl.clip('abcdefghij', 5), 'abcd…');
+    assert.equal('spine' in site, false, 'no series spine through the cards');
     assert.equal(sl.clip('abc', 5), 'abc');
     assert.deepEqual(ao.wellLevelScale(12.3), { scaleM: 20, pct: 38.5, aboveGround: false });
     assert.equal(ao.wellLevelScale(undefined), null, 'no level, no water line');
     assert.equal(ao.wellLevelScale(-0.5).aboveGround, true);
+  });
+
+  test('sites on one plant bus never overlap; the plant bus spans them all', () => {
+    const t = ao.buildSldTopology(tree, { projectId: '', plantId: '', siteId: '' }, ctrl, wells);
+    const bus = sl.layoutSld(t).buses[0];
+    for (let i = 1; i < bus.sites.length; i++) assert.ok(bus.sites[i].blockX >= bus.sites[i - 1].blockX + bus.sites[i - 1].blockW, 'site blocks side by side');
+    const last = bus.sites.at(-1);
+    assert.equal(bus.x2, last.blockX + last.blockW);
+  });
+});
+
+describe('SLD parallel feeders (never series stacking)', () => {
+  const wellsN = (n) => ao.groundViews(
+    Array.from({ length: n }, (_, i) => gSite({ id: `g${i}`, siteTopic: `${P}/w${i}`, siteId: i === 1 ? 'replace-with-unique-site-id-for-this-well' : `multai-bw-0${i}`, displayName: '' })),
+    new Map(), NOW,
+  );
+  const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  const seriesBetweenCards = (site) => site.feeders.concat(site.trunk ? [site.trunk] : [], site.rail ? [site.rail] : []).filter((f) =>
+    f.x1 === f.x2 && site.cards.some((a) => site.cards.some((b) => a !== b
+      && f.x1 > a.x && f.x1 < a.x + a.w && f.x1 > b.x && f.x1 < b.x + b.w
+      && Math.min(f.y1, f.y2) <= a.y + a.h && Math.max(f.y1, f.y2) >= b.y && a.y < b.y)));
+
+  test('two unlinked wells: side by side, each with its own feeder from one horizontal distribution bus', () => {
+    const l = sl.layoutSld(ao.buildSldTopology(null, { projectId: '', plantId: '', siteId: '' }, [], wellsN(2)));
+    const site = l.buses[0].sites[0];
+    assert.equal(site.cards.length, 2);
+    const [a, b] = site.cards;
+    assert.equal(a.y, b.y, 'same row');
+    assert.notEqual(a.x, b.x, 'distinct x');
+    assert.equal(site.rowBuses.length, 1);
+    const bus = site.rowBuses[0];
+    assert.equal(bus.y1, bus.y2, 'the distribution bus is horizontal');
+    assert.equal(site.feeders.length, 2, 'one feeder per card');
+    site.feeders.forEach((f, i) => {
+      const c = site.cards[i];
+      assert.equal(f.x1, f.x2, 'vertical feeder');
+      assert.equal(f.x1, c.x + c.w / 2, 'into the middle of its own card');
+      assert.equal(f.y1, bus.y1, 'from the distribution bus');
+      assert.equal(f.y2, c.y, 'to the card top edge (never through another card)');
+      assert.ok(f.x1 >= bus.x1 && f.x1 <= bus.x2, 'on the bus span');
+    });
+    assert.deepEqual([site.trunk.x1, site.trunk.y2], [site.x + site.w / 2, bus.y1], 'site node → distribution bus');
+    assert.equal(site.rail, null);
+    assert.deepEqual(seriesBetweenCards(site), [], 'zero connectors between cards');
+    assert.ok(l.width >= b.x + b.w + sl.SLD.MARGIN, 'the viewBox holds every card');
+  });
+
+  test('many wells wrap onto further bus rows (MAX_PER_ROW); no card overlaps; zero card-to-card connectors', () => {
+    const l = sl.layoutSld(ao.buildSldTopology(null, { projectId: '', plantId: '', siteId: '' }, [], wellsN(9)));
+    const site = l.buses[0].sites[0];
+    const per = sl.SLD.MAX_PER_ROW;
+    assert.equal(site.rowBuses.length, Math.ceil(9 / per));
+    assert.deepEqual(site.cards.map((c) => c.row), [0, 0, 0, 0, 1, 1, 1, 1, 2]);
+    for (let r = 0; r < site.rowBuses.length; r++) {
+      const row = site.cards.filter((c) => c.row === r);
+      assert.equal(new Set(row.map((c) => c.x)).size, row.length, `row ${r}: distinct x`);
+      assert.equal(new Set(row.map((c) => c.y)).size, 1, `row ${r}: one top edge`);
+    }
+    for (const a of site.cards) for (const b of site.cards) if (a !== b) assert.equal(overlaps(a, b), false);
+    assert.ok(site.rail, 'rows joined by a rail');
+    assert.ok(site.rail.x1 < Math.min(...site.cards.map((c) => c.x)), 'the rail runs in the margin left of every card');
+    assert.deepEqual(seriesBetweenCards(site), []);
+    assert.ok(l.height >= Math.max(...site.cards.map((c) => c.y + c.h)), 'the viewBox holds every row');
+  });
+
+  test('the canvas draws feeders and distribution buses (no spine) and full names as tooltips', () => {
+    const c = src('../src/components/sld/SldCanvas.tsx');
+    assert.match(c, /s\.feeders\.map/);
+    assert.match(c, /s\.rowBuses\.map/);
+    assert.doesNotMatch(c, /spine/);
+    assert.match(c, /<title>\{s\.label\}<\/title>/);
+    assert.match(c, /<title>\{w\.name\}<\/title>/);
   });
 });
 
@@ -364,7 +457,7 @@ describe('Groundwater coordinates (Manage Sites) and live overview', () => {
     assert.deepEqual(m.get(`${P}/b`), { telemetry: null, telemetryAt: null, status: null });
     assert.equal(m.size, 2);
     const t = ao.applyGroundEvent(undefined, 'telemetry', { siteTopic: `${P}/a`, receivedAt: '2026-12-15T06:01:00.000Z', telemetry: { temperature_c: 25 } }, gs.pickGroundReading);
-    assert.deepEqual(t, { telemetry: { temperature_c: 25 }, telemetryAt: '2026-12-15T06:01:00.000Z', status: null });
+    assert.deepEqual(t, { telemetry: { temperature_c: 25 }, telemetryAt: '2026-12-15T06:01:00.000Z', status: 'online' }, 'fresh telemetry = online');
     assert.deepEqual(ao.applyGroundEvent(t, 'status', { status: 'offline' }, gs.pickGroundReading).status, 'offline');
     assert.equal(ao.applyGroundEvent(t, 'telemetry', { receivedAt: 'x', telemetry: {} }, gs.pickGroundReading), null);
     assert.equal(ao.applyGroundEvent(t, 'status', { status: 'maybe' }, gs.pickGroundReading), null);

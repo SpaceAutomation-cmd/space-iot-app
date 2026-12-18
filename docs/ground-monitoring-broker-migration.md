@@ -38,6 +38,7 @@ The backend subscribes to `{prefix}/+`, `{prefix}/+/status` and `{prefix}/+/cali
 | `GROUND_MQTT_CLIENT_ID` | Optional. The default is `spaceiot-backend-ground-<random>`. |
 | `GROUND_HISTORY_SAVE_INTERVAL_SEC` | Historian interval per site, 1 to 86400 seconds. Default `60`. |
 | `GROUND_STATUS_SAVE_DEBOUNCE_MS` | Least time between two status-triggered writes per site. Default `30000`; `0` disables. |
+| `GROUND_STALE_TIMEOUT_MS` | Freshness window. A site with no fresh (non-retained) telemetry for this long goes `offline` with reason `stale_timeout` (checked every 15 s and broadcast at once). `offline` on `/status` (Last Will) applies at once; a retained `online` with no fresh telemetry since start-up shows as `offline` / `no_data` until a reading arrives. 10000–86400000 ms, default `90000`. |
 
 The service stays off until the URL, username and password are all set. The dashboard then shows the broker lamp as *Not configured*. Credentials are never logged and never sent to a client.
 

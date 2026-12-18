@@ -182,22 +182,26 @@ export const controllerInScope = (c: Pick<ControllerView, 'projectId' | 'plantId
 
 // ─── Groundwater sites ────────────────────────────────────────────────────────
 
-/** Same as the dashboard's default stale window (public/ground-monitoring STALE_DEFAULT_MS). */
-export const GROUND_STALE_MS = 15 * 60_000;
-/** No reading for this long = OFFLINE even without an LWT 'offline'. */
-export const GROUND_OFFLINE_MS = 60 * 60_000;
+/**
+ * Freshness window: no fresh reading for this long = OFFLINE, whatever the last status said. Same
+ * default as the backend's staleness sweep (GROUND_STALE_TIMEOUT_MS, 90 s), which also broadcasts
+ * the offline transition; this local check covers a socket that missed it.
+ */
+export const GROUND_FRESH_MS = 90_000;
 
 /** Same rule as the backend reports (services/reports/groundReports.ts isFaultStatus). */
 export const isGroundFaultStatus = (s: unknown): boolean => typeof s === 'string' && s.trim() !== '' && !/^(ok|valid|normal|good)$/i.test(s.trim());
 
+/**
+ * LIVE only with BOTH a status that is not 'offline' AND a fresh reading (telemetryAt is the
+ * backend's last FRESH telemetry; a retained replay never sets it). A powered-off controller
+ * never stays LIVE: its last reading ages out after GROUND_FRESH_MS.
+ */
 export function groundFreshness(telemetryAt: string | null, lwt: 'online' | 'offline' | null, nowMs: number): Freshness {
   if (lwt === 'offline') return 'OFFLINE';
   const t = telemetryAt ? Date.parse(telemetryAt) : NaN;
   if (!Number.isFinite(t)) return 'NO DATA';
-  const age = nowMs - t;
-  if (age <= GROUND_STALE_MS) return 'LIVE';
-  if (age <= GROUND_OFFLINE_MS) return 'STALE';
-  return 'OFFLINE';
+  return nowMs - t <= GROUND_FRESH_MS ? 'LIVE' : 'OFFLINE';
 }
 
 export function groundHealth(freshness: Freshness, reading: GroundReading | null): AssetHealth {
@@ -259,7 +263,9 @@ export function applyGroundEvent(prev: GroundLive | undefined, event: 'telemetry
     const reading = pick(d.telemetry);
     const at = typeof d.receivedAt === 'string' && Number.isFinite(Date.parse(d.receivedAt)) ? d.receivedAt : null;
     if (!reading || !at) return null;
-    return { ...base, telemetry: reading, telemetryAt: at };
+    // A retained replay shows the last values but is not fresh and not proof of life.
+    if (d.retained === true) return { ...base, telemetry: reading };
+    return { ...base, telemetry: reading, telemetryAt: at, status: 'online' };
   }
   return d.status === 'online' || d.status === 'offline' ? { ...base, status: d.status } : null;
 }

@@ -143,7 +143,8 @@ async function inApp(opts = {}) {
   await connectApp(page, parent, { snapshot: { status: 'online', telemetry: T(), telemetryAt: new Date(page.now()).toISOString() }, ...opts });
   return { page, parent };
 }
-const tele = (page, parent, extra = {}, site = SITE) => parent.live(page, 'telemetry', { siteTopic: site, retained: false, telemetry: T(extra) });
+/** One live reading; then 300 ms pass, so a render coalesced by RENDER_MIN_MS (250 ms) has run. */
+const tele = (page, parent, extra = {}, site = SITE) => { parent.live(page, 'telemetry', { siteTopic: site, retained: false, telemetry: T(extra) }); page.advance(300); };
 
 describe('dashboard ↔ app bridge', () => {
   test('in its own tab (no app around it) it says so and shows no data', () => {
@@ -232,6 +233,47 @@ describe('Live Data tab', () => {
     const log = page.run('logRows.map((r) => r.type + ": " + r.text).join("\\n")');
     assert.match(log, /alarm: ALARM: Controller bw3 is OFFLINE/);
     assert.match(log, /alarm: Cleared: Level sensor: Sensor Disconnected/);
+  });
+
+  test('stale offline: "Online" needs a fresh reading; 90 s of silence → Offline; backend stale_timeout shown with its reason', async () => {
+    const { page, parent } = await inApp();
+    assert.equal(page.$('lampControllerText').textContent, 'Online');
+    page.advance(91_000);
+    page.run('renderAll()');
+    assert.equal(page.$('lampControllerText').textContent, 'Offline', 'status "online" alone does not stay green');
+    assert.equal(page.$('lampController').className, 'lamp bad');
+    parent.live(page, 'status', { siteTopic: SITE, status: 'offline', retained: false, reason: 'stale_timeout' });
+    assert.match(page.$('alarmList').innerHTML, /OFFLINE \(no telemetry within 90 s\)/);
+    tele(page, parent);
+    assert.equal(page.$('lampControllerText').textContent, 'Online', 'fresh telemetry recovers');
+  });
+
+  test('retained replays: a snapshot or live packet with no fresh reading never shows Online', async () => {
+    const { page, parent } = await inApp({ snapshot: { status: 'offline', statusReason: 'no_data', telemetry: T(), telemetryAt: null } });
+    assert.equal(page.$('lampControllerText').textContent, 'Offline');
+    assert.equal(page.$('lampDataText').textContent, 'No data', 'a retained reading is not fresh');
+    assert.equal(page.$('kBgl').textContent !== '—', true, 'its values are still shown');
+    parent.live(page, 'telemetry', { siteTopic: SITE, retained: true, telemetry: T() });
+    page.advance(300);
+    assert.equal(page.$('lampDataText').textContent, 'No data');
+    const fresh = await inApp({ snapshot: { status: 'online', telemetry: T(), telemetryAt: null } });
+    assert.equal(fresh.page.$('lampControllerText').textContent, 'No data', 'a retained "online" alone is not Online');
+  });
+
+  test('bounded buffers and coalesced renders: log ≤ 150, trend ≤ 300 points, one render per burst', async () => {
+    const { page, parent } = await inApp();
+    for (let i = 0; i < 400; i++) page.run(`logEvent('data', 'row ${i}')`);
+    assert.equal(page.run('logRows.length'), 150);
+    for (let i = 0; i < 350; i++) { parent.live(page, 'telemetry', { siteTopic: SITE, retained: false, telemetry: T({ seq: 200 + i }) }); page.advance(1_000); }
+    assert.ok(page.run('gm.trend.length') <= 300);
+    page.advance(1_000);
+    page.run('globalThis.__renders = 0; const __orig = renderLamps; renderLamps = function () { globalThis.__renders++; return __orig(); }');
+    for (let i = 0; i < 10; i++) parent.live(page, 'telemetry', { siteTopic: SITE, retained: false, telemetry: T({ seq: 900 + i }) });
+    assert.equal(page.run('globalThis.__renders'), 1, 'the first packet renders at once');
+    page.advance(300);
+    assert.equal(page.run('globalThis.__renders'), 2, 'the rest of the burst: one trailing render');
+    parent.live(page, 'ack', { siteTopic: SITE, ack: { key: 'WIRE', value: 52, result: 'applied', accepted: true }, commandId: null });
+    assert.equal(page.run('globalThis.__renders'), 3, 'an ACK renders at once');
   });
 
   test('broker and app-link state: backend broker down and live link lost are alarms', async () => {

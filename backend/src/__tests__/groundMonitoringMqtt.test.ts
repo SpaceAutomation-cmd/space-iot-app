@@ -26,7 +26,7 @@ import { setGroundMonitoringService } from '../controllers/groundMonitoringContr
 import { joinGroundSite } from '../sockets/groundMonitoringSocket';
 import {
   DEFAULT_GROUND_TOPIC_PREFIX, GROUND_BROKER_ROOM, GroundMonitoringService, groundSiteRoom, groundTopicPrefix,
-  normalizeSiteTopic, parseAck, parseGroundTopic, parseStatus, parseTelemetry, validateGroundCommand,
+  groundStaleTimeoutMs, normalizeSiteTopic, parseAck, parseGroundTopic, parseStatus, parseTelemetry, validateGroundCommand,
 } from '../services/groundMonitoringMqttService';
 import { User } from '../models/User';
 import { ActivityLog } from '../models/ActivityLog';
@@ -233,6 +233,83 @@ describe('GroundMonitoringService', () => {
     assert.equal(snap.telemetry!.water_level_bgl_m, 18.42);
     assert.deepEqual(svc.knownSites().map((s) => s.siteId).sort(), ['bw3', 'other']);
     assert.equal(svc.snapshot(`${P}/never`).telemetry, null);
+  });
+
+  test('stale sweep: no fresh telemetry within 90 s → offline (stale_timeout), broadcast to the site room once', () => {
+    const { svc, clients, emits, tick } = makeService();
+    clients[0].brokerConnects();
+    clients[0].deliver(SITE, TELEMETRY);
+    assert.deepEqual([svc.snapshot(SITE).status, svc.snapshot(SITE).statusReason], ['online', 'telemetry'], 'fresh telemetry = online');
+    emits.length = 0;
+    tick(89_000);
+    assert.deepEqual(svc.sweepStale(), [], 'inside the window');
+    tick(2_000);
+    assert.deepEqual(svc.sweepStale(), [SITE]);
+    assert.deepEqual(emits.map(([room, ev, d]) => [room, ev, d.status, d.reason, d.retained]), [[groundSiteRoom(SITE), 'groundStatus', 'offline', 'stale_timeout', false]]);
+    const snap = svc.snapshot(SITE);
+    assert.deepEqual([snap.status, snap.statusReason], ['offline', 'stale_timeout']);
+    assert.equal(snap.telemetry!.water_level_bgl_m, 18.42, 'the last reading is kept (shown as offline)');
+    assert.deepEqual(svc.sweepStale(), [], 'announced once');
+    assert.equal(svc.knownSites()[0].statusReason, 'stale_timeout');
+  });
+
+  test('a live "online" with no telemetry also times out; GROUND_STALE_TIMEOUT_MS sets the window', () => {
+    assert.equal(groundStaleTimeoutMs({} as NodeJS.ProcessEnv), 90_000);
+    assert.equal(groundStaleTimeoutMs({ GROUND_STALE_TIMEOUT_MS: '30000' } as NodeJS.ProcessEnv), 30_000);
+    for (const bad of ['', 'abc', '5000', '-1', '1e5', '99999999999']) assert.equal(groundStaleTimeoutMs({ GROUND_STALE_TIMEOUT_MS: bad } as NodeJS.ProcessEnv), 90_000, bad);
+    const { svc, clients, tick } = makeService({ ...ENV, GROUND_STALE_TIMEOUT_MS: '30000' });
+    assert.equal(svc.staleTimeoutMs, 30_000);
+    clients[0].brokerConnects();
+    clients[0].deliver(`${SITE}/status`, 'online');
+    assert.equal(svc.snapshot(SITE).status, 'online');
+    tick(31_000);
+    assert.deepEqual(svc.sweepStale(), [SITE]);
+  });
+
+  test('start-up guard: a retained "online" with no fresh telemetry since boot is not live (offline, no_data)', () => {
+    const { svc, clients, emits } = makeService();
+    clients[0].brokerConnects();
+    emits.length = 0;
+    clients[0].deliver(SITE, TELEMETRY, true);                    // retained replay of an old reading
+    clients[0].deliver(`${SITE}/status`, 'online', true);         // retained "online" of a dead controller
+    const snap = svc.snapshot(SITE);
+    assert.deepEqual([snap.status, snap.statusReason], ['offline', 'no_data']);
+    assert.equal(snap.telemetryAt, null, 'a retained reading is never counted as fresh');
+    assert.equal(snap.telemetry!.water_level_bgl_m, 18.42, 'but its values are shown');
+    assert.deepEqual(emits.map(([, ev, d]) => [ev, d.retained, d.status ?? null, d.reason ?? null]), [
+      ['groundTelemetry', true, null, null], ['groundStatus', true, 'offline', 'no_data'],
+    ]);
+  });
+
+  test('LWT "offline" is applied at once; fresh telemetry recovers to online and is announced', () => {
+    const { svc, clients, emits, tick } = makeService();
+    clients[0].brokerConnects();
+    clients[0].deliver(SITE, TELEMETRY);
+    tick(1_000);
+    emits.length = 0;
+    clients[0].deliver(`${SITE}/status`, 'offline');
+    assert.deepEqual([svc.snapshot(SITE).status, svc.snapshot(SITE).statusReason], ['offline', 'lwt'], 'no waiting for the sweep');
+    assert.deepEqual(emits.map(([, ev, d]) => [ev, d.status, d.reason]), [['groundStatus', 'offline', 'lwt']]);
+    emits.length = 0;
+    tick(5_000);
+    clients[0].deliver(SITE, { ...TELEMETRY, seq: 121 });
+    assert.deepEqual([svc.snapshot(SITE).status, svc.snapshot(SITE).statusReason], ['online', 'telemetry']);
+    assert.deepEqual(emits.map(([, ev, d]) => [ev, d.status ?? null, d.reason ?? null]), [['groundTelemetry', null, null], ['groundStatus', 'online', 'telemetry']]);
+    // The same recovery after a stale timeout.
+    tick(120_000);
+    svc.sweepStale();
+    clients[0].deliver(SITE, { ...TELEMETRY, seq: 122 });
+    assert.equal(svc.snapshot(SITE).status, 'online');
+    // A retained "online" right after fresh telemetry is believed.
+    clients[0].deliver(`${SITE}/status`, 'online', true);
+    assert.deepEqual([svc.snapshot(SITE).status, svc.snapshot(SITE).statusReason], ['online', 'status']);
+  });
+
+  test('the sweep timer starts with the broker and is cleared by stop()', () => {
+    const { svc } = makeService();
+    assert.ok((svc as any).sweepTimer, 'running');
+    svc.stop();
+    assert.equal((svc as any).sweepTimer, null, 'cleared on shutdown');
   });
 
   test('commands: QoS 1, not retained, to {site}/calibration/cmd; refused while disconnected', async () => {
