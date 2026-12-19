@@ -67,7 +67,9 @@ describe('board pin rules and pinout hash (pure)', () => {
     assert.ok(codes((p) => { p.di[2].pullup = true; }).includes('NO_INTERNAL_PULL'));
     assert.ok(codes((p) => { p.di[0].gpio = 24; }).includes('GPIO_INVALID'));
     assert.ok(codes((p) => { p.do[0].channel = 'DO9'; }).includes('CHANNEL_ORDER'));
-    assert.ok(codes((p) => { p.ai.pop(); }).includes('CHANNEL_COUNT'), 'the protocol needs exactly 4 DI / 4 DO / 2 AI / 2 AO');
+    assert.ok(!codes((p) => { p.ai.pop(); }).includes('CHANNEL_COUNT'), '0-to-N I/O: fewer channels than 4/4/2/2 are allowed');
+    assert.ok(codes((p) => { p.ao.push({ channel: 'AO3', gpio: 27 }); }).includes('CHANNEL_COUNT'), 'at most 2 AO');
+    assert.ok(codes((p) => { p.di = []; p.do = []; p.ai = []; p.ao = []; }).includes('IO_REQUIRED'), 'at least one channel');
     const strap = clonePins(); strap.do[0].gpio = 5;
     assert.equal(validatePins(strap).errors.length, 0);
     assert.equal(validatePins(strap).warnings[0].code, 'GPIO_STRAPPING');

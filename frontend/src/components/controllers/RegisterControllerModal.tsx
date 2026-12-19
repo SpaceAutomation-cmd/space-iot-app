@@ -29,12 +29,15 @@ import {
   RegistrationFormValues, buildRegistrationPayload, formatIoSummary, validateRegistrationForm,
 } from '@/lib/controllerRegistry';
 import { CatalogHints, fetchControllerCatalog, registerControllerApi, updateControllerApi } from '@/lib/controllerRegistryApi';
-import { BoardProfileView, ProvisioningMode, identityFieldsFor, pickProfile, pickProfileForHardware, profilesForHardware } from '@/lib/boardProfiles';
+import { BoardProfileView, ProvisioningMode, identityFieldsFor, ioCountsOfPins, pickProfile, pickProfileForHardware, profilesForHardware } from '@/lib/boardProfiles';
+import { IO_KINDS, IO_LIMITS, LEGACY_IO, effectiveIoCounts, ioSummary, sameIoCounts } from '@/lib/controllerChannels';
+import type { IoCounts } from '@/lib/controllerChannels';
 import { DEFAULT_MCU, DEFAULT_MODEM, MCU_CATALOG, MCU_IDS, MODEM_CATALOG, MODEM_IDS } from '@/lib/hardwareCatalog';
 import type { McuId, ModemId } from '@/lib/hardwareCatalog';
 import { listBoardProfilesApi } from '@/lib/provisioningApi';
 import { API_BASE_URL } from '@/lib/config';
-import { resolveFirmwareProfile } from '@/lib/firmwareTemplates';
+import { IO_PRESETS, presetCounts, resolveFirmwareProfile } from '@/lib/firmwareTemplates';
+import type { IoPresetId } from '@/lib/firmwareTemplates';
 import { FirmwareFilesPanel } from '@/components/fleet/FirmwareFilesPanel';
 import { AUTO_ARM_LABEL, TOFU_IDENTITY_HINT, canManageProvisioning, withAutoArm } from '@/lib/provisioning';
 
@@ -111,6 +114,9 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
   const firstFieldRef = useRef<HTMLInputElement>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  // I/O profile for a controller without a saved board profile (a profile fixes its own mix).
+  const [ioPreset, setIoPreset] = useState<IoPresetId>('standard');
+  const [customIo, setCustomIo] = useState<IoCounts>({ ...LEGACY_IO });
   /** Set after a successful registration: the modal switches to the firmware files step. */
   const [registered, setRegistered] = useState<{ message: string } | null>(null);
   /** Closing after registering still reports the save (the list refreshes). */
@@ -162,7 +168,17 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
   // MCUs without a Wi-Fi MAC bootstrap by IMEI + ICCID: the MAC field is hidden unless one is stored.
   const showMac = MCU_CATALOG[hwMcu].hasWifiMac || !!values.macAddress.trim();
   // Firmware files exist for every MCU + module: the saved profile, or the default pinout.
-  const firmwareProfile = useMemo(() => resolveFirmwareProfile(selectedProfile, hwMcu, hwModem), [selectedProfile, hwMcu, hwModem]);
+  const requestedIo = useMemo<IoCounts | null>(
+    () => (selectedProfile || isEdit ? null : ioPreset === 'custom' ? customIo : presetCounts(ioPreset, hwMcu)),
+    [selectedProfile, isEdit, ioPreset, customIo, hwMcu],
+  );
+  const firmwareProfile = useMemo(() => resolveFirmwareProfile(selectedProfile, hwMcu, hwModem, requestedIo), [selectedProfile, hwMcu, hwModem, requestedIo]);
+  // The mix the controller will have: the profile's pins (or the pins actually placed for the preset).
+  const plannedIo: IoCounts = isEdit && device ? effectiveIoCounts(device.controller) : ioCountsOfPins(firmwareProfile.pins);
+  const ioEmpty = !isEdit && IO_KINDS.every((k) => plannedIo[k] === 0);
+  // Sent only for a new controller without a profile whose mix differs from the model's (profile → backend derives it).
+  const ioCountsToSend: IoCounts | null = !isEdit && !selectedProfile && !ioEmpty && !sameIoCounts(plannedIo, selectedModel?.io ?? LEGACY_IO) ? plannedIo : null;
+  const ioShort = !isEdit && !selectedProfile && requestedIo && !sameIoCounts(requestedIo, plannedIo);
   const changeHardware = (kind: 'mcu' | 'modem') => (e: React.ChangeEvent<HTMLSelectElement>) => {
     const nextMcu = kind === 'mcu' ? (e.target.value as McuId) : hwMcu;
     const nextModem = kind === 'modem' ? (e.target.value as ModemId) : hwModem;
@@ -215,7 +231,9 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
       if ((Object.keys(found) as RegistrationField[]).some((k) => !ESSENTIAL_FIELDS.includes(k))) setAdvancedOpen(true);
       return;
     }
-    const payload = buildRegistrationPayload(values, initial);
+    if (ioEmpty) { setSubmitError('Choose an I/O profile with at least one channel (DI, DO, AI or AO).'); return; }
+    const basePayload = buildRegistrationPayload(values, initial);
+    const payload = ioCountsToSend ? { ...basePayload, ioCounts: ioCountsToSend } : basePayload;
     if (isEdit && Object.keys(payload).length === 0) { onClose(); return; }
     // New registrations: armed for 24 h by default (engineering roles only; the backend enforces it).
     const armed = !isEdit && autoArm && canArm;
@@ -336,6 +354,45 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
                 <select id={`${titleId}-modem`} value={hwModem} onChange={changeHardware('modem')} disabled={!profiles} className={selectCls}>
                   {MODEM_IDS.map((id) => <option key={id} value={id}>{MODEM_CATALOG[id].name}</option>)}
                 </select>
+              </div>
+              <div className="sm:col-span-2" data-testid="io-profile">
+                <label htmlFor={`${titleId}-io`} className="block text-xs font-medium text-muted-foreground mb-1">I/O profile</label>
+                {selectedProfile || isEdit ? (
+                  <p id={`${titleId}-io`} className="text-sm">
+                    <span className="font-mono tabular-nums" data-testid="io-profile-summary">{ioSummary(plannedIo)}</span>
+                    <span className="text-[11px] text-muted-foreground"> — {isEdit ? 'fixed at registration' : `from board profile ${selectedProfile!.code}`}</span>
+                  </p>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select id={`${titleId}-io`} value={ioPreset} onChange={(e) => setIoPreset(e.target.value as IoPresetId)} className={`${selectCls} !w-auto`}>
+                        {IO_PRESETS.map((p) => <option key={p.id} value={p.id} title={p.hint}>{p.label}</option>)}
+                      </select>
+                      <span className="font-mono tabular-nums text-xs" data-testid="io-profile-summary">{ioSummary(plannedIo)}</span>
+                    </div>
+                    {ioPreset === 'custom' && (
+                      <div className="mt-2 grid grid-cols-4 gap-2">
+                        {IO_KINDS.map((k) => (
+                          <label key={k} className="block text-[11px] text-muted-foreground">
+                            {k.toUpperCase()} (0–{IO_LIMITS[k]})
+                            <input
+                              type="number" min={0} max={IO_LIMITS[k]} step={1} value={customIo[k]} className={inputCls}
+                              onChange={(e) => {
+                                const n = Math.max(0, Math.min(IO_LIMITS[k], Math.floor(Number(e.target.value) || 0)));
+                                setCustomIo((c) => ({ ...c, [k]: n }));
+                              }}
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                    {ioEmpty && <p className="mt-1 text-xs text-red-700 dark:text-red-400">Configure at least one I/O channel.</p>}
+                    {ioShort && <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-400">Only {ioSummary(plannedIo)} fit the free {MCU_CATALOG[hwMcu].name} pins; save a board profile for a different layout.</p>}
+                    {!sameIoCounts(plannedIo, LEGACY_IO) && (
+                      <p className="mt-1 text-[11px] text-muted-foreground">Zero-touch arming checks the pinout: for a non-standard mix on a production PCB, save it as a board profile first.</p>
+                    )}
+                  </>
+                )}
               </div>
             </div>
 

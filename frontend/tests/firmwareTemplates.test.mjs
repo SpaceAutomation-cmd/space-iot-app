@@ -47,13 +47,13 @@ describe('default pinout per MCU', () => {
     assert.equal(ft.synthesizeDefaultProfile('ATmega328P', 'EC25').pinoutHash, AVR_HASH);
   });
 
-  test('default maps pass the MCU pin rules (the ESP8266 is flagged: too few GPIOs / one ADC)', () => {
+  test('default maps pass the MCU pin rules (the ESP8266 gets a smaller 2 DI / 2 DO / 1 AI mix)', () => {
     for (const mcu of cat.MCU_IDS) {
       const p = ft.synthesizeDefaultProfile(mcu, 'EC200U-CN');
       const v = bp.validatePins(p.pins, mcu);
       assert.deepEqual(p.errors, v.errors, mcu);
-      if (mcu === 'ESP8266') assert.ok(v.errors.length > 0 && v.errors.every((e) => e.code === 'GPIO_DUPLICATE'), 'ESP8266 is reported, not hidden');
-      else assert.deepEqual(v.errors, [], `${mcu}: ${v.errors.map((e) => `${e.path} ${e.code}`).join(', ')}`);
+      assert.deepEqual(v.errors, [], `${mcu}: ${v.errors.map((e) => `${e.path} ${e.code}`).join(', ')}`);
+      if (mcu === 'ESP8266') assert.deepEqual(bp.ioCountsOfPins(p.pins), { di: 2, do: 2, ai: 1, ao: 0 });
     }
     // Synthesizing never shares state with the template.
     const a = ft.synthesizeDefaultProfile('RP2040', 'EC25');
@@ -156,7 +156,11 @@ describe('all 10 MCUs × 10 4G modules', () => {
         assert.match(h, new RegExp(`^#define ${mcuMacro}\\s+1\\b`, 'm'), tag);
         assert.match(h, new RegExp(`^#define ${modemMacro}\\s+1\\b`, 'm'), tag);
         assert.match(h, new RegExp(`^#define SPACEIOT_MODEM_FAMILY_${family}\\s+1$`, 'm'), tag);
-        for (const name of ['PIN_DI4', 'PIN_DO4', 'PIN_AI2', 'PIN_AO2', 'MODEM_RX_PIN', 'MODEM_TX_PIN', 'MODEM_BAUD', 'CELL_APN', 'MQTT_HOST']) assert.match(h, new RegExp(`^#define ${name}\\s`, 'm'), `${tag} ${name}`);
+        // Last pin of each configured type (the ESP8266 default is 2 DI / 2 DO / 1 AI / 0 AO).
+        const io = bp.ioCountsOfPins(profile.pins);
+        const lastPins = ['di', 'do', 'ai', 'ao'].filter((k) => io[k] > 0).map((k) => `PIN_${k.toUpperCase()}${io[k]}`);
+        for (const k of ['di', 'do', 'ai', 'ao']) assert.match(h, new RegExp(`^#define SPACEIOT_${k.toUpperCase()}_COUNT\\s+${io[k]}\\b`, 'm'), `${tag} ${k} count`);
+        for (const name of [...lastPins, 'MODEM_RX_PIN', 'MODEM_TX_PIN', 'MODEM_BAUD', 'CELL_APN', 'MQTT_HOST']) assert.match(h, new RegExp(`^#define ${name}\\s`, 'm'), `${tag} ${name}`);
         assert.match(h, mode === 'manual' ? /^#define CTRL_ID\s/m : /^#define PROVISIONING_TOKEN\s/m, tag);
       }
       const ino = ft.generateSketch({ profile, controllerId: `${mcu}-${modem}` });
@@ -227,7 +231,7 @@ describe('compact Register modal', () => {
   test('firmware preview is collapsed; after registering the modal shows the firmware files step', () => {
     assert.match(modal, /const \[previewOpen, setPreviewOpen\] = useState\(false\)/);
     assert.match(modal, /\{previewOpen && \(\s*<div id=\{`\$\{titleId\}-firmware`\}/);
-    assert.match(modal, /resolveFirmwareProfile\(selectedProfile, hwMcu, hwModem\)/, 'no hidden card when no profile matches');
+    assert.match(modal, /resolveFirmwareProfile\(selectedProfile, hwMcu, hwModem, requestedIo\)/, 'no hidden card when no profile matches');
     assert.match(modal, /Controller Registered — Firmware Files Ready/);
     assert.match(modal, /setRegistered\(\{\s*message: armed/);
     assert.match(modal, /if \(isEdit\) \{ onSaved\(`Controller "\$\{values\.name\.trim\(\)\}" updated\.`\); return; \}/);
@@ -235,7 +239,7 @@ describe('compact Register modal', () => {
     assert.match(modal, /const close = \(\) => \{ if \(registered\) onSaved\(registered\.message\); else onClose\(\); \}/);
     // The registration payload and auto-arm path are unchanged.
     assert.match(modal, /registerControllerApi\(withAutoArm\(payload, role, autoArm\)\)/);
-    assert.match(modal, /const payload = buildRegistrationPayload\(values, initial\)/);
+    assert.match(modal, /const basePayload = buildRegistrationPayload\(values, initial\)/);
   });
 
   test('the firmware panel has config.h and <controller>.ino tabs with Copy / Download', () => {

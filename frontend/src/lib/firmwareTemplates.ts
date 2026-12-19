@@ -10,10 +10,15 @@
  *   family / Mega / STM32 / RP2040 / RA4M1, SoftwareSerial on the ATmega328P / ESP8266).
  */
 
-import { AVR_TEMPLATE_PINS, TEMPLATE_PINS, canonicalPins, validatePins } from './boardProfiles';
-import type { BoardPins, BoardProfileView, PinIssue } from './boardProfiles';
-import { DEFAULT_MCU, DEFAULT_MODEM, MCU_CATALOG, catalogMacro, isMcuId, isModemId, mcuSpec, modemSpec, pinLabel } from './hardwareCatalog';
+import { AVR_TEMPLATE_PINS, TEMPLATE_PINS, canonicalPins, ioCountsOfPins, validatePins } from './boardProfiles';
+import type { BoardPins, BoardProfileView, DigitalInPin, PinIssue } from './boardProfiles';
+import { CHANNEL_LIMITS, DEFAULT_MCU, DEFAULT_MODEM, MCU_CATALOG, catalogMacro, isMcuId, isModemId, mcuSpec, modemSpec, pinLabel } from './hardwareCatalog';
 import type { McuId, ModemId } from './hardwareCatalog';
+import { IO_KINDS, sameIoCounts } from './controllerChannels';
+import type { IoCounts, IoKind } from './controllerChannels';
+
+/** ASCII I/O summary for generated files (sketches stay 7-bit clean): "0 DI, 0 DO, 4 AI, 0 AO". */
+const asciiIo = (io: IoCounts) => IO_KINDS.map((k) => `${io[k]} ${k.toUpperCase()}`).join(', ');
 
 // ─── SHA-256 (sync, for pinoutHash of a synthesized profile) ──────────────────
 
@@ -65,13 +70,14 @@ const pinsOf = (d: BoardPins['di'], o: number[], ai: number[], ao: number[], mod
 /**
  * A wiring that passes the MCU's pin rules (4 DI, 4 DO, 2 AI, 2 AO + the modem UART). The ESP32
  * and ATmega328P maps are the firmware's reference boards. The ESP8266 has too few GPIOs and one
- * ADC: its map reuses A0 / GPIO 0 and is reported as invalid (needs a custom board with an I/O expander).
+ * ADC for that, so its default is the pin-safe smaller mix 2 DI / 2 DO / 1 AI / 0 AO (DI GPIO 4 / 5,
+ * DO GPIO 12 / 14, AI A0, modem SoftwareSerial RX GPIO 13 / TX GPIO 15).
  */
 export const DEFAULT_PINS: Record<McuId, BoardPins> = {
   'ESP32': TEMPLATE_PINS,
   'ESP32-S3': pinsOf(di([4, 5, 6, 7], { pulldown: true }), [10, 11, 12, 13], [1, 2], [14, 15], { rxGpio: 17, txGpio: 18 }),
   'ESP32-C3': pinsOf(di([3, 4, 5, 6], { pulldown: true }), [7, 10, 11, 2], [0, 1], [8, 9], { rxGpio: 20, txGpio: 21 }),
-  'ESP8266': pinsOf(di([4, 5, 12, 13], { pullup: true, activeLow: true }), [14, 16, 2, 15], [17, 17], [0, 0], { rxGpio: 3, txGpio: 1 }),
+  'ESP8266': pinsOf(di([4, 5], { pullup: true, activeLow: true }), [12, 14], [17], [], { rxGpio: 13, txGpio: 15 }),
   'ATmega328P': AVR_TEMPLATE_PINS,
   'ATmega2560': pinsOf(di([22, 23, 24, 25], { pullup: true, activeLow: true }), [26, 27, 28, 29], [54, 55], [5, 6], { rxGpio: 19, txGpio: 18, pwrKeyGpio: 30, statusGpio: 31 }),
   'STM32F103C8': pinsOf(di([4, 5, 6, 7], { pullup: true, activeLow: true }), [stm('B', 12), stm('B', 13), stm('B', 14), stm('B', 15)], [0, 1], [stm('B', 0), stm('B', 1)], { rxGpio: stm('A', 10), txGpio: stm('A', 9), pwrKeyGpio: stm('B', 8), statusGpio: stm('B', 9) }),
@@ -92,15 +98,168 @@ export type FirmwareProfile = BoardProfileView & {
   errors: PinIssue[];
 };
 
-/** "Default <MCU> pinout (no custom PCB profile)" for an MCU + 4G module. */
-export function synthesizeDefaultProfile(mcuIn: McuId | '' | null | undefined, modemIn: ModemId | '' | null | undefined): FirmwareProfile {
+// ─── I/O presets (Only AI / Only DI / Only DO / Standard / Custom) ────────────
+
+export type IoPresetId = 'standard' | 'only-ai' | 'only-di' | 'only-do' | 'custom';
+export const IO_PRESETS: ReadonlyArray<{ id: IoPresetId; label: string; hint: string }> = [
+  { id: 'standard', label: 'Standard', hint: '4 DI · 4 DO · 2 AI · 2 AO where the MCU allows (ESP8266: 2 DI · 2 DO · 1 AI)' },
+  { id: 'only-ai', label: 'Only AI', hint: 'Up to 4 analog inputs, nothing else' },
+  { id: 'only-di', label: 'Only DI', hint: '4 digital inputs, nothing else' },
+  { id: 'only-do', label: 'Only DO', hint: '4 digital outputs (relays), nothing else' },
+  { id: 'custom', label: 'Custom', hint: 'Any mix: 0 to N of each type, at least one channel' },
+];
+
+/** The counts a preset asks for on this MCU; Custom has none (the pin map decides). */
+export function presetCounts(id: IoPresetId, mcuIn: McuId | '' | null | undefined): IoCounts | null {
+  const mcu: McuId = isMcuId(mcuIn) ? mcuIn : DEFAULT_MCU;
+  switch (id) {
+    case 'standard': return ioCountsOfPins(DEFAULT_PINS[mcu]);
+    case 'only-ai': return { di: 0, do: 0, ai: 4, ao: 0 };
+    case 'only-di': return { di: 4, do: 0, ai: 0, ao: 0 };
+    case 'only-do': return { di: 0, do: 4, ai: 0, ao: 0 };
+    default: return null;
+  }
+}
+
+/** The preset a pin map / count set matches ('custom' when none does). Presets are capped by the MCU's pins. */
+export function detectIoPreset(io: IoCounts, mcuIn: McuId | '' | null | undefined): IoPresetId {
+  for (const p of IO_PRESETS) {
+    if (p.id === 'custom') continue;
+    const want = presetCounts(p.id, mcuIn);
+    if (want && sameIoCounts(ioCountsOfPins(pinsForCounts(mcuIn, want)), io)) return p.id;
+  }
+  return 'custom';
+}
+
+type AnyPin = { channel: string; gpio: number; activeLow?: boolean; pullup?: boolean; pulldown?: boolean };
+
+/** Can `gpio` carry a channel of `kind` on this MCU (ignoring pins already used)? */
+function pinFits(mcu: McuId, kind: IoKind, gpio: number): boolean {
+  const m = MCU_CATALOG[mcu];
+  if (!m.pins.includes(gpio) || m.reserved.some((r) => r.pins.includes(gpio))) return false;
+  if (kind === 'ai') return m.adc.includes(gpio);
+  if (m.analogOnly.includes(gpio)) return false;
+  if (kind === 'di') return true;
+  if (m.inputOnly.includes(gpio)) return false;
+  return kind === 'do' || m.ao.pins.includes(gpio);
+}
+
+/**
+ * Up to `want` free pins for `kind`: the MCU's default map for that type first, then its other
+ * default I/O pins, then any other pin without a warning, then pins with one. Never a modem pin
+ * or a pin in `used`.
+ */
+function freePins(mcu: McuId, kind: IoKind, want: number, used: Set<number>): number[] {
+  const base = DEFAULT_PINS[mcu];
+  const m = MCU_CATALOG[mcu];
+  const warned = (g: number) => m.warnings.some((w) => w.pins.includes(g));
+  const order = [
+    ...base[kind].map((p) => p.gpio),
+    ...IO_KINDS.filter((k) => k !== kind).flatMap((k) => base[k].map((p) => p.gpio)),
+    ...m.pins.filter((g) => !warned(g)),
+    ...m.pins.filter(warned),
+  ];
+  const out: number[] = [];
+  for (const g of order) {
+    if (out.length >= want) break;
+    if (used.has(g) || out.includes(g) || !pinFits(mcu, kind, g)) continue;
+    out.push(g);
+  }
+  return out;
+}
+
+/** A DI entry on `gpio`: the default map's own settings for that pin, else its DI style where the pin supports it. */
+function diPin(mcu: McuId, gpio: number, index: number): DigitalInPin {
+  const m = MCU_CATALOG[mcu];
+  const base = DEFAULT_PINS[mcu].di;
+  const same = base.find((p) => p.gpio === gpio);
+  const style = same ?? base[0] ?? { channel: 'DI1', gpio };
+  const out: DigitalInPin = { channel: `DI${index + 1}`, gpio };
+  if (style.pullup && m.pullUp.includes(gpio)) { out.pullup = true; if (style.activeLow) out.activeLow = true; }
+  else if (style.pulldown && m.pullDown.includes(gpio)) out.pulldown = true;
+  else if (same?.activeLow) out.activeLow = true;
+  return out;
+}
+
+/**
+ * A pin map with (up to) the requested channels of each type that passes the MCU's rules, keeping
+ * the modem UART of the MCU's default map. Scarce kinds are placed first (AO, AI, DO, DI) so an
+ * ADC pin is not spent on a DI. When the MCU runs out of suitable pins the map has fewer channels
+ * of that type (the summary shows what was placed).
+ */
+export function pinsForCounts(mcuIn: McuId | '' | null | undefined, counts: IoCounts): BoardPins {
+  const mcu: McuId = isMcuId(mcuIn) ? mcuIn : DEFAULT_MCU;
+  const base = DEFAULT_PINS[mcu];
+  const modem = { ...base.modem };
+  const used = new Set<number>([modem.rxGpio, modem.txGpio, ...(modem.pwrKeyGpio == null ? [] : [modem.pwrKeyGpio]), ...(modem.statusGpio == null ? [] : [modem.statusGpio])]);
+  const picked: Record<IoKind, number[]> = { di: [], do: [], ai: [], ao: [] };
+  for (const kind of ['ao', 'ai', 'do', 'di'] as const) {
+    const want = Math.max(0, Math.min(CHANNEL_LIMITS[kind], Math.floor(counts[kind] || 0)));
+    picked[kind] = freePins(mcu, kind, want, used);
+    picked[kind].forEach((g) => used.add(g));
+  }
+  const keepActiveLow = (g: number) => base.do.find((p) => p.gpio === g)?.activeLow === true;
+  return {
+    di: picked.di.map((g, i) => diPin(mcu, g, i)),
+    do: picked.do.map((g, i) => ({ channel: `DO${i + 1}`, gpio: g, ...(keepActiveLow(g) ? { activeLow: true } : {}) })),
+    ai: picked.ai.map((g, i) => ({ channel: `AI${i + 1}`, gpio: g })),
+    ao: picked.ao.map((g, i) => ({ channel: `AO${i + 1}`, gpio: g })),
+    modem,
+  };
+}
+
+/** The pin map for a preset ('standard' = the MCU's default map; 'custom' keeps `current`). */
+export function pinsForPreset(id: IoPresetId, mcuIn: McuId | '' | null | undefined, current?: BoardPins | null): BoardPins {
+  const mcu: McuId = isMcuId(mcuIn) ? mcuIn : DEFAULT_MCU;
+  if (id === 'custom') return JSON.parse(JSON.stringify(current ?? DEFAULT_PINS[mcu]));
+  if (id === 'standard') return JSON.parse(JSON.stringify(DEFAULT_PINS[mcu]));
+  return pinsForCounts(mcu, presetCounts(id, mcu)!);
+}
+
+/** One more channel of `kind` on a free suitable pin (modem pins included in "used"), or null when none is left / at the limit. */
+export function addIoChannel(pins: BoardPins, kind: IoKind, mcuIn: McuId | '' | null | undefined): BoardPins | null {
+  const mcu: McuId = isMcuId(mcuIn) ? mcuIn : DEFAULT_MCU;
+  if (pins[kind].length >= CHANNEL_LIMITS[kind]) return null;
+  const m = pins.modem;
+  const used = new Set<number>([
+    ...IO_KINDS.flatMap((k) => (pins[k] as AnyPin[]).map((p) => p.gpio)),
+    m.rxGpio, m.txGpio, ...(m.pwrKeyGpio == null ? [] : [m.pwrKeyGpio]), ...(m.statusGpio == null ? [] : [m.statusGpio]),
+  ].filter((g) => typeof g === 'number'));
+  const [g] = freePins(mcu, kind, 1, used);
+  if (g === undefined) return null;
+  const next: BoardPins = JSON.parse(JSON.stringify(pins));
+  const i = next[kind].length;
+  if (kind === 'di') next.di.push(diPin(mcu, g, i));
+  else if (kind === 'do') next.do.push({ channel: `DO${i + 1}`, gpio: g });
+  else next[kind].push({ channel: `${kind.toUpperCase()}${i + 1}`, gpio: g });
+  return next;
+}
+
+/** The pin map without the last channel of `kind` (channel names stay DI1..DIn in order). */
+export function removeIoChannel(pins: BoardPins, kind: IoKind): BoardPins {
+  const next: BoardPins = JSON.parse(JSON.stringify(pins));
+  next[kind].pop();
+  return next;
+}
+
+/** Board revision of a synthesized default with a non-standard I/O mix, e.g. "v1.0-0-0-4-0" (fits HW_REVISION_PATTERN). */
+export const defaultProfileRevision = (io: IoCounts | null | undefined, mcu: McuId): string =>
+  !io || sameIoCounts(io, ioCountsOfPins(DEFAULT_PINS[mcu])) ? DEFAULT_PROFILE_REVISION : `${DEFAULT_PROFILE_REVISION}-${io.di}-${io.do}-${io.ai}-${io.ao}`;
+
+/**
+ * "Default <MCU> pinout (no custom PCB profile)" for an MCU + 4G module, optionally with an I/O
+ * mix (a preset's counts); the pins are then placed by pinsForCounts.
+ */
+export function synthesizeDefaultProfile(mcuIn: McuId | '' | null | undefined, modemIn: ModemId | '' | null | undefined, io?: IoCounts | null): FirmwareProfile {
   const mcu: McuId = isMcuId(mcuIn) ? mcuIn : DEFAULT_MCU;
   const modem: ModemId = isModemId(modemIn) ? modemIn : DEFAULT_MODEM;
-  const pins: BoardPins = JSON.parse(JSON.stringify(DEFAULT_PINS[mcu]));
+  const pins: BoardPins = io && !sameIoCounts(io, ioCountsOfPins(DEFAULT_PINS[mcu])) ? pinsForCounts(mcu, io) : JSON.parse(JSON.stringify(DEFAULT_PINS[mcu]));
+  const placed = ioCountsOfPins(pins);
+  const custom = !sameIoCounts(placed, ioCountsOfPins(DEFAULT_PINS[mcu]));
   const v = validatePins(pins, mcu);
   return {
-    id: '', code: defaultProfileCode(mcu, modem), hardwareRevision: DEFAULT_PROFILE_REVISION,
-    name: `Default ${mcu} pinout (no custom PCB profile)`, mcu, modem, hasWifiMac: MCU_CATALOG[mcu].hasWifiMac,
+    id: '', code: defaultProfileCode(mcu, modem), hardwareRevision: defaultProfileRevision(placed, mcu),
+    name: custom ? `Default ${mcu} pinout, ${asciiIo(placed)} (no custom PCB profile)` : `Default ${mcu} pinout (no custom PCB profile)`, mcu, modem, hasWifiMac: MCU_CATALOG[mcu].hasWifiMac,
     description: null, status: 'active', isDefault: false, pinoutHash: sha256Hex(canonicalPins(pins)), pins,
     clonedFrom: null, warnings: v.warnings, synthetic: true, errors: v.errors,
   };
@@ -108,11 +267,12 @@ export function synthesizeDefaultProfile(mcuIn: McuId | '' | null | undefined, m
 
 /**
  * The profile the firmware files are generated from: the selected saved profile, otherwise the
- * default pinout for the chosen MCU + module ('' = the catalog default ESP32 / EC200U-CN).
+ * default pinout for the chosen MCU + module ('' = the catalog default ESP32 / EC200U-CN), with
+ * the requested I/O mix when one is given (Register Controller's I/O profile selector).
  */
-export function resolveFirmwareProfile(selected: BoardProfileView | null | undefined, mcu: McuId | '', modem: ModemId | ''): FirmwareProfile {
+export function resolveFirmwareProfile(selected: BoardProfileView | null | undefined, mcu: McuId | '', modem: ModemId | '', io?: IoCounts | null): FirmwareProfile {
   if (selected) return { ...selected, synthetic: false, errors: [] };
-  return synthesizeDefaultProfile(mcu, modem);
+  return synthesizeDefaultProfile(mcu, modem, io);
 }
 
 // ─── Starter sketch (.ino) ────────────────────────────────────────────────────
@@ -181,6 +341,7 @@ export function generateSketch(input: SketchInput): string {
   const name = sketchName(input.controllerId);
   const ascii = (s: string) => s.replace(/[^\x20-\x7e]/g, '').replace(/\*\//g, '* /');
   const p = (n: number) => pinLabel(mcu.id, n);
+  const io = ioCountsOfPins(pins);
   const L: string[] = [];
   L.push('/*');
   L.push(`  ${name}.ino - SpaceIoT 4G I/O controller: ${mcu.name} + ${modem.name}`);
@@ -193,7 +354,14 @@ export function generateSketch(input: SketchInput): string {
   L.push(`  3. Board: ${mcu.fqbn}. Upload, then open the serial monitor at 115200 baud.`);
   L.push('');
   L.push(`  Modem: ${modem.id} TX -> ${p(pins.modem.rxGpio)}, ${modem.id} RX <- ${p(pins.modem.txGpio)} (${port.name})${mcu.logicVolts === 5 ? ', through a 5 V level shifter' : ''}.`);
-  L.push(`  DI ${pins.di.map((x) => p(x.gpio)).join(' ')} | DO ${pins.do.map((x) => p(x.gpio)).join(' ')} | AI ${pins.ai.map((x) => p(x.gpio)).join(' ')} | AO ${pins.ao.map((x) => p(x.gpio)).join(' ')} (${mcu.ao.kind === 'dac' ? 'DAC' : 'PWM'})`);
+  L.push(`  I/O: ${asciiIo(io)} (SPACEIOT_*_COUNT in config.h; a type with 0 channels is compiled out).`);
+  const groups = [
+    io.di ? `DI ${pins.di.map((x) => p(x.gpio)).join(' ')}` : '',
+    io.do ? `DO ${pins.do.map((x) => p(x.gpio)).join(' ')}` : '',
+    io.ai ? `AI ${pins.ai.map((x) => p(x.gpio)).join(' ')}` : '',
+    io.ao ? `AO ${pins.ao.map((x) => p(x.gpio)).join(' ')} (${mcu.ao.kind === 'dac' ? 'DAC' : 'PWM'})` : '',
+  ].filter(Boolean);
+  L.push(`  ${groups.join(' | ')}`);
   L.push(`  Identity at bootstrap: ${mcu.hasWifiMac ? 'Wi-Fi MAC + IMEI (+ ICCID)' : 'IMEI + SIM ICCID (no Wi-Fi MAC)'}.`);
   for (const note of modem.notes) {
     L.push('');
@@ -209,6 +377,10 @@ export function generateSketch(input: SketchInput): string {
   L.push('');
   L.push(`#if !defined(${catalogMacro('MCU', mcu.id)}) || !defined(${catalogMacro('MODEM', modem.id)})`);
   L.push(`#error "config.h is for another MCU / 4G module: regenerate it for ${mcu.id} + ${modem.id}."`);
+  L.push('#endif');
+  L.push('');
+  L.push('#if !defined(SPACEIOT_DI_COUNT) || !defined(SPACEIOT_DO_COUNT) || !defined(SPACEIOT_AI_COUNT) || !defined(SPACEIOT_AO_COUNT)');
+  L.push('#error "config.h has no SPACEIOT_*_COUNT channel counts: regenerate it in SpaceIoT."');
   L.push('#endif');
   L.push('');
   L.push('#define FW_VERSION "spaceiot-lib-" SPACEIOT_LIBRARY_VERSION');
@@ -261,6 +433,28 @@ export function generateSketch(input: SketchInput): string {
   L.push('  settings.aoFullScaleV = AO_FULL_SCALE_V;');
   L.push('}');
   L.push('');
+  L.push('// One line per telemetry sample on the serial monitor; only the channel types this board has.');
+  L.push('static void logSample(const SpaceIoTIoState& s) {');
+  L.push('#if SPACEIOT_DI_COUNT > 0');
+  L.push('  Serial.print(F("DI"));');
+  L.push("  for (uint8_t i = 0; i < SPACEIOT_DI_COUNT; ++i) { Serial.print(' '); Serial.print(s.di[i]); }");
+  L.push('#endif');
+  L.push('#if SPACEIOT_DO_COUNT > 0');
+  L.push('  Serial.print(F(" DO"));');
+  L.push("  for (uint8_t i = 0; i < SPACEIOT_DO_COUNT; ++i) { Serial.print(' '); Serial.print(s.dout[i]); }");
+  L.push('#endif');
+  L.push('#if SPACEIOT_AI_COUNT > 0');
+  L.push('  Serial.print(F(" AI"));');
+  L.push("  for (uint8_t i = 0; i < SPACEIOT_AI_COUNT; ++i) { Serial.print(' '); Serial.print(s.aiV[i], 3); }");
+  L.push('#endif');
+  L.push('#if SPACEIOT_AO_COUNT > 0');
+  L.push('  Serial.print(F(" AO"));');
+  L.push("  for (uint8_t i = 0; i < SPACEIOT_AO_COUNT; ++i) { Serial.print(' '); Serial.print(s.aoV[i], 2); }");
+  L.push('#endif');
+  L.push('  (void)s;');
+  L.push('  Serial.println();');
+  L.push('}');
+  L.push('');
   L.push('void setup() {');
   L.push('  board.begin();  // outputs OFF before anything else');
   L.push('  Serial.begin(115200);');
@@ -270,7 +464,11 @@ export function generateSketch(input: SketchInput): string {
   L.push(...port.begin);
   L.push('  modem.powerOn(MODEM_PWRKEY_PIN, MODEM_STATUS_PIN);');
   L.push('  if (client.begin(settings) != SPACEIOT_OK) Serial.println(F("config.h: invalid credentials / settings"));');
-  L.push('  client.setCommandHandler(&SpaceIoTBoard::apply, &board);');
+  L.push('#if SPACEIOT_DO_COUNT > 0 || SPACEIOT_AO_COUNT > 0');
+  L.push('  client.setCommandHandler(&SpaceIoTBoard::apply, &board);  // DO relay / AO commands');
+  L.push('#else');
+  L.push('  // No outputs on this board: every command is refused with an ACK ("no_handler").');
+  L.push('#endif');
   L.push('}');
   L.push('');
   L.push('void loop() {');
@@ -303,7 +501,9 @@ export function generateSketch(input: SketchInput): string {
   L.push('');
   L.push('  if (client.connected() && now - lastTelemetry >= TELEMETRY_EVERY_MS) {');
   L.push('    lastTelemetry = now;');
-  L.push('    client.publishState(board.sample(), uptimeS);');
+  L.push('    const SpaceIoTIoState& sample = board.sample();');
+  L.push('    client.publishState(sample, uptimeS);');
+  L.push('    logSample(sample);');
   L.push('  }');
   L.push('}');
   return `${L.join('\n')}\n`;

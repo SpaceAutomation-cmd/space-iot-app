@@ -417,7 +417,11 @@ describe('M10/L6 + H4: env docs, CI and deploy', () => {
 // ─── H7 ───────────────────────────────────────────────────────────────────────
 
 describe('H7: GLT500T Wi-Fi reference sketch', () => {
-  const ino = readRepo('firmware/groundwater_glt500t/glt500t_wifi.ino');
+  const ino = readRepo('firmware/groundwater_glt500t/glt500t_wifi/glt500t_wifi.ino');
+
+  test('its copy of glt500t_calibration.h (Arduino IDE needs it in the sketch folder) is identical to the shared one', () => {
+    assert.equal(readRepo('firmware/groundwater_glt500t/glt500t_wifi/glt500t_calibration.h'), readRepo('firmware/groundwater_glt500t/glt500t_calibration.h'));
+  });
 
   test('credentials are placeholders guarded by static_assert; TLS 8883 with a CA, never insecure', () => {
     for (const name of ['WIFI_SSID', 'WIFI_PASSWORD', 'MQTT_HOST', 'MQTT_USERNAME', 'MQTT_PASSWORD', 'SITE_ID']) {
@@ -425,6 +429,9 @@ describe('H7: GLT500T Wi-Fi reference sketch', () => {
       assert.match(ino, new RegExp(`static_assert\\(!hasPlaceholder\\(${name}\\)`), `${name} guarded`);
     }
     assert.match(ino, /MQTT_ROOT_CA\[\] = "REPLACE_WITH_BROKER_ROOT_CA_PEM"/);
+    // The 7 placeholder guards are skipped only by the editor's IntelliSense, never by a real build.
+    assert.match(ino, /#ifndef __INTELLISENSE__\r?\n(static_assert\(!hasPlaceholder\(\w+\), "[^"]+"\);\r?\n){7}#endif/);
+    assert.equal((ino.match(/__INTELLISENSE__/g) ?? []).length, 2, 'no other IntelliSense-only code');
     assert.match(ino, /#define MQTT_PORT\s+8883/);
     assert.match(ino, /setCACert\(MQTT_ROOT_CA\)/);
     const code = ino.replace(/\/\/.*$/gm, '');   // comments may mention it

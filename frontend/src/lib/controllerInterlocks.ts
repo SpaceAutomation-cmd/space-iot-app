@@ -8,7 +8,8 @@
  */
 import { scaleAiValue, hasScaling, type AiChannel, type ControllerChannels } from './controllerChannels';
 
-export const INTERLOCK_TARGETS = ['DO1', 'DO2', 'DO3', 'DO4'] as const;
+/** DO1–DO16 (the protocol limit); a rule may only target a DO the controller has (checked against its I/O counts). */
+export const INTERLOCK_TARGETS = ['DO1', 'DO2', 'DO3', 'DO4', 'DO5', 'DO6', 'DO7', 'DO8', 'DO9', 'DO10', 'DO11', 'DO12', 'DO13', 'DO14', 'DO15', 'DO16'] as const;
 export const INTERLOCK_ACTIONS = ['ON', 'OFF', 'BOTH'] as const;
 export const INTERLOCK_TYPES = ['INTERLOCK', 'PERMISSIVE'] as const;
 export const AI_OPERATORS = ['<', '<=', '>', '>='] as const;

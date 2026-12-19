@@ -19,6 +19,7 @@ import {
   CONTROLLER_MODELS, CONTROLLER_MODEL_CATALOG, AO_MAX_V, AO_MIN_V, AO_CONFIRM_TOLERANCE_V, COMMAND_TIMEOUT_MS,
   LIVE_MAX_AGE_MS, OFFLINE_AFTER_MS, HISTORY_INTERVAL_MS, HISTORY_RETENTION_DAYS,
   ASSET_ID_REGEX, commandTopic, stateTopic, ioConfigForModel, isValidImei, normalizeAssetId,
+  ControllerIoConfig, ControllerModel, IO_LIMITS, effectiveIo, ioForProfile, ioSummary, sameIo,
   CHANNEL_TAG_MAX, CHANNEL_STATE_TEXT_MAX, CHANNEL_UNIT_MAX, CHANNEL_ALARM_MESSAGE_MAX, DI_ALARM_STATES, DI_ALARM_SEVERITIES,
   controllerRoom,
 } from '../services/controllerProtocol';
@@ -101,6 +102,11 @@ const optionalOnCreate = <T extends z.ZodType>(s: T) => z.preprocess(blankToUnde
 /** Update: omitted = unchanged; null or blank = cleared. */
 const clearable = <T extends z.ZodType>(s: T) => z.preprocess(blankToNull, z.union([z.null(), s]).optional());
 
+const ioCount = (kind: keyof ControllerIoConfig) =>
+  z.number().int(`ioCounts.${kind}: whole number`).min(0, `ioCounts.${kind}: 0 or more`).max(IO_LIMITS[kind], `ioCounts.${kind}: at most ${IO_LIMITS[kind]}`);
+const ioCountsSchema = z.object({ di: ioCount('di'), do: ioCount('do'), ai: ioCount('ai'), ao: ioCount('ao') }).strict()
+  .refine((io) => io.di + io.do + io.ai + io.ao >= 1, { message: 'ioCounts: configure at least one I/O channel' });
+
 const registerSchema = z.object({
   name: fieldSchemas.name,
   assetId: fieldSchemas.assetId,
@@ -115,6 +121,9 @@ const registerSchema = z.object({
   siteId: z.preprocess((v) => (v === null ? undefined : v), optionalOnCreate(hierarchyId('siteId'))),
   // Fleet commissioning: board profile revision + hardware identity.
   boardProfileId: z.preprocess((v) => (v === null ? undefined : v), optionalOnCreate(hierarchyId('boardProfileId'))),
+  // I/O counts (0 to N per type, at least one channel). With a board profile they must match its
+  // pin lists (they are taken from it when omitted); without one they replace the model's 4/4/2/2.
+  ioCounts: z.preprocess((v) => (v === null ? undefined : v), ioCountsSchema.optional()),
   macAddress: optionalOnCreate(hwFields.macAddress),
   simIccid: optionalOnCreate(hwFields.simIccid),
   apn: optionalOnCreate(hwFields.apn),
@@ -467,7 +476,9 @@ function assignmentFields(a: ResolvedAssignment): Record<string, unknown> {
  * (controller.*), the paths to unset, or a rejection. MAC addresses are unique among controllers.
  */
 async function hardwareFields(body: { boardProfileId?: string | null; macAddress?: string | null; simIccid?: string | null; apn?: string | null }, excludeId?: string):
-  Promise<{ set: Record<string, unknown>; unset: string[] } | Rejection> {
+  Promise<{ set: Record<string, unknown>; unset: string[]; profileIo?: ControllerIoConfig; profileLabel?: string } | Rejection> {
+  let profileIo: ControllerIoConfig | undefined;
+  let profileLabel: string | undefined;
   const set: Record<string, unknown> = {};
   const unset: string[] = [];
   if (body.boardProfileId === null) unset.push('boardProfileId', 'hardwareRevision', 'expectedPinoutHash');
@@ -476,6 +487,8 @@ async function hardwareFields(body: { boardProfileId?: string | null; macAddress
     if (!bp) return { status: 400, code: 'UNKNOWN_BOARD_PROFILE', message: 'Unknown board profile.' };
     if (bp.status !== 'active') return { status: 409, code: 'BOARD_PROFILE_ARCHIVED', message: `Board profile ${bp.code} ${bp.hardwareRevision} is archived.` };
     Object.assign(set, { boardProfileId: bp._id, hardwareRevision: bp.hardwareRevision, expectedPinoutHash: bp.pinoutHash });
+    profileIo = ioForProfile(bp);
+    profileLabel = `${bp.code} ${bp.hardwareRevision}`;
   }
   if (body.macAddress === null) unset.push('macAddress');
   else if (body.macAddress !== undefined) {
@@ -493,7 +506,24 @@ async function hardwareFields(body: { boardProfileId?: string | null; macAddress
   }
   if (body.apn === null) unset.push('apn');
   else if (body.apn !== undefined) set.apn = body.apn;
-  return { set, unset };
+  return { set, unset, ...(profileIo ? { profileIo, profileLabel } : {}) };
+}
+
+/**
+ * I/O counts for a new controller: the board profile's pin lists when one is chosen (ioCounts, if
+ * also sent, must agree), otherwise the requested ioCounts, otherwise the model's 4/4/2/2.
+ */
+function registrationIo(requested: ControllerIoConfig | undefined, hw: { profileIo?: ControllerIoConfig; profileLabel?: string }, model: ControllerModel): ControllerIoConfig | Rejection {
+  if (hw.profileIo) {
+    if (requested && !sameIo(requested, hw.profileIo)) {
+      return {
+        status: 400, code: 'IO_COUNTS_MISMATCH',
+        message: `Board profile ${hw.profileLabel} has ${ioSummary(hw.profileIo)}; the requested I/O is ${ioSummary(requested)}. Choose a matching profile or leave the I/O profile on the board's.`,
+      };
+    }
+    return hw.profileIo;
+  }
+  return requested ? { ...requested } : ioConfigForModel(model);
 }
 
 const DUPLICATE_KEY: Rejection = { status: 409, code: 'DUPLICATE', message: 'This Controller ID or IMEI is already registered.' };
@@ -505,6 +535,8 @@ const validationError = (res: Response, err: z.ZodError) =>
 export const getControllerCatalog = (_req: Request, res: Response) => {
   res.json({
     models: CONTROLLER_MODELS.map((id) => ({ id, label: CONTROLLER_MODEL_CATALOG[id].label, io: ioConfigForModel(id) })),
+    // Per-controller I/O counts: 0 to ioLimits per type, at least one channel (ioCounts at registration).
+    ioLimits: IO_LIMITS,
     // Fleet commissioning hints for the generated config.h (no secrets).
     broker: { ...publicMqttEndpoint(), mode: mqttMode() },
     bootstrap: { path: '/api/controllers/bootstrap', available: mqttMode() === 'local' },
@@ -563,6 +595,8 @@ export const registerController = async (req: Request, res: Response) => {
     const conflict = await findIdentityConflict(body.assetId, body.imei);
     const hw = await hardwareFields(body);
     if ('status' in hw) return reject(res, hw);
+    const io = registrationIo(body.ioCounts, hw, body.model);
+    if ('status' in io) return reject(res, io);
     if (conflict) return reject(res, conflict);
 
     const registration: Record<string, unknown> = {
@@ -595,7 +629,7 @@ export const registerController = async (req: Request, res: Response) => {
             controllerId: generateControllerId(),   // system MQTT identity; never user-supplied
             model: body.model,
             assetId: body.assetId,
-            io: ioConfigForModel(body.model),
+            io,
             registration,
             rejectedTelemetryCount: 0,
             ...hw.set,
@@ -614,7 +648,7 @@ export const registerController = async (req: Request, res: Response) => {
     if (!device) return res.status(500).json({ error: 'Could not allocate a unique controller ID' });
 
     void logActivity(req.user, 'CONTROLLER_REGISTERED', 'controllers', device.name, String(device._id), {
-      assetId: body.assetId, model: body.model, ...(projectName !== undefined ? { project: projectName } : {}),
+      assetId: body.assetId, model: body.model, io, ...(projectName !== undefined ? { project: projectName } : {}),
       ...(linked.projectId ? { projectId: String(linked.projectId) } : {}),
       ...(linked.siteId ? { siteId: String(linked.siteId) } : {}),
       ...(armFor > 0 ? { armMinutes: armFor } : {}),
@@ -712,6 +746,14 @@ export const updateControllerRegistration = async (req: Request, res: Response) 
     const conflict = await findIdentityConflict(body.assetId, body.imei, String(device._id));
     const hw = await hardwareFields(body, String(device._id));
     if ('status' in hw) return reject(res, hw);
+    // Like the model, the I/O counts are fixed at registration: a new board profile must have the same I/O.
+    const currentIo = effectiveIo(device.controller);
+    if (hw.profileIo && !sameIo(hw.profileIo, currentIo)) {
+      return reject(res, {
+        status: 409, code: 'IO_COUNTS_MISMATCH',
+        message: `Board profile ${hw.profileLabel} has ${ioSummary(hw.profileIo)}, but this controller was registered with ${ioSummary(currentIo)}. Choose a profile with the same I/O, or register a new controller for this board.`,
+      });
+    }
     if (conflict) return reject(res, conflict);
 
     if (body.name !== undefined) $set.name = body.name;
@@ -735,7 +777,7 @@ export const updateControllerRegistration = async (req: Request, res: Response) 
       $set['gsm.location'] = { lat: body.latitude, lng: body.longitude };
     }
     if (!hasRegistration) {
-      $set['controller.io'] = ioConfigForModel(device.controller.model);
+      $set['controller.io'] = currentIo;
       $set['controller.registration.registeredBy'] = req.user._id;
       $set['controller.registration.registeredAt'] = new Date();
     }
@@ -810,7 +852,7 @@ export const updateControllerChannels = async (req: Request, res: Response) => {
     const parsed = channelsSchema.safeParse(req.body ?? {});
     if (!parsed.success) return validationError(res, parsed.error);
     const device = req.controllerDevice;
-    const io = device.controller?.io ?? ioConfigForModel(device.controller.model);
+    const io = effectiveIo(device.controller);
     const body = parsed.data;
 
     for (const kind of ['di', 'do', 'ai'] as const) {
@@ -881,7 +923,7 @@ export const updateControllerInterlocks = async (req: Request, res: Response) =>
     const parsed = interlocksSchema.safeParse(req.body ?? {});
     if (!parsed.success) return validationError(res, parsed.error);
     const device = req.controllerDevice;
-    const io = device.controller?.io ?? ioConfigForModel(device.controller.model);
+    const io = effectiveIo(device.controller);
     const seen = new Set<string>();
     const rules = [];
     for (const [i, r] of parsed.data.interlocks.entries()) {

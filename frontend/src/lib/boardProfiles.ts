@@ -11,7 +11,7 @@
  */
 
 import {
-  CHANNEL_COUNTS, DEFAULT_MCU, DEFAULT_MODEM, catalogMacro, isMcuId, isModemId, mcuSpec, modemSpec, pinMacroValue, validatePinMap,
+  CHANNEL_COUNTS, CHANNEL_LIMITS, DEFAULT_MCU, DEFAULT_MODEM, catalogMacro, isMcuId, isModemId, mcuSpec, modemSpec, pinMacroValue, validatePinMap,
 } from './hardwareCatalog';
 import type { McuId, ModemId } from './hardwareCatalog';
 
@@ -36,8 +36,8 @@ export const INPUT_ONLY_GPIOS = [34, 35, 36, 37, 38, 39];
 export const DAC_GPIOS = [25, 26];
 export const ADC_GPIOS = [32, 33, 34, 35, 36, 37, 38, 39, 0, 2, 4, 12, 13, 14, 15, 25, 26, 27];
 export const STRAPPING_GPIOS = [0, 2, 5, 12, 15];
-/** Fixed by the controller telemetry protocol (model io-4di4do-2ai2ao). */
-export { CHANNEL_COUNTS };
+/** CHANNEL_COUNTS: the standard 4 DI / 4 DO / 2 AI / 2 AO mix; CHANNEL_LIMITS: 0 to N per type (at least one channel). */
+export { CHANNEL_COUNTS, CHANNEL_LIMITS };
 export const PROFILE_CODE_PATTERN = /^[A-Z0-9][A-Z0-9_]{1,39}$/;
 export const HW_REVISION_PATTERN = /^v\d{1,3}(\.\d{1,3}){0,2}[a-z0-9-]{0,12}$/;
 
@@ -70,6 +70,15 @@ export function canonicalPins(p: BoardPins): string {
 }
 
 export const shortHash = (h: string | null | undefined) => (h ? h.slice(0, 12) : '—');
+
+/** Channels per type in a pin map: { di, do, ai, ao }. */
+export function ioCountsOfPins(p: Pick<BoardPins, 'di' | 'do' | 'ai' | 'ao'> | null | undefined): { di: number; do: number; ai: number; ao: number } {
+  const n = (v: unknown) => (Array.isArray(v) ? v.length : 0);
+  return { di: n(p?.di), do: n(p?.do), ai: n(p?.ai), ao: n(p?.ao) };
+}
+/** The standard 4 DI / 4 DO / 2 AI / 2 AO mix (CHANNEL_COUNTS). */
+export const isStandardIo = (n: { di: number; do: number; ai: number; ao: number }) =>
+  n.di === CHANNEL_COUNTS.di && n.do === CHANNEL_COUNTS.do && n.ai === CHANNEL_COUNTS.ai && n.ao === CHANNEL_COUNTS.ao;
 
 /** Starting point for a new ESP32 profile: the firmware's v1.0 prototype map. */
 export const TEMPLATE_PINS: BoardPins = {
@@ -171,18 +180,29 @@ export function generateConfigH(input: ConfigHInput): string {
   L.push(def(catalogMacro('MCU', mcu.id), 1, `${mcu.name}; ${mcu.hasWifiMac ? 'identity MAC + IMEI' : 'no Wi-Fi MAC: identity IMEI + ICCID'}`));
   L.push(def(catalogMacro('MODEM', modem.id), 1, modem.name));
   L.push(def(`SPACEIOT_MODEM_FAMILY_${modem.family.toUpperCase()}`, 1), '');
+  const n = ioCountsOfPins(pins);
+  L.push('// ── I/O channels (0 to N per type; a type with 0 channels has no pin list below) ──');
+  L.push(def('SPACEIOT_DI_COUNT', n.di, 'digital inputs'));
+  L.push(def('SPACEIOT_DO_COUNT', n.do, 'digital outputs'));
+  L.push(def('SPACEIOT_AI_COUNT', n.ai, 'analog inputs'));
+  L.push(def('SPACEIOT_AO_COUNT', n.ao, `analog outputs (${mcu.ao.kind === 'dac' ? 'DAC' : 'PWM'})`), '');
   L.push('// ── Pins (from the board profile — do not edit; create a new hardware revision instead) ──');
   pins.di.forEach((x, i) => L.push(def(`PIN_DI${i + 1}`, pin(x.gpio), [x.pullup ? 'internal pull-up' : x.pulldown ? 'internal pull-down' : 'no internal pull', x.activeLow ? 'active LOW' : ''].filter(Boolean).join(', '))));
   pins.do.forEach((x, i) => L.push(def(`PIN_DO${i + 1}`, pin(x.gpio), x.activeLow ? 'active LOW' : undefined)));
   pins.ai.forEach((x, i) => L.push(def(`PIN_AI${i + 1}`, pin(x.gpio))));
   pins.ao.forEach((x, i) => L.push(def(`PIN_AO${i + 1}`, pin(x.gpio), mcu.ao.kind === 'dac' ? 'DAC' : 'PWM')));
-  L.push(def('DI_PINS_INIT', list(pins.di.map((_, i) => `PIN_DI${i + 1}`))));
-  L.push(def('DI_PULL_INIT', list(pins.di.map(pull))));
-  L.push(def('DI_ACTIVE_LOW_INIT', list(pins.di.map((x) => (x.activeLow ? 1 : 0)))));
-  L.push(def('DO_PINS_INIT', list(pins.do.map((_, i) => `PIN_DO${i + 1}`))));
-  L.push(def('DO_ACTIVE_LOW_INIT', list(pins.do.map((x) => (x.activeLow ? 1 : 0)))));
-  L.push(def('AI_PINS_INIT', list(pins.ai.map((_, i) => `PIN_AI${i + 1}`))));
-  L.push(def('AO_PINS_INIT', list(pins.ao.map((_, i) => `PIN_AO${i + 1}`))));
+  // Never an empty initializer: a zero-length C++ array does not compile.
+  if (n.di > 0) {
+    L.push(def('DI_PINS_INIT', list(pins.di.map((_, i) => `PIN_DI${i + 1}`))));
+    L.push(def('DI_PULL_INIT', list(pins.di.map(pull))));
+    L.push(def('DI_ACTIVE_LOW_INIT', list(pins.di.map((x) => (x.activeLow ? 1 : 0)))));
+  }
+  if (n.do > 0) {
+    L.push(def('DO_PINS_INIT', list(pins.do.map((_, i) => `PIN_DO${i + 1}`))));
+    L.push(def('DO_ACTIVE_LOW_INIT', list(pins.do.map((x) => (x.activeLow ? 1 : 0)))));
+  }
+  if (n.ai > 0) L.push(def('AI_PINS_INIT', list(pins.ai.map((_, i) => `PIN_AI${i + 1}`))));
+  if (n.ao > 0) L.push(def('AO_PINS_INIT', list(pins.ao.map((_, i) => `PIN_AO${i + 1}`))));
   L.push(def('MODEM_RX_PIN', pin(pins.modem.rxGpio), `${mcu.id} RX <- ${modem.id} TX`));
   L.push(def('MODEM_TX_PIN', pin(pins.modem.txGpio), `${mcu.id} TX -> ${modem.id} RX`));
   L.push(def('MODEM_PWRKEY_PIN', pins.modem.pwrKeyGpio == null ? -1 : pin(pins.modem.pwrKeyGpio), pins.modem.pwrKeyGpio == null ? 'not wired' : undefined));
@@ -217,8 +237,8 @@ export function generateConfigH(input: ConfigHInput): string {
   L.push(def('CELL_APN', str(input.apn?.trim() || 'www'), input.apn ? undefined : 'CHECK for your SIM operator'));
   L.push(def('CELL_APN_USER', str('')));
   L.push(def('CELL_APN_PASS', str('')), '');
-  L.push('// ── Analog input scaling and output safety ──');
-  L.push('static const float AI_TERMINAL_SCALE[2] = {1.0f, 1.0f};   // ADC pin volts -> terminal volts');
+  L.push(n.ai > 0 ? '// ── Analog input scaling and output safety ──' : '// ── Output safety ──');
+  if (n.ai > 0) L.push(`static const float AI_TERMINAL_SCALE[${n.ai}] = ${list(pins.ai.map(() => '1.0f'))};   // ADC pin volts -> terminal volts`);
   L.push(def('FAILSAFE_AFTER_S', 0, 'seconds without MQTT before outputs go safe; 0 = hold'));
   return `${L.join('\n')}\n`;
 }
@@ -241,9 +261,11 @@ export const SPACEIOT_LIBRARY_DIR = 'firmware/libraries/SpaceIoT';
  * combination uses a SpaceIoT library example (ESP32 family → ESP32_4G_SCADA, others → the
  * Arduino/AVR example ATmega328P_4G_SCADA).
  */
-export function firmwareTarget(mcu?: McuId | string | null, modem?: ModemId | string | null): { dir: string; file: string; library: boolean } {
+export function firmwareTarget(mcu?: McuId | string | null, modem?: ModemId | string | null, pins?: BoardPins | null): { dir: string; file: string; library: boolean } {
   const m = mcuSpec(mcu);
-  if (m.id === 'ESP32' && modemSpec(modem).id === 'EC200U-CN') return { dir: FIRMWARE_SKETCH_DIR, file: FIRMWARE_SKETCH_FILE, library: false };
+  // The production sketch drives exactly 4 DI / 4 DO / 2 AI / 2 AO; any other I/O mix uses the library sketch.
+  const standardIo = !pins || isStandardIo(ioCountsOfPins(pins));
+  if (m.id === 'ESP32' && modemSpec(modem).id === 'EC200U-CN' && standardIo) return { dir: FIRMWARE_SKETCH_DIR, file: FIRMWARE_SKETCH_FILE, library: false };
   const example = m.family === 'esp32' ? 'ESP32_4G_SCADA' : 'ATmega328P_4G_SCADA';
   return { dir: `${SPACEIOT_LIBRARY_DIR}/examples/${example}`, file: `${example}.ino`, library: true };
 }

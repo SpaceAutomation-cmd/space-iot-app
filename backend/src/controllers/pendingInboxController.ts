@@ -30,7 +30,7 @@ import { APN_REGEX } from '../services/boardProfiles';
 import {
   ARM_MAX_MIN, AUTO_ARM_DEFAULT_MIN, PENDING_MAX_PER_OWNER, PENDING_MAX_PER_TOKEN, PENDING_TTL_DAYS, derivedAssetId,
 } from '../services/provisioning';
-import { ASSET_ID_REGEX, CONTROLLER_MODELS, ioConfigForModel, normalizeAssetId } from '../services/controllerProtocol';
+import { ASSET_ID_REGEX, CONTROLLER_MODELS, ioForProfile, normalizeAssetId } from '../services/controllerProtocol';
 import { generateControllerId } from '../services/controllerCredentials';
 import { AssignmentRejection, ResolvedAssignment, resolveAssignment, seesAllProjects, visibleProjectIds } from '../services/hierarchyScope';
 import { provisioningInbox } from '../services/provisioningInbox';
@@ -331,7 +331,7 @@ export async function approvePendingController(req: Request, res: Response) {
         name: b.name, protocol: 'gsm', status: 'provisioning', owner: req.user._id, tags: [],
         gsm: { imei: p.imei },
         controller: {
-          controllerId: generateControllerId(), model, assetId, io: ioConfigForModel(model), rejectedTelemetryCount: 0,
+          controllerId: generateControllerId(), model, assetId, io: ioForProfile(profile, model), rejectedTelemetryCount: 0,
           registration: {
             communicationType: '4G', siteName: resolved.site?.name ?? 'Unassigned', registeredBy: req.user._id, registeredAt: now,
             ...(resolved.project ? { projectId: resolved.project._id, project: resolved.project.name } : {}),

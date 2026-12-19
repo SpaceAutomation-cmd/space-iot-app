@@ -46,6 +46,56 @@ export interface AiChannel {
 export interface ControllerChannels { di: DiChannel[]; do: DoChannel[]; ai: AiChannel[] }
 export interface ChannelCounts { di: number; do: number; ai: number }
 
+// ─── I/O counts (0-to-N per type) ─────────────────────────────────────────────
+// A controller stores its own counts (controller.io) when it was registered from a board profile or
+// an I/O preset; older controllers have none and use the model's 4 DI / 4 DO / 2 AI / 2 AO. Limits
+// mirror backend controllerProtocol IO_LIMITS (and CHANNEL_LIMITS in lib/hardwareCatalog.ts).
+
+export interface IoCounts { di: number; do: number; ai: number; ao: number }
+export const IO_KINDS = ['di', 'do', 'ai', 'ao'] as const;
+export type IoKind = (typeof IO_KINDS)[number];
+export const IO_LIMITS: Readonly<IoCounts> = Object.freeze({ di: 16, do: 16, ai: 8, ao: 2 });
+/** Model io-4di4do-2ai2ao: the counts of every controller registered without its own. */
+export const LEGACY_IO: Readonly<IoCounts> = Object.freeze({ di: 4, do: 4, ai: 2, ao: 2 });
+
+/** Valid counts (integers 0..IO_LIMITS, at least one channel), or null. */
+export function normalizeIoCounts(raw: unknown): IoCounts | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const out = { di: 0, do: 0, ai: 0, ao: 0 };
+  for (const k of IO_KINDS) {
+    const v = r[k];
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > IO_LIMITS[k]) return null;
+    out[k] = v;
+  }
+  return out.di + out.do + out.ai + out.ao >= 1 ? out : null;
+}
+
+/** The counts a controller works with: its own when valid, otherwise the model's 4/4/2/2 (same rule as the backend's effectiveIo). */
+export function effectiveIoCounts(controller: { io?: unknown } | null | undefined): IoCounts {
+  return normalizeIoCounts(controller?.io) ?? { ...LEGACY_IO };
+}
+
+export const sameIoCounts = (a: IoCounts, b: IoCounts) => IO_KINDS.every((k) => a[k] === b[k]);
+/** "0 DI · 0 DO · 4 AI · 0 AO". */
+export const ioSummary = (io: IoCounts) => IO_KINDS.map((k) => `${io[k]} ${k.toUpperCase()}`).join(' · ');
+
+/**
+ * Which parts of the controller screens apply: a type with 0 channels has no panel; AI trends
+ * need AI; the DI/DO history strip needs DI or DO; the DO feedback-DI picker needs DIs; channel
+ * configuration exists for DI, DO and AI (AO has none).
+ */
+export function ioSections(io: IoCounts) {
+  return {
+    di: io.di > 0, do: io.do > 0, ai: io.ai > 0, ao: io.ao > 0,
+    aiTrends: io.ai > 0,
+    dioHistory: io.di + io.do > 0,
+    doFeedback: io.do > 0 && io.di > 0,
+    channelConfig: io.di + io.do + io.ai > 0,
+    outputs: io.do + io.ao > 0,
+  };
+}
+
 const str = (v: unknown, max: number): string | undefined =>
   typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined;
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);

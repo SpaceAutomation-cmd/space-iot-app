@@ -468,7 +468,7 @@ TEST(client_zero_touch_without_mac_then_commands_and_acks) {
   noScriptErrors(m);
 
   // Telemetry on the state topic.
-  SpaceIoTIoState io = {{1, 0, 1, 0}, {0, 1, 0, 0}, {1.2345f, 0.0f}, {2.5f, 0.0f}};
+  SpaceIoTIoState io = {{1, 0, 1, 0}, {0, 1, 0, 0}, {1.2345f, 0.0f}, {2.5f, 0.0f}, 0, 0, 0, 0};  // counts 0 = the 4/4/2/2 layout
   m.addRaw("AT+QMTPUBEX=0,0,0,0,\"controllers/c4g-00112233445566aa/state\",*", "\r\n> ", kRawLast, "\r\nOK\r\n\r\n+QMTPUBEX: 0,0,0\r\n");
   CHECK(client.publishState(io, 42) == SPACEIOT_OK);
   CHECK_EQ_STR(m.raws.back(), "{\"di\":[1,0,1,0],\"do\":[0,1,0,0],\"ai_v\":[1.235,0.000],\"ao_v\":[2.50,0.00],\"uptime_s\":42,"
@@ -514,7 +514,7 @@ TEST(client_command_validation) {
   CHECK(client.pendingAcks() == 0);
   client.handleCommand("{\"id\":\"1B4E28BA-2FA1-11D2-883F-0016D3CCA427\",\"ch\":\"DO1\",\"v\":1}", 60);  // upper-case id
   CHECK(client.pendingAcks() == 0);
-  client.handleCommand("{\"id\":\"00000000-0000-0000-0000-000000000001\",\"ch\":\"DO5\",\"v\":1}", 60);
+  client.handleCommand("{\"id\":\"00000000-0000-0000-0000-000000000001\",\"ch\":\"DO17\",\"v\":1}", 60);  // > SPACEIOT_DO_MAX
   client.handleCommand("{\"id\":\"00000000-0000-0000-0000-000000000002\",\"ch\":\"DO1\",\"v\":2}", 60);
   CHECK(client.pendingAcks() == 2);  // bad_channel + bad_value
   CHECK(g_applied == 0);
@@ -535,6 +535,57 @@ TEST(client_command_validation) {
   SpaceIoTSettings bad = s;
   bad.ctrlId = "not-an-id";
   CHECK(SpaceIoTClient(d, storage).begin(bad) == SPACEIOT_ERR_INVALID_ARG);
+}
+
+TEST(client_zero_to_n_io_commands_and_state) {
+  MockModem m;
+  AtTransport at(m);
+  QuectelDriver d(at, QUECTEL_EC25);
+  RamStorage storage;
+  SpaceIoTClient client(d, storage);
+  SpaceIoTSettings s = avrSettings();
+  s.provisioningToken = nullptr;
+  s.ctrlId = "c4g-00112233445566aa";
+  s.mqttPassword = "pw_0123456789abcdefABCDEF-xyz";
+  CHECK(client.begin(s) == SPACEIOT_OK);
+  client.setCommandHandler(applyCommand, nullptr);
+  g_applied = 0;
+  // Two-digit DO channels reach the board's handler (it refuses channels the board does not have).
+  client.handleCommand("{\"id\":\"00000000-0000-0000-0000-000000000011\",\"ch\":\"DO8\",\"v\":1}", 60);
+  CHECK(g_applied == 1 && g_kind == 'D' && g_index == 7);
+#if SPACEIOT_DO_MAX >= 16
+  client.handleCommand("{\"id\":\"00000000-0000-0000-0000-000000000012\",\"ch\":\"DO16\",\"v\":0}", 60);
+  CHECK(g_applied == 2 && g_kind == 'D' && g_index == 15 && g_value == 0.0f);
+#endif
+  const int applied = g_applied;
+  client.handleCommand("{\"id\":\"00000000-0000-0000-0000-000000000013\",\"ch\":\"DO05\",\"v\":1}", 60);  // leading zero
+  client.handleCommand("{\"id\":\"00000000-0000-0000-0000-000000000014\",\"ch\":\"AO3\",\"v\":1}", 60);
+  client.handleCommand("{\"id\":\"00000000-0000-0000-0000-000000000015\",\"ch\":\"DO100\",\"v\":1}", 60);
+  CHECK(g_applied == applied);
+
+  // Only AI: 4 analog inputs, the other types are empty arrays.
+  SpaceIoTIoState ai = {{0}, {0}, {1.2f, 2.4f, 0.8f, 1.9f}, {0.0f}, 0, 0, 4, 0};
+  char out[256];
+  CHECK(SpaceIoTClient::formatState(out, sizeof(out), ai, 7, "fw", 0) > 0);
+  CHECK_EQ_STR(std::string(out), "{\"di\":[],\"do\":[],\"ai_v\":[1.200,2.400,0.800,1.900],\"ao_v\":[],\"uptime_s\":7,\"fw\":\"fw\",\"proto\":2}");
+  // Only DO / Only DI / custom 2-2-1-0.
+  SpaceIoTIoState dout = {{0}, {1, 0, 1, 0}, {0.0f}, {0.0f}, 0, 4, 0, 0};
+  CHECK(SpaceIoTClient::formatState(out, sizeof(out), dout, 1, "", 0) > 0);
+  CHECK_EQ_STR(std::string(out), "{\"di\":[],\"do\":[1,0,1,0],\"ai_v\":[],\"ao_v\":[],\"uptime_s\":1,\"fw\":\"\",\"proto\":2}");
+  SpaceIoTIoState din = {{1, 1, 0, 1}, {0}, {0.0f}, {0.0f}, 4, 0, 0, 0};
+  CHECK(SpaceIoTClient::formatState(out, sizeof(out), din, 1, "", 0) > 0);
+  CHECK(std::string(out).find("{\"di\":[1,1,0,1],\"do\":[],\"ai_v\":[],\"ao_v\":[]") == 0);
+  SpaceIoTIoState mix = {{1, 0}, {0, 1}, {3.3f}, {0.0f}, 2, 2, 1, 0};
+  CHECK(SpaceIoTClient::formatState(out, sizeof(out), mix, 1, "", 0) > 0);
+  CHECK(std::string(out).find("{\"di\":[1,0],\"do\":[0,1],\"ai_v\":[3.300],\"ao_v\":[]") == 0);
+  // The largest board fits the publish buffer of this build (224 bytes on AVR, 384 otherwise).
+  SpaceIoTIoState full = {{0}, {0}, {0.0f}, {0.0f}, SPACEIOT_DI_MAX, SPACEIOT_DO_MAX, SPACEIOT_AI_MAX, SPACEIOT_AO_MAX};
+  for (uint8_t i = 0; i < SPACEIOT_AI_MAX; ++i) full.aiV[i] = 999.999f;
+  char big[400];
+  const size_t n = SpaceIoTClient::formatState(big, sizeof(big), full, 4294967295UL, "spaceiot-lib-1.0.0-rc.12345", -51);
+  CHECK(n > 0 && n < (sizeof(void*) == 2 ? 224u : 384u));
+  printf("  largest state JSON: %u bytes (%u DI, %u DO, %u AI, %u AO)\n", (unsigned)n, (unsigned)SPACEIOT_DI_MAX, (unsigned)SPACEIOT_DO_MAX,
+         (unsigned)SPACEIOT_AI_MAX, (unsigned)SPACEIOT_AO_MAX);
 }
 
 TEST(client_refused_bootstrap_reports_server_code) {
@@ -584,7 +635,7 @@ TEST(client_pure_helpers) {
   CHECK(!SpaceIoTClient::jsonString("{\"a\":\"x\\\"y\"}", "a", out, sizeof(out)));  // escapes refused
   CHECK(SpaceIoTClient::validCtrlId("c4g-00112233445566aa"));
   CHECK(!SpaceIoTClient::validCtrlId("c4g-00112233445566AA"));
-  SpaceIoTIoState io = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0}, {0, 0}};
+  SpaceIoTIoState io = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0}, {0, 0}, 0, 0, 0, 0};
   char small[40];
   CHECK(SpaceIoTClient::formatState(small, sizeof(small), io, 1, "fw", 0) == 0);  // never a cut JSON
 }

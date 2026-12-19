@@ -7,9 +7,10 @@ import {
 } from '@/lib/controllerStatus';
 import { DetailCard } from './DetailCard';
 
-const CHANNELS: Array<{ kind: 'di' | 'do'; index: number; label: string }> = [
-  ...[0, 1, 2, 3].map((index) => ({ kind: 'di' as const, index, label: `DI${index + 1}` })),
-  ...[0, 1, 2, 3].map((index) => ({ kind: 'do' as const, index, label: `DO${index + 1}` })),
+/** Rows for the controller's DI and DO channels (default 4 + 4). */
+const channelRows = (di: number, dO: number): Array<{ kind: 'di' | 'do'; index: number; label: string }> => [
+  ...Array.from({ length: Math.max(0, di) }, (_, index) => ({ kind: 'di' as const, index, label: `DI${index + 1}` })),
+  ...Array.from({ length: Math.max(0, dO) }, (_, index) => ({ kind: 'do' as const, index, label: `DO${index + 1}` })),
 ];
 
 const GAP_STYLE: React.CSSProperties = {
@@ -29,15 +30,18 @@ interface Props {
   rangeEnd: number;
   loading: boolean;
   error: string | null;
+  /** DI / DO channels of the controller (its I/O counts). */
+  diCount?: number;
+  doCount?: number;
 }
 
 /** Compact sampled DI/DO state history. Read-only; gaps are hatched, never filled. */
-function DioHistoryStripImpl({ samples, rangeStart, rangeEnd, loading, error }: Props) {
+function DioHistoryStripImpl({ samples, rangeStart, rangeEnd, loading, error, diCount = 4, doCount = 4 }: Props) {
   const rows = useMemo(() => (
     rangeEnd > rangeStart
-      ? CHANNELS.map((ch) => ({ ...ch, segments: buildStepSegments(samples, ch, rangeStart, rangeEnd) }))
+      ? channelRows(diCount, doCount).map((ch) => ({ ...ch, segments: buildStepSegments(samples, ch, rangeStart, rangeEnd) }))
       : []
-  ), [samples, rangeStart, rangeEnd]);
+  ), [samples, rangeStart, rangeEnd, diCount, doCount]);
   const span = rangeEnd - rangeStart;
   const ticks = span > 0 ? [0, 0.25, 0.5, 0.75, 1].map((f) => rangeStart + f * span) : [];
 

@@ -2,7 +2,7 @@
 
 `glt500t_calibration.h` is a header-only module for the groundwater controller. It keeps the GLT500T field calibration in ESP32 NVS and applies the same formula and fault rules as the SCADA dashboard and the SpaceIoT API, so the controller and SCADA report the same water level.
 
-The module is self-contained and ready to `#include` into a controller sketch. It does not read the ADC and does not touch any pin, relay or other sensor channel. The sketch passes in the probe voltage it already measures, so existing pin mappings, wiring and relay logic stay as they are. `glt500t_wifi.ino` in this folder is a reference Wi-Fi sketch that uses it (below).
+The module is self-contained and ready to `#include` into a controller sketch. It does not read the ADC and does not touch any pin, relay or other sensor channel. The sketch passes in the probe voltage it already measures, so existing pin mappings, wiring and relay logic stay as they are. `glt500t_wifi/glt500t_wifi.ino` is a reference Wi-Fi sketch that uses it (below); its folder holds an identical copy of the header, because Arduino IDE only builds files inside the sketch folder (`backend/src/__tests__/auditFixBatch1.test.ts` fails if the copy differs).
 
 The field procedure is in [docs/glt500t-calibration.md](../../docs/glt500t-calibration.md).
 
@@ -49,6 +49,19 @@ A complete controller for one well, speaking the protocol the backend reads ([do
 A controller upgraded from the WIRE/CORRECTION-only sketch keeps its stored wire length and correction (read once from the old `gwctl` keys).
 
 Every credential is a `REPLACE_WITH_*` placeholder: Wi-Fi SSID and password, broker host, username and password, site id and the broker root certificate. A `static_assert` stops the build until each is set, so a placeholder can never be flashed. Keep the real values out of git.
+
+Put the real values in **`glt500t_wifi/glt500t_secrets.h`** (create it next to the `.ino`; `firmware/**/glt500t_secrets.h` is git-ignored). The sketch includes it when present, and each value there overrides the placeholder:
+```cpp
+#define WIFI_SSID      "your-ssid"
+#define WIFI_PASSWORD  "your-wifi-password"
+#define MQTT_HOST      "your-cluster.s1.eu.hivemq.cloud"
+#define MQTT_USERNAME  "your-username"
+#define MQTT_PASSWORD  "your-password"
+#define SITE_ID        "your-site-id"
+#define MQTT_ROOT_CA   "-----BEGIN CERTIFICATE-----\n" \
+                       "...\n" \
+                       "-----END CERTIFICATE-----\n"
+```
 
 Libraries: PubSubClient 2.8+, Adafruit ADS1X15 2.x, ESP32 Arduino core 2.x or 3.x.
 

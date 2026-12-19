@@ -29,7 +29,7 @@ import { useRole } from '@/hooks/useRole';
 import { canDeleteControllers, canManageControllers } from '@/lib/controllerRegistry';
 import { deleteControllerApi } from '@/lib/controllerRegistryApi';
 import { DeleteControllerDialog } from '@/components/controllers/ControllerRegistry';
-import { analogReading, formatSupply, openCommandFor, outputControlBlock } from '@/lib/controllerChannels';
+import { analogReading, effectiveIoCounts, formatSupply, ioSections, ioSummary, openCommandFor, outputControlBlock } from '@/lib/controllerChannels';
 import { ControllerAlarm, canAcknowledgeAlarms, canConfigureAlarms } from '@/lib/controllerAlarms';
 import { buildEngineeringSeries, buildTrendSeries } from '@/lib/controllerTrends';
 import { ControllerAlarmsPanel } from '@/components/controllers/ControllerAlarmsPanel';
@@ -166,7 +166,8 @@ function ControllerDetail({ id }: { id: string }) {
 
   // Engineering-unit series (tag + unit labels, alarm limit lines) for both charts.
   const aiChannels = entry?.device.controller.channels?.ai;
-  const aiCount = entry?.device.controller.io?.ai ?? 2;
+  // The controller's own I/O counts (0-to-N per type), or the model's 4/4/2/2 for older controllers.
+  const aiCount = effectiveIoCounts(entry?.device.controller).ai;
   const trendSeries = useMemo(() => buildTrendSeries(aiChannels, aiCount), [aiChannels, aiCount]);
   // Break the live line if consecutive live samples are further apart than the live window.
   const livePoints = useMemo(
@@ -221,7 +222,8 @@ function ControllerDetail({ id }: { id: string }) {
   const showRestart = restartAge !== null && restartAge <= RESTART_BANNER_WINDOW_MS && !!live.lastRebootDetectedAt;
   const lastAbs = live.lastTelemetryAt ? new Date(live.lastTelemetryAt).toLocaleString() : null;
   const channels = entry.device.controller.channels;
-  const io = entry.device.controller.io ?? { di: 4, do: 4, ai: 2, ao: 2 };
+  const io = effectiveIoCounts(entry.device.controller);
+  const sections = ioSections(io);
   const commandItems = commands?.items ?? [];
   // Current value of an alarm's channel, for "measured vs limit" next to the value at raise time.
   const alarmCurrentValue = (a: ControllerAlarm): string | null => {
@@ -278,7 +280,7 @@ function ControllerDetail({ id }: { id: string }) {
           <span className="text-xs text-muted-foreground" title={socket.connected ? 'Receiving live updates' : `Live updates unavailable — refreshing every ${FALLBACK_REFRESH_MS / 1000} s`}>
             {socket.connected ? 'Live updates on' : 'Reconnecting…'}
           </span>
-          {canControl && (
+          {canControl && sections.channelConfig && (
             <button
               type="button"
               onClick={() => setChannelsOpen(true)}
@@ -287,7 +289,7 @@ function ControllerDetail({ id }: { id: string }) {
               <SlidersHorizontal className="w-4 h-4" aria-hidden="true" /> Channels
             </button>
           )}
-          {canEditInterlocks && (
+          {canEditInterlocks && sections.do && (
             <button
               type="button"
               onClick={() => setInterlocksOpen(true)}
@@ -374,19 +376,25 @@ function ControllerDetail({ id }: { id: string }) {
         currentValue={alarmCurrentValue}
       />
 
-      {/* ── I/O ──────────────────────────────────────────────────────────── */}
+      {/* ── I/O: only the channel types this controller has (0-to-N per type) ── */}
+      <p className="text-[11px] text-muted-foreground" data-testid="controller-io-summary">I/O: <span className="font-mono">{ioSummary(io)}</span></p>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <DigitalIoPanel kind="di" values={state?.di ?? null} muted={muted} count={io.di} diChannels={channels?.di} />
-        <DigitalIoPanel
-          kind="do" values={state?.do ?? null} muted={muted} count={io.do}
-          doChannels={channels?.do} diValues={state?.di ?? null} control={outputControl}
-          interlocks={interlockViews}
-        />
-        <AnalogPanel kind="ai" values={state?.aiV ?? null} muted={muted} aoMinV={thresholds.aoMinV} aoMaxV={thresholds.aoMaxV} aiChannels={channels?.ai} />
-        <AnalogPanel kind="ao" values={state?.aoV ?? null} muted={muted} aoMinV={thresholds.aoMinV} aoMaxV={thresholds.aoMaxV} />
+        {sections.di && <DigitalIoPanel kind="di" values={state?.di ?? null} muted={muted} count={io.di} diChannels={channels?.di} />}
+        {sections.do && (
+          <DigitalIoPanel
+            kind="do" values={state?.do ?? null} muted={muted} count={io.do}
+            doChannels={channels?.do} diValues={sections.doFeedback ? state?.di ?? null : null} control={outputControl}
+            interlocks={interlockViews}
+          />
+        )}
+        {sections.ai && (
+          <AnalogPanel kind="ai" values={state?.aiV ?? null} muted={muted} count={io.ai} aoMinV={thresholds.aoMinV} aoMaxV={thresholds.aoMaxV} aiChannels={channels?.ai} />
+        )}
+        {sections.ao && <AnalogPanel kind="ao" values={state?.aoV ?? null} muted={muted} count={io.ao} aoMinV={thresholds.aoMinV} aoMaxV={thresholds.aoMaxV} />}
       </div>
 
-      {/* ── Trends ──────────────────────────────────────────────────────── */}
+      {/* ── Trends (AI only) ────────────────────────────────────────────── */}
+      {sections.aiTrends && (
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
         <div className="xl:col-span-2 min-w-0">
           <AiHistoryChart
@@ -405,14 +413,19 @@ function ControllerDetail({ id }: { id: string }) {
           <AiLiveTrend points={livePoints} series={trendSeries} />
         </div>
       </div>
+      )}
 
-      <DioHistoryStrip
-        samples={history?.samples ?? []}
-        rangeStart={history?.rangeStart ?? 0}
-        rangeEnd={history?.rangeEnd ?? 0}
-        loading={!!history?.loading}
-        error={history?.error?.message ?? null}
-      />
+      {sections.dioHistory && (
+        <DioHistoryStrip
+          samples={history?.samples ?? []}
+          rangeStart={history?.rangeStart ?? 0}
+          rangeEnd={history?.rangeEnd ?? 0}
+          loading={!!history?.loading}
+          error={history?.error?.message ?? null}
+          diCount={io.di}
+          doCount={io.do}
+        />
+      )}
 
       {/* ── Diagnostics & identity ──────────────────────────────────────── */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

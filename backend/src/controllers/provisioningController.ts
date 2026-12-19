@@ -40,7 +40,7 @@ import {
 } from '../services/provisioning';
 import { recordPendingDevice } from './pendingInboxController';
 import {
-  ASSET_ID_REGEX, CONTROLLER_MODELS, ackTopic, commandTopic, ioConfigForModel, isValidImei, normalizeAssetId, stateTopic,
+  ASSET_ID_REGEX, CONTROLLER_MODELS, ackTopic, commandTopic, ioForProfile, isValidImei, normalizeAssetId, stateTopic,
 } from '../services/controllerProtocol';
 import { generateControllerId, generateMqttPassword, hashSecret } from '../services/controllerCredentials';
 import { controllerService } from '../services/controllerService';
@@ -544,7 +544,7 @@ export async function bulkImportControllers(req: Request, res: Response) {
             name: d.name, protocol: 'gsm', status: 'provisioning', owner: req.user._id, tags: [],
             gsm: { imei: d.imei },
             controller: {
-              controllerId: generateControllerId(), model, assetId: d.assetId, io: ioConfigForModel(model), rejectedTelemetryCount: 0,
+              controllerId: generateControllerId(), model, assetId: d.assetId, io: ioForProfile(d.bp, model), rejectedTelemetryCount: 0,
               registration: {
                 communicationType: '4G', siteName: d.st?.name ?? 'Unassigned', registeredBy: req.user._id, registeredAt: now,
                 ...(d.proj ? { projectId: d.proj._id, project: d.proj.name } : {}),

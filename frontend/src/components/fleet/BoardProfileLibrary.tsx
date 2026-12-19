@@ -11,8 +11,11 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { AlertTriangle, Archive, CircuitBoard, Copy, FileCode2, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Star, Trash2, X } from 'lucide-react';
 import {
-  BoardPins, BoardProfileView, HW_REVISION_PATTERN, PROFILE_CODE_PATTERN, PinIssue, TEMPLATE_PINS, issuesByField, pickProfile, shortHash, templatePinsFor, validatePins,
+  BoardPins, BoardProfileView, HW_REVISION_PATTERN, PROFILE_CODE_PATTERN, PinIssue, TEMPLATE_PINS, ioCountsOfPins, issuesByField, pickProfile, shortHash, templatePinsFor, validatePins,
 } from '@/lib/boardProfiles';
+import { IO_KINDS, ioSummary } from '@/lib/controllerChannels';
+import type { IoKind } from '@/lib/controllerChannels';
+import { IO_PRESETS, addIoChannel, detectIoPreset, pinsForPreset, removeIoChannel } from '@/lib/firmwareTemplates';
 import {
   DEFAULT_MCU, DEFAULT_MODEM, MCU_CATALOG, MCU_IDS, MODEM_CATALOG, MODEM_IDS, parsePin, pinLabel,
 } from '@/lib/hardwareCatalog';
@@ -50,11 +53,46 @@ function PinEditor({ pins, setPins, readOnly, mcu, modem }: { pins: BoardPins; s
   const byField = useMemo(() => issuesByField([...v.errors]), [v]);
   const set = (fn: (p: BoardPins) => void) => { const next = clonePins(pins); fn(next); setPins(next); };
   const row = 'grid grid-cols-[3.2rem_5rem_1fr] items-center gap-2';
+  const counts = ioCountsOfPins(pins);
+  const preset = detectIoPreset(counts, mcu);
+  const [addError, setAddError] = useState<string | null>(null);
+  const add = (kind: IoKind) => {
+    const next = addIoChannel(pins, kind, mcu);
+    if (!next) { setAddError(`No free ${spec.name} pin left for another ${kind.toUpperCase()} channel (or the ${kind.toUpperCase()} limit is reached).`); return; }
+    setAddError(null);
+    setPins(next);
+  };
+  const remove = (kind: IoKind) => { setAddError(null); setPins(removeIoChannel(pins, kind)); };
+  const groupHead = (kind: IoKind, title: string) => (
+    <legend className="px-1 text-xs font-semibold flex items-center gap-2">
+      <span>{title} ({counts[kind]})</span>
+      {!readOnly && (
+        <span className="inline-flex gap-1">
+          <button type="button" className={btn} aria-label={`Add ${kind.toUpperCase()} channel`} onClick={() => add(kind)}>+</button>
+          <button type="button" className={btn} aria-label={`Remove last ${kind.toUpperCase()} channel`} disabled={counts[kind] === 0} onClick={() => remove(kind)}>−</button>
+        </span>
+      )}
+    </legend>
+  );
+  const none = (kind: IoKind) => counts[kind] === 0 && <p className="text-[11px] text-muted-foreground">No {kind.toUpperCase()} channels.</p>;
   return (
     <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2" data-testid="io-preset-row">
+        <span className="text-xs font-semibold">I/O profile</span>
+        {IO_PRESETS.map((p) => (
+          <button
+            key={p.id} type="button" title={p.hint} disabled={readOnly} aria-pressed={preset === p.id}
+            className={`${btn} ${preset === p.id ? 'border-brand-500/60 bg-brand-500/10 font-semibold' : ''}`}
+            onClick={() => { setAddError(null); setPins(pinsForPreset(p.id, mcu, pins)); }}
+          >{p.label}</button>
+        ))}
+        <span className="ml-auto rounded-full border border-border/50 px-2 py-0.5 text-[11px] font-mono tabular-nums" data-testid="io-summary-pill">{ioSummary(counts)}</span>
+      </div>
+      {addError && <p role="status" className="text-[11px] text-amber-700 dark:text-amber-400">{addError}</p>}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <fieldset className="rounded-xl border border-border/40 p-3 space-y-1.5" disabled={readOnly}>
-          <legend className="px-1 text-xs font-semibold">Digital inputs</legend>
+          {groupHead('di', 'Digital inputs')}
+          {none('di')}
           {pins.di.map((p, i) => (
             <div key={p.channel} className={row}>
               <span className="text-xs font-semibold text-muted-foreground">{p.channel}</span>
@@ -70,7 +108,8 @@ function PinEditor({ pins, setPins, readOnly, mcu, modem }: { pins: BoardPins; s
           ))}
         </fieldset>
         <fieldset className="rounded-xl border border-border/40 p-3 space-y-1.5" disabled={readOnly}>
-          <legend className="px-1 text-xs font-semibold">Digital outputs</legend>
+          {groupHead('do', 'Digital outputs')}
+          {none('do')}
           {pins.do.map((p, i) => (
             <div key={p.channel} className={row}>
               <span className="text-xs font-semibold text-muted-foreground">{p.channel}</span>
@@ -80,7 +119,8 @@ function PinEditor({ pins, setPins, readOnly, mcu, modem }: { pins: BoardPins; s
           ))}
         </fieldset>
         <fieldset className="rounded-xl border border-border/40 p-3 space-y-1.5" disabled={readOnly}>
-          <legend className="px-1 text-xs font-semibold">Analog inputs / outputs</legend>
+          {groupHead('ai', 'Analog inputs')}
+          {none('ai')}
           {pins.ai.map((p, i) => (
             <div key={p.channel} className={row}>
               <span className="text-xs font-semibold text-muted-foreground">{p.channel}</span>
@@ -88,6 +128,10 @@ function PinEditor({ pins, setPins, readOnly, mcu, modem }: { pins: BoardPins; s
               <span className="text-[11px]">ADC</span>
             </div>
           ))}
+        </fieldset>
+        <fieldset className="rounded-xl border border-border/40 p-3 space-y-1.5" disabled={readOnly}>
+          {groupHead('ao', 'Analog outputs')}
+          {none('ao')}
           {pins.ao.map((p, i) => (
             <div key={p.channel} className={row}>
               <span className="text-xs font-semibold text-muted-foreground">{p.channel}</span>
@@ -274,7 +318,8 @@ export function BoardProfileLibrary({ canManage }: { canManage: boolean }) {
                   </p>
                   <p className="text-[11px] text-muted-foreground mt-0.5">
                     Pinout <span className="font-mono text-foreground" title={p.pinoutHash}>{shortHash(p.pinoutHash)}</span>
-                    {' · '}DI {p.pins.di.map((x) => pinLabel(p.mcu, x.gpio)).join('/')} · DO {p.pins.do.map((x) => pinLabel(p.mcu, x.gpio)).join('/')} · AI {p.pins.ai.map((x) => pinLabel(p.mcu, x.gpio)).join('/')} · AO {p.pins.ao.map((x) => pinLabel(p.mcu, x.gpio)).join('/')} · UART {pinLabel(p.mcu, p.pins.modem.rxGpio)}/{pinLabel(p.mcu, p.pins.modem.txGpio)}
+                    {' · '}<span data-testid="profile-io-summary">{ioSummary(ioCountsOfPins(p.pins))}</span>
+                    {IO_KINDS.filter((k) => p.pins[k].length > 0).map((k) => ` · ${k.toUpperCase()} ${p.pins[k].map((x) => pinLabel(p.mcu, x.gpio)).join('/')}`).join('')} · UART {pinLabel(p.mcu, p.pins.modem.rxGpio)}/{pinLabel(p.mcu, p.pins.modem.txGpio)}
                     {' · '}{p.controllers ?? 0} controller{p.controllers === 1 ? '' : 's'}
                   </p>
                   {p.warnings.length > 0 && <p className="text-[11px] text-amber-700 dark:text-amber-400">{p.warnings.length} warning{p.warnings.length === 1 ? '' : 's'}: {p.warnings[0].message}</p>}

@@ -34,7 +34,8 @@ describe('pin validation (mirrors the backend)', () => {
     assert.ok(codes((p) => { p.ai[0].gpio = 18; }).includes('GPIO_DUPLICATE'));
     assert.ok(codes((p) => { p.ao[0].gpio = 27; }).includes('AO_REQUIRES_DAC'));
     assert.ok(codes((p) => { p.di[3].pulldown = true; }).includes('NO_INTERNAL_PULL'));
-    assert.ok(codes((p) => { p.do.pop(); }).includes('CHANNEL_COUNT'));
+    assert.ok(!codes((p) => { p.do.pop(); }).includes('CHANNEL_COUNT'), '0..N channels per type');
+    assert.ok(codes((p) => { p.ao.push({ channel: 'AO3', gpio: 26 }); }).includes('CHANNEL_COUNT'));
     assert.ok(codes((p) => { p.di[0].gpio = Number.NaN; }).includes('GPIO_INVALID'));
     const strap = pins(); strap.do[0].gpio = 2;
     assert.equal(validatePins(strap).warnings[0].code, 'GPIO_STRAPPING');

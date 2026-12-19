@@ -93,6 +93,11 @@ export function ChannelConfigDialog({ deviceId, controllerName, channels, counts
           </button>
         </div>
 
+        {counts.di + counts.do + counts.ai === 0 && (
+          <p className="text-sm text-muted-foreground">This controller has no DI, DO or AI channels to configure.</p>
+        )}
+
+        {counts.di > 0 && (
         <section aria-label="Digital inputs" className="space-y-2">
           <h3 className="text-sm font-semibold">Digital inputs</h3>
           {form.di.map((c, i) => (
@@ -122,24 +127,30 @@ export function ChannelConfigDialog({ deviceId, controllerName, channels, counts
             </div>
           ))}
         </section>
+        )}
 
+        {counts.do > 0 && (
         <section aria-label="Digital outputs" className="space-y-2">
           <h3 className="text-sm font-semibold">Digital outputs</h3>
-          <p className="text-[11px] text-muted-foreground">The feedback input is the DI wired to the equipment&apos;s run/open contact. Equipment is shown as running only when that DI is HIGH.</p>
+          {counts.di > 0 && <p className="text-[11px] text-muted-foreground">The feedback input is the DI wired to the equipment&apos;s run/open contact. Equipment is shown as running only when that DI is HIGH.</p>}
           {form.do.map((c, i) => (
-            <div key={i} className="grid grid-cols-[3rem_1fr] sm:grid-cols-[3rem_2fr_1fr] gap-2 items-end">
+            <div key={i} className={counts.di > 0 ? 'grid grid-cols-[3rem_1fr] sm:grid-cols-[3rem_2fr_1fr] gap-2 items-end' : 'grid grid-cols-[3rem_1fr] gap-2 items-end'}>
               <span className="text-xs font-semibold text-muted-foreground pb-2">DO{i + 1}</span>
               <Field label="Tag" error={shown[`do.${i}.tag`]}><input className={inputCls} value={c.tag} placeholder="e.g. Pump Start" onChange={(e) => set('do', i, 'tag', e.target.value)} aria-invalid={!!shown[`do.${i}.tag`]} /></Field>
+              {counts.di > 0 ? (
               <Field label="Feedback input" error={shown[`do.${i}.feedbackDi`]}>
                 <select className={inputCls} value={c.feedbackDi} onChange={(e) => set('do', i, 'feedbackDi', e.target.value)}>
                   <option value="">None</option>
                   {Array.from({ length: counts.di }, (_, k) => <option key={k} value={String(k + 1)}>DI{k + 1}{form.di[k]?.tag.trim() ? ` — ${form.di[k].tag.trim()}` : ''}</option>)}
                 </select>
               </Field>
+              ) : null}
             </div>
           ))}
         </section>
+        )}
 
+        {counts.ai > 0 && (
         <section aria-label="Analog inputs" className="space-y-3">
           <h3 className="text-sm font-semibold">Analog inputs</h3>
           <p className="text-[11px] text-muted-foreground">Scaling maps the terminal voltage linearly: input min → output min, input max → output max (e.g. 0.5–3.0 V → 0–10 bar). Leave all four empty to show volts.</p>
@@ -181,6 +192,7 @@ export function ChannelConfigDialog({ deviceId, controllerName, channels, counts
             </div>
           ))}
         </section>
+        )}
 
         {serverError && <p role="alert" className="text-sm text-red-700 dark:text-red-400">{serverError}</p>}
 

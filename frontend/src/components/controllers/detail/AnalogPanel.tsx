@@ -16,13 +16,15 @@ interface Props {
   aoMaxV: number;
   /** AI tag / unit / scaling (display only). */
   aiChannels?: AiChannel[];
+  /** Channels of this type on the controller (its I/O counts; default 2). */
+  count?: number;
 }
 
 /**
  * READ-ONLY analog display. AI: engineering value when scaling is configured (raw terminal volts
  * shown underneath), otherwise terminal volts. AO: reported volts with a 0–3.3 V range bar.
  */
-function AnalogPanelImpl({ kind, values, muted, aoMinV, aoMaxV, aiChannels }: Props) {
+function AnalogPanelImpl({ kind, values, muted, aoMinV, aoMaxV, aiChannels, count = 2 }: Props) {
   const isOutput = kind === 'ao';
   const prefix = isOutput ? 'AO' : 'AI';
   const anyScaled = !isOutput && (aiChannels ?? []).some((c) => hasScaling(c));
@@ -48,7 +50,7 @@ function AnalogPanelImpl({ kind, values, muted, aoMinV, aoMaxV, aiChannels }: Pr
       }
     >
       <ul className={`grid grid-cols-1 sm:grid-cols-2 gap-3 select-none ${muted ? 'opacity-60 saturate-50' : ''}`}>
-        {[0, 1].map((i) => {
+        {Array.from({ length: Math.max(0, count) }, (_, i) => {
           const raw = values?.[i];
           if (isOutput) {
             const text = formatVolts(raw, 2);

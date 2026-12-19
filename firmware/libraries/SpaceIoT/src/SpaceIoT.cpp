@@ -221,7 +221,11 @@ int SpaceIoTClient::connect() {
 
 int SpaceIoTClient::publishState(const SpaceIoTIoState& io, uint32_t uptimeS) {
   if (!modem_.mqttConnected()) return SPACEIOT_ERR_NOT_CONNECTED;
-  char json[200];
+#if defined(__AVR__)
+  char json[224];   // 8 DI + 8 DO + 6 AI + 2 AO at most (SPACEIOT_*_MAX on AVR)
+#else
+  char json[384];   // 16 DI + 16 DO + 8 AI + 2 AO
+#endif
   size_t n = formatState(json, sizeof(json), io, uptimeS, settings_ ? settings_->firmwareVersion : "", rssiDbm_);
   if (!n) return SPACEIOT_ERR_OVERFLOW;
   char t[48];
@@ -277,19 +281,23 @@ void SpaceIoTClient::handleCommand(const char* payload, size_t len) {
   for (uint8_t i = 0; i < SPACEIOT_RECENT_IDS; ++i) {
     if (recent_[i] == h) { queueAck(id, true, "duplicate"); return; }  // never applied twice
   }
-  char ch[4];
+  char ch[5];
   float v = 0;
   if (!jsonNumber(payload, "v", &v)) { queueAck(id, false, "bad_value"); return; }
-  if (!jsonString(payload, "ch", ch, sizeof(ch)) || strlen(ch) != 3) { queueAck(id, false, "bad_channel"); return; }
+  const size_t chLen = jsonString(payload, "ch", ch, sizeof(ch)) ? strlen(ch) : 0;
+  // "DO1".."DO16" / "AO1".."AO2" (no leading zero); the board refuses a channel it does not have.
+  uint8_t number = 0;
+  if (chLen == 3 && ch[2] >= '1' && ch[2] <= '9') number = (uint8_t)(ch[2] - '0');
+  else if (chLen == 4 && ch[2] >= '1' && ch[2] <= '9' && ch[3] >= '0' && ch[3] <= '9') number = (uint8_t)((ch[2] - '0') * 10 + (ch[3] - '0'));
   char kind;
   uint8_t index;
-  if (ch[0] == 'D' && ch[1] == 'O' && ch[2] >= '1' && ch[2] <= '4') {
+  if (ch[0] == 'D' && ch[1] == 'O' && number >= 1 && number <= SPACEIOT_DO_MAX) {
     kind = 'D';
-    index = (uint8_t)(ch[2] - '1');
+    index = (uint8_t)(number - 1);
     if (v != 0.0f && v != 1.0f) { queueAck(id, false, "bad_value"); return; }
-  } else if (ch[0] == 'A' && ch[1] == 'O' && ch[2] >= '1' && ch[2] <= '2') {
+  } else if (ch[0] == 'A' && ch[1] == 'O' && number >= 1 && number <= SPACEIOT_AO_MAX) {
     kind = 'A';
-    index = (uint8_t)(ch[2] - '1');
+    index = (uint8_t)(number - 1);
     const float full = settings_ && settings_->aoFullScaleV > 0 ? settings_->aoFullScaleV : 3.3f;
     if (!(v >= 0.0f && v <= full)) { queueAck(id, false, "value_out_of_range"); return; }
   } else {
@@ -391,16 +399,24 @@ size_t SpaceIoTClient::formatFixed(char* out, size_t cap, float value, uint8_t d
   return wr.ok ? wr.len : 0;
 }
 
+static uint8_t capCount(uint8_t n, uint8_t max) { return n > max ? max : n; }
+
 size_t SpaceIoTClient::formatState(char* out, size_t cap, const SpaceIoTIoState& io, uint32_t uptimeS, const char* fw, int16_t rssiDbm) {
+  // All counts 0 = an initializer for the original 4 DI / 4 DO / 2 AI / 2 AO layout.
+  const bool legacy = !io.diCount && !io.doCount && !io.aiCount && !io.aoCount;
+  const uint8_t nDi = legacy ? 4 : capCount(io.diCount, SPACEIOT_DI_MAX);
+  const uint8_t nDo = legacy ? 4 : capCount(io.doCount, SPACEIOT_DO_MAX);
+  const uint8_t nAi = legacy ? 2 : capCount(io.aiCount, SPACEIOT_AI_MAX);
+  const uint8_t nAo = legacy ? 2 : capCount(io.aoCount, SPACEIOT_AO_MAX);
   Writer w(out, cap);
   w.p(F("{\"di\":["));
-  for (uint8_t i = 0; i < 4; ++i) { if (i) w.s(","); w.s(io.di[i] ? "1" : "0"); }
+  for (uint8_t i = 0; i < nDi; ++i) { if (i) w.s(","); w.s(io.di[i] ? "1" : "0"); }
   w.p(F("],\"do\":["));
-  for (uint8_t i = 0; i < 4; ++i) { if (i) w.s(","); w.s(io.dout[i] ? "1" : "0"); }
+  for (uint8_t i = 0; i < nDo; ++i) { if (i) w.s(","); w.s(io.dout[i] ? "1" : "0"); }
   w.p(F("],\"ai_v\":["));
-  for (uint8_t i = 0; i < 2; ++i) { if (i) w.s(","); w.f(io.aiV[i], 3); }
+  for (uint8_t i = 0; i < nAi; ++i) { if (i) w.s(","); w.f(io.aiV[i], 3); }
   w.p(F("],\"ao_v\":["));
-  for (uint8_t i = 0; i < 2; ++i) { if (i) w.s(","); w.f(io.aoV[i], 2); }
+  for (uint8_t i = 0; i < nAo; ++i) { if (i) w.s(","); w.f(io.aoV[i], 2); }
   w.p(F("],\"uptime_s\":")).u(uptimeS).p(F(",\"fw\":\"")).s(fw && jsonSafe(fw) ? fw : "").p(F("\",\"proto\":")).u(SPACEIOT_PROTO_VERSION);
   if (rssiDbm <= -51 && rssiDbm >= -113) w.p(F(",\"csq\":")).u((uint32_t)((rssiDbm + 113) / 2)).p(F(",\"rssi_dbm\":")).i(rssiDbm);
   w.s("}");

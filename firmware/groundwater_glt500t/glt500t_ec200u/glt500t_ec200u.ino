@@ -43,7 +43,7 @@
 
 // Cellular
 #ifndef CELL_APN
-#define CELL_APN            ""          // e.g. jionet, airtelgprs.com, www
+#define CELL_APN            "YOUR_SIM_APN"          // e.g. jionet, airtelgprs.com, www
 #endif
 #ifndef CELL_APN_USER
 #define CELL_APN_USER       ""                      // usually empty

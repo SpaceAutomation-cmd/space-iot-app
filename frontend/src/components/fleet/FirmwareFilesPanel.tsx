@@ -14,6 +14,8 @@ import type { CodeToken, TokenKind } from '@/lib/boardProfiles';
 import { generateSketch, sketchDownload, sketchFilename, sketchName } from '@/lib/firmwareTemplates';
 import type { FirmwareProfile } from '@/lib/firmwareTemplates';
 import { modemSpec } from '@/lib/hardwareCatalog';
+import { ioCountsOfPins } from '@/lib/boardProfiles';
+import { ioSummary } from '@/lib/controllerChannels';
 import { ConfigHCard } from './ConfigHCard';
 
 const TOKEN_CLS: Record<TokenKind, string> = {
@@ -90,6 +92,7 @@ export function FirmwareFilesPanel({ input, profile, controllerId }: { input: Co
           ? <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-800 dark:text-sky-300" data-testid="default-pinout-badge"><Info className="w-3 h-3" aria-hidden="true" /> {profile.name}</span>
           : <span className="px-2 py-0.5 rounded-full border border-border/60">Board {profile.code} {profile.hardwareRevision}</span>}
         <span className="px-2 py-0.5 rounded-full border border-border/60" data-testid="driver-badge">SpaceIoT {modem.vendor} driver</span>
+        <span className="px-2 py-0.5 rounded-full border border-border/60 font-mono" data-testid="io-badge">{ioSummary(ioCountsOfPins(profile.pins))}</span>
       </div>
       {profile.synthetic && (
         <p className="text-[11px] text-muted-foreground">
@@ -99,7 +102,7 @@ export function FirmwareFilesPanel({ input, profile, controllerId }: { input: Co
       )}
       {profile.errors.length > 0 && (
         <ul role="alert" className="rounded-xl border border-red-500/30 bg-red-500/5 px-3 py-2 text-[11px] text-red-800 dark:text-red-300 space-y-0.5">
-          <li>The {profile.mcu} has too few suitable pins for 4 DI / 4 DO / 2 AI / 2 AO: design a custom board profile (e.g. with an I/O expander).</li>
+          <li>This pin map does not pass the {profile.mcu} pin rules: fix it in the Board Pinout Library (or choose a smaller I/O mix).</li>
           {profile.errors.map((e, i) => <li key={i}><span className="font-mono">{e.path}</span>: {e.message}</li>)}
         </ul>
       )}

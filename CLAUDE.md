@@ -175,6 +175,12 @@ ALLOW_LOCALHOST_API_FALLBACK  # 'true' only for local/isolated test builds
 
 ---
 
+## Large files
+
+- Never read `frontend/public/ground-monitoring/index.html` whole. Search it (Grep), or read only the line ranges you need (Read with `offset`/`limit`).
+
+---
+
 ## Deployment
 
 - **Frontend** → Vercel. Root directory in Vercel dashboard must be `frontend`. API calls proxied via `frontend/vercel.json` rewrites.

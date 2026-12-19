@@ -15,7 +15,7 @@ const raw = [
   { id: 'dry-run-1', target: 'DO1', action: 'ON', type: 'INTERLOCK', condition: { source: 'AI', channel: 'AI1', operator: '<', value: 15 }, reason: 'Dry-run protection: tank level below 15%', enabled: true },
   { id: 'valve-2', target: 'DO2', action: 'ON', type: 'PERMISSIVE', condition: { source: 'DI', channel: 'DI3', state: 'HIGH' }, reason: 'Discharge valve must be open', enabled: true },
   { id: 'crit-3', target: 'DO1', action: 'BOTH', condition: { source: 'CRITICAL_ALARM' }, reason: 'Hold on critical alarm', enabled: false },
-  { id: 'bad', target: 'DO9', action: 'ON', condition: { source: 'AI', channel: 'AI1', operator: '<', value: 1 }, reason: 'x' },
+  { id: 'bad', target: 'DO17', action: 'ON', condition: { source: 'AI', channel: 'AI1', operator: '<', value: 1 }, reason: 'x' },
   { id: 'bad2', target: 'DO1', action: 'ON', condition: { source: 'AI', channel: 'AI1', operator: '==', value: 1 }, reason: 'x' },
 ];
 const rules = il.pickInterlocks(raw);
@@ -105,7 +105,7 @@ describe('interlock editor and roles', () => {
     for (const r of ['engineer', 'admin', 'super_admin']) assert.equal(il.canConfigureInterlocks(r), true, r);
     for (const r of ['supervisor', 'ews', 'ows', 'operator', 'viewer', null]) assert.equal(il.canConfigureInterlocks(r), false, String(r));
     const page = src('../src/app/scada/controllers/[id]/page.tsx');
-    assert.match(page, /\{canEditInterlocks && \(\s*<button/);
+    assert.match(page, /\{canEditInterlocks && sections\.do && \(\s*<button/);
     assert.match(page, /\{interlocksOpen && canEditInterlocks && \(/);
   });
 });

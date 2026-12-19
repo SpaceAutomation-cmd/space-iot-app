@@ -24,10 +24,10 @@ import { NetworkDevice } from '../models/NetworkDevice';
 import { ControllerCommand, IControllerCommand, OPEN_COMMAND_STATUSES, CommandFailureReason } from '../models/ControllerCommand';
 import { ControllerTelemetry } from '../models/ControllerTelemetry';
 import {
-  ControllerCellular, ControllerChannels, ControllerLinkState, ControllerState, cellularFrom,
+  ControllerCellular, ControllerChannels, ControllerIoConfig, ControllerLinkState, ControllerState, cellularFrom,
   COMMAND_TIMEOUT_MS, SNAPSHOT_PERSIST_INTERVAL_MS, HISTORY_MIN_CHANGE_GAP_MS,
   commandTopic, computeLinkState, controllerRoom, detectReboot, genericStatusFor, isOfflineWill,
-  historySampleReason, observedValue, parseControllerTopic, parseTelemetry, stateChanged,
+  historySampleReason, observedValue, parseControllerTopic, parseTelemetry, stateChanged, effectiveIo,
   telemetryConfirmsCommand, validateCommand,
   PRESENCE_EMIT_MIN_GAP_MS, PRESENCE_LOG_MIN_GAP_MS, PRESENCE_LOOKUPS_PER_MINUTE, PRESENCE_PERSIST_MIN_GAP_MS,
   TELEMETRY_BURST, TELEMETRY_RATE_PER_S, buildCommandPayload, parseCommandAck,
@@ -130,6 +130,8 @@ interface LiveEntry {
   owner?: string;
   name?: string;
   channels?: ControllerChannels;
+  /** The controller's I/O counts (controller.io, or the model's for older controllers). */
+  io: ControllerIoConfig;
   lastTelemetryAt?: number;
   /** When the broker delivered the controller's last will ("offline", FW-04); memory only. */
   offlineWillAt?: number;
@@ -280,6 +282,7 @@ export class ControllerService implements PresenceSink {
       ...(doc.owner ? { owner: String(doc.owner) } : {}),
       ...(typeof doc.name === 'string' ? { name: doc.name } : {}),
       ...(c.channels ? { channels: JSON.parse(JSON.stringify(c.channels)) } : {}),
+      io: effectiveIo(c),
       lastTelemetryAt,
       lastUptimeS: c.lastUptimeS,
       state: c.state?.di ? { di: [...c.state.di], do: [...c.state.do], aiV: [...c.state.aiV], aoV: [...c.state.aoV], uptimeS: c.state.uptimeS } : undefined,
@@ -359,7 +362,7 @@ export class ControllerService implements PresenceSink {
       await this.ingestOfflineWill(entry, now);
       return;
     }
-    const parsed = parseTelemetry(payload);
+    const parsed = parseTelemetry(payload, entry.io);
     if (!parsed.ok) {
       await this.recordRejection(entry, parsed.reason, now);
       return;
@@ -890,8 +893,8 @@ export class ControllerService implements PresenceSink {
     if (!commandsEnabled()) {
       throw new ControllerServiceError(503, 'COMMANDS_DISABLED', 'Controller commands are disabled on this server');
     }
-    const validated = validateCommand({ channel: params.channel, value: params.value });
-    if (!validated.ok) throw new ControllerServiceError(400, 'INVALID_COMMAND', validated.error);
+    const validated = validateCommand({ channel: params.channel, value: params.value }, effectiveIo(params.device?.controller));
+    if (!validated.ok) throw new ControllerServiceError(400, validated.code ?? 'INVALID_COMMAND', validated.error);
     if (typeof params.clientRequestId !== 'string' || !CLIENT_REQUEST_ID_REGEX.test(params.clientRequestId)) {
       throw new ControllerServiceError(400, 'INVALID_REQUEST_ID', 'clientRequestId must be 8–64 characters [A-Za-z0-9-]');
     }

@@ -53,6 +53,11 @@
 #else
 #error "Generate config.h in SpaceIoT (Sketch Configuration card) or copy config.example.h to config.h (see docs/controllers-4g.md)."
 #endif
+// This sketch drives exactly 4 DI / 4 DO / 2 AI / 2 AO. A config.h generated for another I/O mix
+// (Only AI, Only DI, Only DO, custom) goes with the generated SpaceIoT library sketch instead.
+#if defined(SPACEIOT_DI_COUNT) && (SPACEIOT_DI_COUNT != 4 || SPACEIOT_DO_COUNT != 4 || SPACEIOT_AI_COUNT != 2 || SPACEIOT_AO_COUNT != 2)
+#error "config.h is for a board with another I/O mix: use the SpaceIoT starter sketch generated with it (Fleet > Firmware files)."
+#endif
 
 // FW-03: safe default when config.h (an older or hand-written one) does not set the fail-safe.
 // config.h may still set 0 deliberately (hold outputs on link loss); that choice is reported at

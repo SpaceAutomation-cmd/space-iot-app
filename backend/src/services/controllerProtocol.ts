@@ -105,6 +105,53 @@ export const CONTROLLER_MODEL_CATALOG: Readonly<Record<ControllerModel, Controll
 
 export const ioConfigForModel = (model: ControllerModel): ControllerIoConfig => ({ ...CONTROLLER_MODEL_CATALOG[model].io });
 
+// ─── Per-controller I/O counts (0-to-N) ───────────────────────────────────────
+// A controller built from a board profile with fewer (or more) channels than the model's
+// 4 DI / 4 DO / 2 AI / 2 AO stores its own counts in controller.io. Each type may be 0 (an
+// "Only AI" board has di = do = ao = 0) up to IO_LIMITS, with at least one channel in total.
+// Controllers registered before this (no controller.io) keep the model's counts.
+
+/** Upper bounds per type (same as the board profile pin lists and the SpaceIoT library). */
+export const IO_LIMITS: Readonly<ControllerIoConfig> = Object.freeze({ di: 16, do: 16, ai: 8, ao: 2 });
+export const IO_KINDS = ['di', 'do', 'ai', 'ao'] as const;
+export type IoKind = (typeof IO_KINDS)[number];
+
+/** Valid I/O counts (integers within IO_LIMITS, at least one channel), or null. */
+export function normalizeIoCounts(raw: unknown): ControllerIoConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const out = {} as ControllerIoConfig;
+  for (const k of IO_KINDS) {
+    const v = r[k];
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > IO_LIMITS[k]) return null;
+    out[k] = v;
+  }
+  return out.di + out.do + out.ai + out.ao >= 1 ? out : null;
+}
+
+/** I/O counts described by a board profile's pin map (one channel per pin entry). */
+export function ioCountsOfPins(pins: { di?: unknown[]; do?: unknown[]; ai?: unknown[]; ao?: unknown[] } | null | undefined): ControllerIoConfig {
+  const n = (v: unknown) => (Array.isArray(v) ? v.length : 0);
+  return { di: n(pins?.di), do: n(pins?.do), ai: n(pins?.ai), ao: n(pins?.ao) };
+}
+
+/** The counts a controller works with: its stored counts when valid, otherwise its model's. */
+export function effectiveIo(controller: { model?: unknown; io?: unknown } | null | undefined): ControllerIoConfig {
+  const stored = normalizeIoCounts(controller?.io);
+  if (stored) return stored;
+  const model = (CONTROLLER_MODELS as readonly string[]).includes(controller?.model as string) ? (controller!.model as ControllerModel) : CONTROLLER_MODELS[0];
+  return ioConfigForModel(model);
+}
+
+/** The counts of a controller built from this board profile (the model's when the profile has none). */
+export function ioForProfile(profile: { pins?: unknown } | null | undefined, model: ControllerModel = CONTROLLER_MODELS[0]): ControllerIoConfig {
+  return normalizeIoCounts(ioCountsOfPins(profile?.pins as Parameters<typeof ioCountsOfPins>[0])) ?? ioConfigForModel(model);
+}
+
+export const sameIo = (a: ControllerIoConfig, b: ControllerIoConfig): boolean => IO_KINDS.every((k) => a[k] === b[k]);
+/** "0 DI · 0 DO · 4 AI · 0 AO". */
+export const ioSummary = (io: ControllerIoConfig): string => IO_KINDS.map((k) => `${io[k]} ${k.toUpperCase()}`).join(' · ');
+
 // ─── Registration identifiers ─────────────────────────────────────────────────
 
 /**
@@ -219,7 +266,11 @@ export type TelemetryParseResult =
 
 const MAX_UPTIME_S = 10 * 365 * 24 * 3600;
 
+// A type the controller does not have (count 0) may be sent as [] or left out.
+const absentWhenEmpty = (value: unknown, count: number) => count === 0 && value === undefined;
+
 function parseBits(value: unknown, count: number, name: string): boolean[] | string {
+  if (absentWhenEmpty(value, count)) return [];
   if (!Array.isArray(value) || value.length !== count) return `${name} must be an array of ${count}`;
   const out: boolean[] = [];
   for (const v of value) {
@@ -231,6 +282,7 @@ function parseBits(value: unknown, count: number, name: string): boolean[] | str
 }
 
 function parseNumbers(value: unknown, count: number, name: string, min: number, max: number): number[] | string {
+  if (absentWhenEmpty(value, count)) return [];
   if (!Array.isArray(value) || value.length !== count) return `${name} must be an array of ${count}`;
   const out: number[] = [];
   for (const v of value) {
@@ -241,8 +293,14 @@ function parseNumbers(value: unknown, count: number, name: string, min: number, 
   return out;
 }
 
-/** Strictly validate a raw state payload from the firmware. Never throws. */
-export function parseTelemetry(raw: Buffer | string): TelemetryParseResult {
+/** The model's 4 DI / 4 DO / 2 AI / 2 AO, used when no per-controller counts are given. */
+export const DEFAULT_IO: Readonly<ControllerIoConfig> = Object.freeze({ di: DI_COUNT, do: DO_COUNT, ai: AI_COUNT, ao: AO_COUNT });
+
+/**
+ * Strictly validate a raw state payload from the firmware. Never throws. Each array must have
+ * exactly the controller's count (`io`, default 4/4/2/2); a type with count 0 may be [] or absent.
+ */
+export function parseTelemetry(raw: Buffer | string, io: ControllerIoConfig = DEFAULT_IO): TelemetryParseResult {
   const size = typeof raw === 'string' ? Buffer.byteLength(raw) : raw.length;
   if (size === 0) return { ok: false, reason: 'empty payload' };
   if (size > MAX_TELEMETRY_BYTES) return { ok: false, reason: 'payload too large' };
@@ -258,14 +316,14 @@ export function parseTelemetry(raw: Buffer | string): TelemetryParseResult {
   }
   const d = data as Record<string, unknown>;
 
-  const di = parseBits(d.di, DI_COUNT, 'di');
+  const di = parseBits(d.di, io.di, 'di');
   if (typeof di === 'string') return { ok: false, reason: di };
-  const dout = parseBits(d.do, DO_COUNT, 'do');
+  const dout = parseBits(d.do, io.do, 'do');
   if (typeof dout === 'string') return { ok: false, reason: dout };
   // AI range is a sanity bound only: firmware AI_TERMINAL_SCALE may scale beyond 0–3.3 V.
-  const aiV = parseNumbers(d.ai_v, AI_COUNT, 'ai_v', -1, 1000);
+  const aiV = parseNumbers(d.ai_v, io.ai, 'ai_v', -1, 1000);
   if (typeof aiV === 'string') return { ok: false, reason: aiV };
-  const aoV = parseNumbers(d.ao_v, AO_COUNT, 'ao_v', AO_MIN_V, AO_MAX_V + 0.05);
+  const aoV = parseNumbers(d.ao_v, io.ao, 'ao_v', AO_MIN_V, AO_MAX_V + 0.05);
   if (typeof aoV === 'string') return { ok: false, reason: aoV };
 
   const up = d.uptime_s;
@@ -390,8 +448,12 @@ export function parseCommandAck(raw: Buffer | string): AckParseResult {
 
 // ─── Commands ─────────────────────────────────────────────────────────────────
 
-export const COMMAND_CHANNELS = ['DO1', 'DO2', 'DO3', 'DO4', 'AO1', 'AO2'] as const;
-export type CommandChannel = (typeof COMMAND_CHANNELS)[number];
+/** Every channel a command may name (DO1–DO16, AO1–AO2); a controller accepts only its own. */
+export type CommandChannel = `DO${number}` | `AO${number}`;
+export const COMMAND_CHANNELS: readonly CommandChannel[] = Object.freeze([
+  ...Array.from({ length: IO_LIMITS.do }, (_, i) => `DO${i + 1}` as CommandChannel),
+  ...Array.from({ length: IO_LIMITS.ao }, (_, i) => `AO${i + 1}` as CommandChannel),
+]);
 
 export interface ValidatedCommand {
   channel: CommandChannel;
@@ -404,7 +466,8 @@ export interface ValidatedCommand {
 
 export type CommandValidationResult =
   | { ok: true; command: ValidatedCommand }
-  | { ok: false; error: string };
+  /** code: the controller has no outputs of the requested type (other errors: INVALID_COMMAND). */
+  | { ok: false; error: string; code?: 'NO_DIGITAL_OUTPUTS' | 'NO_ANALOG_OUTPUTS' };
 
 /** Value the ESP32 8-bit DAC will actually produce and report for a requested AO voltage. */
 export function quantizeAo(volts: number): number {
@@ -412,14 +475,35 @@ export function quantizeAo(volts: number): number {
   return (code / AO_DAC_STEPS) * AO_MAX_V;
 }
 
-/** Validate a command request. Strings, NaN, Infinity and out-of-range values are rejected (never clamped). */
-export function validateCommand(input: { channel?: unknown; value?: unknown }): CommandValidationResult {
+const range = (prefix: string, n: number) => (n === 1 ? `${prefix}1` : `${prefix}1–${prefix}${n}`);
+/** "DO1–DO4, AO1, AO2" for the outputs this controller has. */
+function outputChannelsText(io: ControllerIoConfig): string {
+  const parts: string[] = [];
+  if (io.do > 0) parts.push(range('DO', io.do));
+  for (let i = 1; i <= io.ao; i++) parts.push(`AO${i}`);
+  return parts.join(', ');
+}
+
+/**
+ * Validate a command request against the controller's outputs (`io`, default 4/4/2/2). Strings,
+ * NaN, Infinity, out-of-range values and channels the controller does not have are rejected
+ * (never clamped).
+ */
+export function validateCommand(input: { channel?: unknown; value?: unknown }, io: ControllerIoConfig = DEFAULT_IO): CommandValidationResult {
   const { channel, value } = input;
-  if (typeof channel !== 'string' || !(COMMAND_CHANNELS as readonly string[]).includes(channel)) {
-    return { ok: false, error: 'channel must be one of DO1–DO4, AO1, AO2' };
+  const m = typeof channel === 'string' ? /^(DO|AO)([1-9]\d?)$/.exec(channel) : null;
+  if (m && m[1] === 'DO' && io.do === 0) {
+    return { ok: false, code: 'NO_DIGITAL_OUTPUTS', error: 'this controller has no digital outputs' };
+  }
+  if (m && m[1] === 'AO' && io.ao === 0) {
+    return { ok: false, code: 'NO_ANALOG_OUTPUTS', error: 'this controller has no analog outputs' };
+  }
+  if (!m || Number(m[2]) > (m[1] === 'DO' ? io.do : io.ao)) {
+    const allowed = outputChannelsText(io);
+    return { ok: false, error: allowed ? `channel must be one of ${allowed}` : 'this controller has no outputs' };
   }
   const ch = channel as CommandChannel;
-  const index = Number(ch.slice(2)) - 1;
+  const index = Number(m[2]) - 1;
 
   if (ch.startsWith('DO')) {
     let bit: number;
@@ -477,9 +561,10 @@ export type SampleReason = 'interval' | 'change' | 'reboot';
 /** Has a DI/DO/AO output-relevant value changed? (AI noise alone is not a change.) */
 export function stateChanged(prev: ControllerState | undefined, next: ControllerState): boolean {
   if (!prev) return true;
-  for (let i = 0; i < DI_COUNT; i++) if (prev.di[i] !== next.di[i]) return true;
-  for (let i = 0; i < DO_COUNT; i++) if (prev.do[i] !== next.do[i]) return true;
-  for (let i = 0; i < AO_COUNT; i++) if (Math.abs(prev.aoV[i] - next.aoV[i]) > AO_CONFIRM_TOLERANCE_V) return true;
+  if (prev.di.length !== next.di.length || prev.do.length !== next.do.length || prev.aoV.length !== next.aoV.length) return true;
+  for (let i = 0; i < next.di.length; i++) if (prev.di[i] !== next.di[i]) return true;
+  for (let i = 0; i < next.do.length; i++) if (prev.do[i] !== next.do[i]) return true;
+  for (let i = 0; i < next.aoV.length; i++) if (Math.abs(prev.aoV[i] - next.aoV[i]) > AO_CONFIRM_TOLERANCE_V) return true;
   return false;
 }
 

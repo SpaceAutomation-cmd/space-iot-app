@@ -8,7 +8,7 @@
  * expected hash. The same canonical form is implemented in frontend lib/boardProfiles.ts.
  */
 import crypto from 'crypto';
-import { CHANNEL_COUNTS, DEFAULT_MCU, validatePinMap } from './hardwareCatalog';
+import { CHANNEL_COUNTS, CHANNEL_LIMITS, DEFAULT_MCU, validatePinMap } from './hardwareCatalog';
 
 export interface DigitalInPin { channel: string; gpio: number; activeLow?: boolean; pullup?: boolean; pulldown?: boolean }
 export interface DigitalOutPin { channel: string; gpio: number; activeLow?: boolean }
@@ -33,17 +33,20 @@ export const STRAPPING_GPIOS = [0, 2, 5, 12, 15];
 export interface PinIssue { path: string; code: string; message: string }
 export interface PinValidation { errors: PinIssue[]; warnings: PinIssue[] }
 /**
- * Channel counts are fixed by the telemetry protocol of the only controller model
- * (io-4di4do-2ai2ao: 4 DI, 4 DO, 2 AI, 2 AO) — a profile describes WHERE they are wired.
+ * A profile describes how many channels of each type the PCB has (0 to CHANNEL_LIMITS each, at
+ * least one in total) and WHERE they are wired. CHANNEL_COUNTS is the standard 4 DI / 4 DO /
+ * 2 AI / 2 AO mix of the seeded reference boards. A controller registered with a profile takes
+ * its I/O counts from the profile's pin lists (controllerProtocol ioCountsOfPins).
  */
-export { CHANNEL_COUNTS };
+export { CHANNEL_COUNTS, CHANNEL_LIMITS };
 
 /**
  * Hardware rules for the profile's MCU (services/hardwareCatalog.ts; ESP32 when omitted). Errors
  * block saving: reserved pins (ESP32 flash 6–11, AVR D0/D1 serial, STM32 USB/SWD …), non-existent
  * pins, a pin used twice, input-only pins on DO / AO / modem TX / PWRKEY, AO without a DAC/PWM pin,
  * AI without an ADC, unsupported internal pulls, a modem UART the MCU cannot use, bad channel names
- * or counts. Warnings (strapping pins …) are shown but allowed.
+ * or counts (more than CHANNEL_LIMITS of a type, or no channel at all). Warnings (strapping pins …)
+ * are shown but allowed.
  */
 export function validatePins(pins: BoardPins, mcu: unknown = DEFAULT_MCU): PinValidation {
   return validatePinMap(pins, mcu);

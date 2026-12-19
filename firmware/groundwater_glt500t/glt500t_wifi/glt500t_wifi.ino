@@ -34,19 +34,40 @@
 #include "glt500t_calibration.h"
 
 // ===================================== Configuration =====================================
-#define WIFI_SSID          "REPLACE_WITH_WIFI_SSID"
-#define WIFI_PASSWORD      "REPLACE_WITH_WIFI_PASSWORD"
+// Real values go in glt500t_secrets.h next to this file (git-ignored, see README): each #define
+// there overrides the placeholder below. Never commit a Wi-Fi password, broker password or site id.
+#if __has_include("glt500t_secrets.h")
+#include "glt500t_secrets.h"
+#endif
 
+#ifndef WIFI_SSID
+#define WIFI_SSID          "REPLACE_WITH_WIFI_SSID"
+#endif
+#ifndef WIFI_PASSWORD
+#define WIFI_PASSWORD      "REPLACE_WITH_WIFI_PASSWORD"
+#endif
+
+#ifndef MQTT_HOST
 #define MQTT_HOST          "REPLACE_WITH_MQTT_BROKER_HOST"   // e.g. <cluster>.s1.eu.hivemq.cloud
+#endif
 #define MQTT_PORT          8883                              // TLS only
+#ifndef MQTT_USERNAME
 #define MQTT_USERNAME      "REPLACE_WITH_MQTT_USERNAME"
+#endif
+#ifndef MQTT_PASSWORD
 #define MQTT_PASSWORD      "REPLACE_WITH_MQTT_PASSWORD"
+#endif
 #define TOPIC_PREFIX       "capuf/glt500t"                   // = backend GROUND_MQTT_TOPIC_PREFIX
+#ifndef SITE_ID
 #define SITE_ID            "REPLACE_WITH_SITE_ID"            // letters, digits, . _ - (max 64)
+#endif
 
 // Root CA that signed the broker's certificate (PEM). HiveMQ Cloud: the ISRG Root X1 certificate
 // from https://letsencrypt.org/certificates/ . The connection is refused if it does not match.
+// glt500t_secrets.h may #define MQTT_ROOT_CA as the PEM string literal instead.
+#ifndef MQTT_ROOT_CA
 static constexpr char MQTT_ROOT_CA[] = "REPLACE_WITH_BROKER_ROOT_CA_PEM";
+#endif
 
 #define FW_VERSION              "2.2.0-wifi"
 #define PUBLISH_INTERVAL_S      60
@@ -73,6 +94,9 @@ constexpr bool hasPlaceholder(const char *s) {
   return *s == '\0' ? false
     : (s[0] == 'R' && s[1] == 'E' && s[2] == 'P' && s[3] == 'L' && s[4] == 'A' && s[5] == 'C' && s[6] == 'E') || hasPlaceholder(s + 1);
 }
+// Placeholder guards: every real build stops here until glt500t_secrets.h (or the values above) are set.
+// Only the editor's IntelliSense (__INTELLISENSE__, never defined by the Arduino toolchain) skips them.
+#ifndef __INTELLISENSE__
 static_assert(!hasPlaceholder(WIFI_SSID), "set WIFI_SSID");
 static_assert(!hasPlaceholder(WIFI_PASSWORD), "set WIFI_PASSWORD");
 static_assert(!hasPlaceholder(MQTT_HOST), "set MQTT_HOST");
@@ -80,6 +104,7 @@ static_assert(!hasPlaceholder(MQTT_USERNAME), "set MQTT_USERNAME");
 static_assert(!hasPlaceholder(MQTT_PASSWORD), "set MQTT_PASSWORD");
 static_assert(!hasPlaceholder(SITE_ID), "set SITE_ID");
 static_assert(!hasPlaceholder(MQTT_ROOT_CA), "set MQTT_ROOT_CA (broker root certificate, PEM)");
+#endif
 static_assert(MQTT_PORT == 8883, "TLS only: MQTT_PORT must be 8883");
 static_assert(TEMP_SOURCE == TEMP_SOURCE_NONE || TEMP_V_HIGH > TEMP_V_LOW,
               "set TEMP_V_LOW/TEMP_C_LOW/TEMP_V_HIGH/TEMP_C_HIGH from the temperature sensor datasheet");

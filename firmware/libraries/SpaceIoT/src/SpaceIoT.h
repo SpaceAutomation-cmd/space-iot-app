@@ -9,9 +9,11 @@
 // SIM7600E-H / A7670E / A7672S, Fibocom L610, Neoway NL668 (see README.md, "Driver matrix").
 //
 // Wire protocol (same as firmware/spaceiot_4g_io_controller, protocol v2):
-//   publish   controllers/<CTRL_ID>/state  {"di":[4],"do":[4],"ai_v":[2],"ao_v":[2],"uptime_s":N,"fw":"..","proto":2[,"csq":N,"rssi_dbm":N]}
+//   publish   controllers/<CTRL_ID>/state  {"di":[N],"do":[N],"ai_v":[N],"ao_v":[N],"uptime_s":N,"fw":"..","proto":2[,"csq":N,"rssi_dbm":N]}
+//             (one value per channel of the board: 0–16 DI, 0–16 DO, 0–8 AI, 0–2 AO; an empty type is [])
 //   publish   controllers/<CTRL_ID>/ack    {"id":"<commandId>","st":"ok"|"rejected"[,"code":".."]}
-//   subscribe controllers/<CTRL_ID>/cmd    {"id":"<uuid>","ch":"DO1".."DO4"|"AO1"|"AO2","v":<number>}
+//   subscribe controllers/<CTRL_ID>/cmd    {"id":"<uuid>","ch":"DO1".."DO16"|"AO1"|"AO2","v":<number>}
+//             (the command handler refuses a channel the board does not have: "bad_channel")
 //   last will "offline" on controllers/<CTRL_ID>/state (QoS 0, not retained)
 // Zero-touch bootstrap: POST https://<host>/api/controllers/bootstrap with X-Provisioning-Token and
 // { imei, iccid, macAddress (only boards with a Wi-Fi MAC), boardProfileCode, hardwareRevision,
@@ -66,11 +68,30 @@ struct SpaceIoTSettings {
   float aoFullScaleV;
 };
 
+// Channel limits of the wire protocol (backend controllerProtocol IO_LIMITS). AVR boards keep
+// smaller arrays (RAM, and the telemetry JSON must fit the 224-byte AVR buffer).
+#if defined(__AVR__)
+#define SPACEIOT_DI_MAX 8
+#define SPACEIOT_DO_MAX 8
+#define SPACEIOT_AI_MAX 6
+#else
+#define SPACEIOT_DI_MAX 16
+#define SPACEIOT_DO_MAX 16
+#define SPACEIOT_AI_MAX 8
+#endif
+#define SPACEIOT_AO_MAX 2
+
+/**
+ * One telemetry sample. The counts say how many entries of each array are real channels (0 = the
+ * board has none of that type). All four counts 0 — an initializer written for the original
+ * 4 DI / 4 DO / 2 AI / 2 AO layout — means exactly that layout.
+ */
 struct SpaceIoTIoState {
-  uint8_t di[4];
-  uint8_t dout[4];
-  float aiV[2];
-  float aoV[2];
+  uint8_t di[SPACEIOT_DI_MAX];
+  uint8_t dout[SPACEIOT_DO_MAX];
+  float aiV[SPACEIOT_AI_MAX];
+  float aoV[SPACEIOT_AO_MAX];
+  uint8_t diCount, doCount, aiCount, aoCount;
 };
 
 /**

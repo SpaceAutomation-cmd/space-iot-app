@@ -1,6 +1,9 @@
-// SpaceIoT — the 4 DI / 4 DO / 2 AI / 2 AO board described by the generated config.h
-// (DI_PINS_INIT, DI_PULL_INIT, DI_ACTIVE_LOW_INIT, DO_PINS_INIT, DO_ACTIVE_LOW_INIT,
-// AI_PINS_INIT, AO_PINS_INIT, AI_TERMINAL_SCALE). Header-only: include it after config.h.
+// SpaceIoT — the board described by the generated config.h: 0 to N channels of each type
+// (SPACEIOT_DI_COUNT / SPACEIOT_DO_COUNT / SPACEIOT_AI_COUNT / SPACEIOT_AO_COUNT, at least one in
+// total) wired as DI_PINS_INIT, DI_PULL_INIT, DI_ACTIVE_LOW_INIT, DO_PINS_INIT, DO_ACTIVE_LOW_INIT,
+// AI_PINS_INIT, AO_PINS_INIT and scaled by AI_TERMINAL_SCALE. A type with count 0 has no pin list
+// (no zero-length arrays). A config.h without the counts is the original 4 DI / 4 DO / 2 AI / 2 AO.
+// Header-only: include it after config.h. Zero heap.
 //
 //   Safety: begin() drives every output to its OFF level before anything else runs; failsafe()
 //   does it again after a link loss longer than FAILSAFE_AFTER_S (0 = hold the last state).
@@ -8,8 +11,35 @@
 
 #include "SpaceIoT.h"
 
-#ifndef DI_PINS_INIT
+#if !defined(SPACEIOT_DI_COUNT) && !defined(DI_PINS_INIT)
 #error "SpaceIoTBoard.h: include the generated config.h first."
+#endif
+// A config.h generated before 0-to-N I/O: the 4 DI / 4 DO / 2 AI / 2 AO board.
+#ifndef SPACEIOT_DI_COUNT
+#define SPACEIOT_DI_COUNT 4
+#endif
+#ifndef SPACEIOT_DO_COUNT
+#define SPACEIOT_DO_COUNT 4
+#endif
+#ifndef SPACEIOT_AI_COUNT
+#define SPACEIOT_AI_COUNT 2
+#endif
+#ifndef SPACEIOT_AO_COUNT
+#define SPACEIOT_AO_COUNT 2
+#endif
+#if SPACEIOT_DI_COUNT < 0 || SPACEIOT_DO_COUNT < 0 || SPACEIOT_AI_COUNT < 0 || SPACEIOT_AO_COUNT < 0
+#error "SpaceIoTBoard.h: channel counts cannot be negative."
+#endif
+#if SPACEIOT_DI_COUNT + SPACEIOT_DO_COUNT + SPACEIOT_AI_COUNT + SPACEIOT_AO_COUNT < 1
+#error "SpaceIoTBoard.h: the board needs at least one I/O channel."
+#endif
+#if SPACEIOT_DI_COUNT > SPACEIOT_DI_MAX || SPACEIOT_DO_COUNT > SPACEIOT_DO_MAX || SPACEIOT_AI_COUNT > SPACEIOT_AI_MAX || SPACEIOT_AO_COUNT > SPACEIOT_AO_MAX
+#error "SpaceIoTBoard.h: more channels than this MCU's SpaceIoT limits (SPACEIOT_*_MAX in SpaceIoT.h)."
+#endif
+#if (SPACEIOT_DI_COUNT > 0 && (!defined(DI_PINS_INIT) || !defined(DI_PULL_INIT) || !defined(DI_ACTIVE_LOW_INIT))) || \
+    (SPACEIOT_DO_COUNT > 0 && (!defined(DO_PINS_INIT) || !defined(DO_ACTIVE_LOW_INIT))) || \
+    (SPACEIOT_AI_COUNT > 0 && !defined(AI_PINS_INIT)) || (SPACEIOT_AO_COUNT > 0 && !defined(AO_PINS_INIT))
+#error "SpaceIoTBoard.h: config.h is missing the pin list of a configured channel type; regenerate it."
 #endif
 
 #ifndef AO_FULL_SCALE_V
@@ -42,25 +72,41 @@ class SpaceIoTBoard {
  public:
   /** Outputs OFF first, then inputs. Call at the very top of setup(). */
   void begin() {
-    for (uint8_t i = 0; i < 4; ++i) { pinMode(kDo[i], OUTPUT); writeDo(i, false); }
-    for (uint8_t i = 0; i < 2; ++i) { pinMode(kAo[i], OUTPUT); writeAo(i, 0.0f); }
-    for (uint8_t i = 0; i < 4; ++i) {
+#if SPACEIOT_DO_COUNT > 0
+    for (uint8_t i = 0; i < SPACEIOT_DO_COUNT; ++i) { pinMode(kDo[i], OUTPUT); writeDo(i, false); }
+#endif
+#if SPACEIOT_AO_COUNT > 0
+    for (uint8_t i = 0; i < SPACEIOT_AO_COUNT; ++i) { pinMode(kAo[i], OUTPUT); writeAo(i, 0.0f); }
+#endif
+#if SPACEIOT_DI_COUNT > 0
+    for (uint8_t i = 0; i < SPACEIOT_DI_COUNT; ++i) {
 #if defined(INPUT_PULLDOWN)
       pinMode(kDi[i], kDiPull[i] == DI_PULL_UP ? INPUT_PULLUP : kDiPull[i] == DI_PULL_DOWN ? INPUT_PULLDOWN : INPUT);
 #else
       pinMode(kDi[i], kDiPull[i] == DI_PULL_UP ? INPUT_PULLUP : INPUT);  // no internal pull-down (validated in SpaceIoT)
 #endif
     }
+#endif
   }
 
-  void writeDo(uint8_t i, bool on) {
-    if (i >= 4) return;
+  /** Sets DO `i` (0-based); false when the board has no such output. */
+  bool writeDo(uint8_t i, bool on) {
+#if SPACEIOT_DO_COUNT > 0
+    if (i >= SPACEIOT_DO_COUNT) return false;
     digitalWrite(kDo[i], (on != (kDoActiveLow[i] != 0)) ? HIGH : LOW);
     state_.dout[i] = on ? 1 : 0;
+    return true;
+#else
+    (void)i;
+    (void)on;
+    return false;
+#endif
   }
 
-  void writeAo(uint8_t i, float volts) {
-    if (i >= 2) return;
+  /** Sets AO `i` (0-based) in volts (clamped to 0..AO_FULL_SCALE_V); false when there is no such output. */
+  bool writeAo(uint8_t i, float volts) {
+#if SPACEIOT_AO_COUNT > 0
+    if (i >= SPACEIOT_AO_COUNT) return false;
     if (!(volts >= 0.0f)) volts = 0.0f;
     if (volts > AO_FULL_SCALE_V) volts = AO_FULL_SCALE_V;
     const int code = (int)(volts / AO_FULL_SCALE_V * 255.0f + 0.5f);
@@ -70,17 +116,30 @@ class SpaceIoTBoard {
     analogWrite(kAo[i], code);         // PWM (or the RA4M1 / STM32F407 DAC through analogWrite)
 #endif
     state_.aoV[i] = code / 255.0f * AO_FULL_SCALE_V;
+    return true;
+#else
+    (void)i;
+    (void)volts;
+    return false;
+#endif
   }
 
   void allSafe() {
-    for (uint8_t i = 0; i < 4; ++i) writeDo(i, false);
-    for (uint8_t i = 0; i < 2; ++i) writeAo(i, 0.0f);
+#if SPACEIOT_DO_COUNT > 0
+    for (uint8_t i = 0; i < SPACEIOT_DO_COUNT; ++i) writeDo(i, false);
+#endif
+#if SPACEIOT_AO_COUNT > 0
+    for (uint8_t i = 0; i < SPACEIOT_AO_COUNT; ++i) writeAo(i, 0.0f);
+#endif
   }
 
   /** Reads DI and AI into the state that publishState() sends. */
   const SpaceIoTIoState& sample() {
-    for (uint8_t i = 0; i < 4; ++i) state_.di[i] = ((digitalRead(kDi[i]) == HIGH) != (kDiActiveLow[i] != 0)) ? 1 : 0;
-    for (uint8_t i = 0; i < 2; ++i) {
+#if SPACEIOT_DI_COUNT > 0
+    for (uint8_t i = 0; i < SPACEIOT_DI_COUNT; ++i) state_.di[i] = ((digitalRead(kDi[i]) == HIGH) != (kDiActiveLow[i] != 0)) ? 1 : 0;
+#endif
+#if SPACEIOT_AI_COUNT > 0
+    for (uint8_t i = 0; i < SPACEIOT_AI_COUNT; ++i) {
 #if defined(SPACEIOT_FAMILY_ESP32)
       const float v = analogReadMilliVolts(kAi[i]) / 1000.0f;
 #else
@@ -88,6 +147,7 @@ class SpaceIoTBoard {
 #endif
       state_.aiV[i] = v * AI_TERMINAL_SCALE[i];
     }
+#endif
     return state_;
   }
 
@@ -100,26 +160,33 @@ class SpaceIoTBoard {
     if ((uint32_t)(now - offlineSince_) >= (uint32_t)FAILSAFE_AFTER_S * 1000UL) { allSafe(); tripped_ = true; }
   }
 
-  /** SpaceIoTClient command handler: applies DO / AO. */
+  /** SpaceIoTClient command handler: applies DO / AO; a channel the board does not have is "bad_channel". */
   static bool apply(void* ctx, char kind, uint8_t index, float value, const char** reject) {
     SpaceIoTBoard* b = static_cast<SpaceIoTBoard*>(ctx);
-    if (kind == 'D') b->writeDo(index, value == 1.0f);
-    else if (kind == 'A') b->writeAo(index, value);
-    else { *reject = "bad_channel"; return false; }
-    return true;
+    const bool ok = kind == 'D' ? b->writeDo(index, value == 1.0f) : kind == 'A' ? b->writeAo(index, value) : false;
+    if (!ok) *reject = "bad_channel";
+    return ok;
   }
 
   const SpaceIoTIoState& state() const { return state_; }
 
  private:
-  const spaceiot_pin_t kDi[4] = DI_PINS_INIT;
-  const uint8_t kDiPull[4] = DI_PULL_INIT;
-  const uint8_t kDiActiveLow[4] = DI_ACTIVE_LOW_INIT;
-  const spaceiot_pin_t kDo[4] = DO_PINS_INIT;
-  const uint8_t kDoActiveLow[4] = DO_ACTIVE_LOW_INIT;
-  const spaceiot_pin_t kAi[2] = AI_PINS_INIT;
-  const spaceiot_pin_t kAo[2] = AO_PINS_INIT;
-  SpaceIoTIoState state_ = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0.0f, 0.0f}, {0.0f, 0.0f}};
+#if SPACEIOT_DI_COUNT > 0
+  const spaceiot_pin_t kDi[SPACEIOT_DI_COUNT] = DI_PINS_INIT;
+  const uint8_t kDiPull[SPACEIOT_DI_COUNT] = DI_PULL_INIT;
+  const uint8_t kDiActiveLow[SPACEIOT_DI_COUNT] = DI_ACTIVE_LOW_INIT;
+#endif
+#if SPACEIOT_DO_COUNT > 0
+  const spaceiot_pin_t kDo[SPACEIOT_DO_COUNT] = DO_PINS_INIT;
+  const uint8_t kDoActiveLow[SPACEIOT_DO_COUNT] = DO_ACTIVE_LOW_INIT;
+#endif
+#if SPACEIOT_AI_COUNT > 0
+  const spaceiot_pin_t kAi[SPACEIOT_AI_COUNT] = AI_PINS_INIT;
+#endif
+#if SPACEIOT_AO_COUNT > 0
+  const spaceiot_pin_t kAo[SPACEIOT_AO_COUNT] = AO_PINS_INIT;
+#endif
+  SpaceIoTIoState state_ = {{0}, {0}, {0.0f}, {0.0f}, SPACEIOT_DI_COUNT, SPACEIOT_DO_COUNT, SPACEIOT_AI_COUNT, SPACEIOT_AO_COUNT};
   uint32_t offlineSince_ = 0;
   bool tripped_ = false;
 };

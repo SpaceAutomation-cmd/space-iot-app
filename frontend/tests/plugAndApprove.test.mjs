@@ -162,7 +162,7 @@ describe('config.h download', () => {
     assert.match(card, /a\.download = file\.filename/);
     // The folder follows the profile's MCU + 4G module (ESP32 + EC200U-CN → the production sketch),
     // or the generated starter sketch's folder when one is shown next to it.
-    assert.match(card, /const target = sketch \? \{ dir: sketch, file: `\$\{sketch\}\.ino`, library: true \} : firmwareTarget\(mcu\.id, modem\.id\)/);
+    assert.match(card, /const target = sketch \? \{ dir: sketch, file: `\$\{sketch\}\.ino`, library: true \} : firmwareTarget\(mcu\.id, modem\.id, input\.profile\.pins\)/);
     assert.match(card, /Save directly into <code[^>]*>\{target\.dir\}\/\{CONFIG_H_FILENAME\}<\/code> and open\{' '\}/);
     assert.match(card, /<code[^>]*>\{target\.file\}<\/code> in Arduino IDE\./);
     // The Register modal shows config.h through FirmwareFilesPanel (config.h + .ino tabs).

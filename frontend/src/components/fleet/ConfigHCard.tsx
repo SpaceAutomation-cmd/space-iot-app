@@ -13,9 +13,10 @@ import { useMemo, useState } from 'react';
 import { AlertTriangle, Check, Copy, Download, Eye, EyeOff } from 'lucide-react';
 import {
   CONFIG_H_FILENAME, ConfigHInput, CodeToken, TokenKind, configHDownload, firmwareTarget, generateConfigH, hasPlaceholders,
-  shortHash, tokenizeConfigLine,
+  ioCountsOfPins, shortHash, tokenizeConfigLine,
 } from '@/lib/boardProfiles';
 import { MCU_CATALOG, MCU_IDS, MODEM_CATALOG, MODEM_IDS, mcuSpec, modemSpec } from '@/lib/hardwareCatalog';
+import { ioSummary } from '@/lib/controllerChannels';
 
 const TOKEN_CLS: Record<TokenKind, string> = {
   comment: 'text-slate-500',
@@ -44,7 +45,8 @@ export function ConfigHCard({ input, compact = false, hideHardware = false, sket
   const placeholders = hasPlaceholders(full);
   const mcu = mcuSpec(input.profile.mcu);
   const modem = modemSpec(input.profile.modem);
-  const target = sketch ? { dir: sketch, file: `${sketch}.ino`, library: true } : firmwareTarget(mcu.id, modem.id);
+  const target = sketch ? { dir: sketch, file: `${sketch}.ino`, library: true } : firmwareTarget(mcu.id, modem.id, input.profile.pins);
+  const io = ioCountsOfPins(input.profile.pins);
 
   const copy = async () => {
     setError(null);
@@ -113,6 +115,7 @@ export function ConfigHCard({ input, compact = false, hideHardware = false, sket
       <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px]">
         <span>Board <span className="font-mono text-foreground">{input.profile.code} {input.profile.hardwareRevision}</span></span>
         <span>Pinout hash <span className="font-mono text-foreground" title={input.profile.pinoutHash}>{shortHash(input.profile.pinoutHash)}</span></span>
+        <span data-testid="config-h-io">I/O <span className="font-mono text-foreground">{ioSummary(io)}</span></span>
         <span>Mode <span className="text-foreground">{input.mode === 'zero-touch' ? 'Zero-touch batch' : 'Single-device manual'}</span></span>
       </div>
       <pre className={`rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 font-mono text-[10.5px] leading-relaxed overflow-auto ${compact ? 'max-h-56' : 'max-h-96'}`} tabIndex={0} aria-label="config.h contents">

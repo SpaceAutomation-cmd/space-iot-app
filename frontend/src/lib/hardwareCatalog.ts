@@ -296,15 +296,21 @@ export interface PinMapLike {
   ao?: Array<{ channel?: string; gpio?: unknown }>;
   modem?: { rxGpio?: unknown; txGpio?: unknown; pwrKeyGpio?: unknown; statusGpio?: unknown };
 }
-/** Fixed by the controller telemetry protocol (model io-4di4do-2ai2ao). */
+/** The standard mix of model io-4di4do-2ai2ao (the seeded reference boards). */
 export const CHANNEL_COUNTS = { di: 4, do: 4, ai: 2, ao: 2 } as const;
+/**
+ * A board may have 0 to N channels of each type (Only AI, Only DI, Only DO or any custom mix)
+ * with at least one channel in total. N is the protocol limit; the MCU's own pins usually run
+ * out first (every channel needs a valid pin of its kind).
+ */
+export const CHANNEL_LIMITS = { di: 16, do: 16, ai: 8, ao: 2 } as const;
 
 /**
  * Validates a board pin map for one MCU. Errors block saving; warnings do not. Codes:
  * GPIO_INVALID, GPIO_FLASH_RESERVED / GPIO_SERIAL_RESERVED / GPIO_USB_RESERVED / GPIO_DEBUG_RESERVED,
  * GPIO_INPUT_ONLY, GPIO_ANALOG_ONLY, AO_REQUIRES_DAC / AO_REQUIRES_PWM, AI_REQUIRES_ADC, GPIO_DUPLICATE,
- * PULL_CONFLICT, NO_INTERNAL_PULL, UART_PINS_INVALID, CHANNELS_INVALID, CHANNEL_COUNT, CHANNEL_ORDER,
- * MODEM_REQUIRED, MCU_UNKNOWN; warnings GPIO_STRAPPING and the MCU's other warning codes.
+ * PULL_CONFLICT, NO_INTERNAL_PULL, UART_PINS_INVALID, CHANNELS_INVALID, CHANNEL_COUNT (more than
+ * CHANNEL_LIMITS), IO_REQUIRED (no channel at all), CHANNEL_ORDER, MODEM_REQUIRED, MCU_UNKNOWN; warnings GPIO_STRAPPING and the MCU's other warning codes.
  */
 export function validatePinMap(pins: PinMapLike, mcu: unknown = DEFAULT_MCU): { errors: PinListIssue[]; warnings: PinListIssue[] } {
   const errors: PinListIssue[] = [];
@@ -333,10 +339,10 @@ export function validatePinMap(pins: PinMapLike, mcu: unknown = DEFAULT_MCU): { 
     if (prev) errors.push({ path, code: 'GPIO_DUPLICATE', message: `${label(gpio)} is already used by ${prev}` });
     else used.set(gpio, path);
   };
-  const channels = (kind: keyof typeof CHANNEL_COUNTS, list: unknown): list is Array<{ channel?: string; gpio?: unknown }> => {
+  const channels = (kind: keyof typeof CHANNEL_LIMITS, list: unknown): list is Array<{ channel?: string; gpio?: unknown }> => {
     const prefix = kind.toUpperCase();
     if (!Array.isArray(list)) { errors.push({ path: kind, code: 'CHANNELS_INVALID', message: `${prefix} list is missing` }); return false; }
-    if (list.length !== CHANNEL_COUNTS[kind]) errors.push({ path: kind, code: 'CHANNEL_COUNT', message: `Exactly ${CHANNEL_COUNTS[kind]} ${prefix} channels (controller model io-4di4do-2ai2ao)` });
+    if (list.length > CHANNEL_LIMITS[kind]) errors.push({ path: kind, code: 'CHANNEL_COUNT', message: `At most ${CHANNEL_LIMITS[kind]} ${prefix} channels` });
     list.forEach((p, i) => {
       if (p?.channel !== `${prefix}${i + 1}`) errors.push({ path: `${kind}.${i}.channel`, code: 'CHANNEL_ORDER', message: `Channel ${i + 1} must be named ${prefix}${i + 1}` });
     });
@@ -357,6 +363,8 @@ export function validatePinMap(pins: PinMapLike, mcu: unknown = DEFAULT_MCU): { 
   if (channels('ai', ai)) ai.forEach((p, i) => claim(`ai.${i}.gpio`, p?.gpio, { adc: true }));
   const ao = pins?.ao;
   if (channels('ao', ao)) ao.forEach((p, i) => claim(`ao.${i}.gpio`, p?.gpio, { output: true, ao: true }));
+  const total = [di, dO, ai, ao].reduce((n, l) => n + (Array.isArray(l) ? l.length : 0), 0);
+  if (total === 0) errors.push({ path: 'di', code: 'IO_REQUIRED', message: 'Configure at least one I/O channel (DI, DO, AI or AO)' });
   const modem = pins?.modem;
   if (!modem) errors.push({ path: 'modem', code: 'MODEM_REQUIRED', message: 'Modem UART pins are required' });
   else {
