@@ -179,6 +179,12 @@ ALLOW_LOCALHOST_API_FALLBACK  # 'true' only for local/isolated test builds
 
 - Never read `frontend/public/ground-monitoring/index.html` whole. Search it (Grep), or read only the line ranges you need (Read with `offset`/`limit`).
 
+## Naming / branding
+
+- Never use "Waarta" or "Waarta Widyut" anywhere: code, docs, schemas, MQTT topics, UI text or reports. Brand everything as **SpaceIoT** / **Space Automation SCADA**.
+- Topic and identifier prefixes are `spaceiot/...`. Future PLC gateway examples use `spaceiot/plc/...` topics and the tag-map format id `spaceiot-plc-tags-v1`.
+- `space-automation-scada/engine/tests/test_repo_hygiene.py` enforces this inside `space-automation-scada/` (rule text in its README excepted).
+
 ---
 
 ## Deployment

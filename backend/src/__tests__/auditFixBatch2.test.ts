@@ -162,7 +162,7 @@ describe('Frontend security headers survive the Next 15 upgrade', () => {
 
 describe('Batch 1 carryover', () => {
   test('GLT500T Wi-Fi sketch: BGL = (wire - casing) - water depth + correction, from the shared header', () => {
-    const ino = readRepo('firmware/groundwater_glt500t/glt500t_wifi.ino');
+    const ino = readRepo('firmware/groundwater_glt500t/glt500t_wifi/glt500t_wifi.ino');
     assert.match(ino, /addNum\("water_level_bgl_m", r\.bglM, 3\)/);
     assert.match(ino, /water_level_bgl_m = \(wire_length_m - casing_height_m\) - water_depth_m \+ correction_m/);
     assert.doesNotMatch(ino, /wireLengthM - \(r\.headM - correctionM\)|wireLengthM - r\.headM - correctionM/);
