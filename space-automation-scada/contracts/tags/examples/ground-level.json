@@ -1,0 +1,12 @@
+{
+  "projectId": "64b7f0c2a1b2c3d4e5f60720",
+  "deviceId": "64b7f0c2a1b2c3d4e5f6071a",
+  "deviceKind": "ground",
+  "siteTopic": "capuf/site-01",
+  "tag": "WELL1_LEVEL",
+  "sourceField": "waterLevelBglM",
+  "dataType": "number",
+  "engineeringUnit": "m",
+  "access": "read",
+  "decimals": 2
+}

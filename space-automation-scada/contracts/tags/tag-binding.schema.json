@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spaceautotech.com/schemas/space-automation-scada/v1/tags/tag-binding.schema.json",
+  "x-contract-version": 1,
+  "additionalProperties": false,
+  "description": "A stored binding (scada_tag_bindings) from a project tag to a Core data point.",
+  "properties": {
+    "projectId": {
+      "pattern": "^[0-9a-f]{24}$",
+      "title": "Projectid",
+      "type": "string"
+    },
+    "deviceId": {
+      "pattern": "^[0-9a-f]{24}$",
+      "title": "Deviceid",
+      "type": "string"
+    },
+    "deviceKind": {
+      "enum": [
+        "controller",
+        "ground"
+      ],
+      "title": "Devicekind",
+      "type": "string"
+    },
+    "tag": {
+      "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+      "title": "Tag",
+      "type": "string"
+    },
+    "sourceField": {
+      "description": "Controller channel DI1..AO2, or a ground field",
+      "maxLength": 32,
+      "minLength": 2,
+      "title": "Sourcefield",
+      "type": "string"
+    },
+    "dataType": {
+      "enum": [
+        "bool",
+        "number",
+        "string"
+      ],
+      "title": "Datatype",
+      "type": "string"
+    },
+    "engineeringUnit": {
+      "anyOf": [
+        {
+          "maxLength": 16,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Required key; null when the value has no unit",
+      "title": "Engineeringunit"
+    },
+    "access": {
+      "enum": [
+        "read",
+        "read_write"
+      ],
+      "title": "Access",
+      "type": "string"
+    },
+    "controllerId": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Controllerid"
+    },
+    "siteTopic": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z0-9_./-]{1,160}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sitetopic"
+    },
+    "description": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Description"
+    },
+    "decimals": {
+      "anyOf": [
+        {
+          "maximum": 4,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Decimals"
+    }
+  },
+  "required": [
+    "projectId",
+    "deviceId",
+    "deviceKind",
+    "tag",
+    "sourceField",
+    "dataType",
+    "engineeringUnit",
+    "access"
+  ],
+  "title": "TagBinding",
+  "type": "object"
+}

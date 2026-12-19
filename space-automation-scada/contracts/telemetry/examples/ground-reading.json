@@ -1,0 +1,14 @@
+{
+  "eventId": "0b8e7d6c-5a4b-4c3d-9e2f-1a0b9c8d7e6f",
+  "eventType": "telemetry.ground.reading",
+  "version": 1,
+  "organizationId": "64b7f0c2a1b2c3d4e5f60718",
+  "deviceId": "64b7f0c2a1b2c3d4e5f6071a",
+  "siteTopic": "capuf/site-01",
+  "occurredAt": "2026-12-19T08:30:00Z",
+  "serverReceivedAt": "2026-12-19T08:30:00Z",
+  "timeSource": "server",
+  "values": {"waterLevelBglM": 12.48, "temperatureC": 27.1, "levelStatus": "ok", "signalCsq": 21},
+  "quality": "good",
+  "seq": 1042
+}

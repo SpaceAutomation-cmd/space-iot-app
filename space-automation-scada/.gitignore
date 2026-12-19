@@ -1,0 +1,14 @@
+# Space Automation SCADA: local-only files (kept inside this folder so the root .gitignore is untouched)
+engine/.venv/
+**/.venv/
+**/.env
+**/.env.*
+!**/.env.example
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/*.egg-info/
+**/build/
+**/dist/

@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spaceautotech.com/schemas/space-automation-scada/v1/events/event-envelope.schema.json",
+  "x-contract-version": 1,
+  "additionalProperties": false,
+  "description": "Wrapper for internal events (device status, command status, engine audit events).",
+  "properties": {
+    "eventId": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "title": "Eventid",
+      "type": "string"
+    },
+    "eventType": {
+      "enum": [
+        "device.presence",
+        "command.status",
+        "scada.event"
+      ],
+      "title": "Eventtype",
+      "type": "string"
+    },
+    "version": {
+      "const": 1,
+      "default": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "source": {
+      "enum": [
+        "spaceiot-core",
+        "scada-engine"
+      ],
+      "title": "Source",
+      "type": "string"
+    },
+    "occurredAt": {
+      "format": "date-time",
+      "title": "Occurredat",
+      "type": "string"
+    },
+    "organizationId": {
+      "pattern": "^[0-9a-f]{24}$",
+      "title": "Organizationid",
+      "type": "string"
+    },
+    "deviceId": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{24}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Deviceid"
+    },
+    "projectId": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{24}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Projectid"
+    },
+    "correlationId": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "e.g. the commandId",
+      "title": "Correlationid"
+    },
+    "data": {
+      "additionalProperties": true,
+      "maxProperties": 50,
+      "title": "Data",
+      "type": "object"
+    }
+  },
+  "required": [
+    "eventId",
+    "eventType",
+    "source",
+    "occurredAt",
+    "organizationId",
+    "data"
+  ],
+  "title": "EventEnvelope",
+  "type": "object"
+}
