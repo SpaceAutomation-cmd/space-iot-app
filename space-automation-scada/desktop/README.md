@@ -1,8 +1,147 @@
-# Space Automation SCADA Desktop (PySide6), future client
+# Space Automation SCADA Desktop: local Modbus TCP gateway (Phase 1C)
 
-Not implemented in Phase 0. Planned behaviour (see `../docs/SPACEIOT_SCADA_ARCHITECTURE.md`, section 5):
+`scada_gateway` runs next to the PLCs. It polls them over Modbus TCP, **read-only**, and pushes raw values to the SpaceIoT SCADA Engine (`POST /api/v1/scada/projects/{id}/ingest`, format `spaceiot-plc-readings-v1`). The engine applies scaling, 4–20 mA wire-break detection, history and the WebSocket stream, and flags every value `simulation: false`.
 
-- Signs in through SpaceIoT Core (`/api/auth/*`); the refresh token goes in the OS credential store.
-- Opens and edits projects in the shared format (`../contracts/scada-project.schema.json`) and validates them with the engine.
-- Reads live values from Core. Commands (a later phase) go through Core's command API only.
-- Connects only to the central server over HTTPS, never to MongoDB or MQTT.
+The package also contains `scada_gateway.mock_plc`, a virtual Pump House PLC for testing without hardware.
+
+Python 3.13. Dependencies: `pymodbus==3.16.3` and `httpx==0.29.0`.
+
+## Install (Windows)
+
+```powershell
+cd space-automation-scada\desktop
+py -3.13 -m venv .venv
+.venv\Scripts\python -m pip install -r requirements-dev.txt   # editable install + test tools + engine test deps
+copy .env.example .env                                         # then fill in SCADA_PROJECT_ID and SCADA_GATEWAY_TOKEN
+```
+
+## Run: virtual PLC → gateway → engine → web HMI
+
+Use four terminals.
+
+**1. Virtual PLC** (Modbus TCP on 127.0.0.1:5020; updates every second):
+
+```powershell
+cd space-automation-scada\desktop
+.venv\Scripts\python -m scada_gateway.mock_plc --host 127.0.0.1 --port 5020
+# options: --no-faults, --wire-break flow (repeatable: level, pressure, flow, current1..3), --seed N, --tick-ms 1000
+```
+
+**2. SCADA Engine** (see `../engine/README.md`). The gateway credential is any random string of 32+ characters:
+
+```powershell
+cd space-automation-scada\engine
+$env:SCADA_INGEST_SERVICE_TOKEN = "<32+ random characters>"
+$env:SCADA_CORS_ORIGINS = "http://127.0.0.1:5174,http://localhost:5174"
+.venv\Scripts\python -m scada_engine
+```
+
+**3. Web HMI** (`../web/README.md`): `cd space-automation-scada\web; npm run dev`. Open http://127.0.0.1:5174, sign in, and click **Create Demo Pump House**. Copy the project id, and leave the simulator stopped: the gateway now provides the values.
+
+**4. Gateway:**
+
+```powershell
+cd space-automation-scada\desktop
+$env:SCADA_PROJECT_ID = "<project id>"
+$env:SCADA_GATEWAY_TOKEN = "<the engine's SCADA_INGEST_SERVICE_TOKEN>"
+$env:SCADA_PLC_ADDRESS_MAP = "192.168.10.10:502=127.0.0.1:5020"   # the demo PLC address -> the virtual PLC
+.venv\Scripts\python -m scada_gateway
+```
+
+The mimic now shows live values with `simulation: false`. To test fault handling:
+- **Comm loss:** stop the virtual PLC (Ctrl+C). Every tag goes BAD (`comm_error`), and the gateway reconnects with exponential backoff. Restart it and the tags return to GOOD.
+- **Wire break:** start the virtual PLC with `--wire-break flow`. Flow shows BAD `wire_break` (1.5 mA).
+
+## Gateway options
+
+Settings come from the environment, or from a `.env` file (`--env-file`; the environment wins). See `.env.example`.
+
+| Variable / flag | Default | Meaning |
+|---|---|---|
+| `SCADA_ENGINE_URL` / `--engine-url` | `http://127.0.0.1:8001` | Engine origin |
+| `SCADA_PROJECT_ID` / `--project-id` | — | Project to supervise |
+| `SCADA_GATEWAY_TOKEN` | — | Bearer credential, from the environment only (see Security) |
+| `SCADA_GATEWAY_ID` | `gw-<host name>` | Sent as `gatewayId` |
+| `SCADA_POLL_INTERVAL_MS` / `--interval-ms` | 1000 | Poll cycle (100–60000) |
+| `SCADA_MODBUS_TIMEOUT_S` | 2 | Connect / read timeout |
+| `SCADA_RECONNECT_MIN_S`, `SCADA_RECONNECT_MAX_S` | 1, 30 | Reconnect backoff: doubles per failure, ±20 % jitter |
+| `SCADA_ENGINE_TIMEOUT_S` | 5 | HTTP timeout |
+| `SCADA_PROFILE_REFRESH_S` | 60 | Re-reads the PLC profile; pollers are rebuilt only if it changed |
+| `SCADA_GATEWAY_CONFIG` / `--config` | — | Local JSON profile (`spaceiot-gateway-config-v1`), used when the engine is unreachable at start-up |
+| `--offline` | off | Use only `--config`; never fetch the profile from the engine |
+| `--save-config PATH` | — | Write the fetched profile to PATH for later fallback / offline use |
+| `SCADA_PLC_ADDRESS_MAP` / `--plc-map` | — | `FROM_HOST[:PORT]=TO_HOST[:PORT],...` overrides a PLC address |
+| `--once` | off | One poll + push cycle, then exit |
+
+### How it works
+
+1. At start-up the gateway reads `GET .../plcs` and `GET .../tags`, or the local config if the engine is unreachable.
+2. It groups each PLC's tags into contiguous read requests per table:
+
+   | Area | Table | Function code |
+   |---|---|---|
+   | `do` | COIL | FC 01 |
+   | `di` | DISCRETE_INPUT | FC 02 |
+   | `ai` (`aiRegister: input`, the default) | INPUT_REGISTER | FC 04 |
+   | `ai` (`aiRegister: holding`) | HOLDING_REGISTER | FC 03 |
+
+3. Every cycle it polls all enabled PLCs concurrently and pushes one batch.
+4. If a PLC fails to connect, it is reported `comm_error` (all its tags BAD) and retried with backoff. On reconnect the tags return to GOOD.
+5. A Modbus exception on one block marks only that block's tags BAD: `illegal_address`, `device_busy`, `timeout` or `read_error`.
+6. Engine errors (down, 5xx, 401) are counted and logged once per distinct error. Polling continues and nothing crashes. Values are not buffered while the engine is down; the engine marks them STALE on its own.
+7. Ctrl+C stops cleanly and closes every Modbus connection.
+
+**4–20 mA convention:** analog registers are µA counts, 4000..20000 = 4..20 mA. Scale the AI tags `rawMin 4000, rawMax 20000` with `diagnostics.kind = 4-20mA`; the web demo project does this.
+
+## Virtual Pump House PLC (`mock_plc`)
+
+The virtual PLC serves 21 points: 10 DI, 5 DO and 6 AI (4–20 mA). It is a small asyncio Modbus TCP server that answers FC 01–04 only. Any other function code, including every write, gets exception 01 and is counted in `write_attempts`.
+
+| Area | Address | Signal |
+|---|---|---|
+| DI | 0–5 | P-01 / P-02 / P-03 run feedback and fault, alternating (run0, fault0, run1, fault1, run2, fault2) |
+| DI | 6–9 | MBFV-01 open / closed, MBFV-02 open / closed limits |
+| DO (coils) | 0–2 | P-01 / P-02 / P-03 run commands |
+| DO (coils) | 3–4 | MBFV-01 open command (≥ 1 pump running), MBFV-02 open command (≥ 2 pumps running) |
+| AI (IR, mirrored in HR) | 0 | Sump level, 0–6 m |
+| AI | 1 | Discharge pressure, 0–10 bar |
+| AI | 2 | Flow, 0–600 m³/h |
+| AI | 3–5 | P-01 / P-02 / P-03 motor current, 0–150 A |
+
+Plant logic:
+- P-01 starts at ≥ 60 % level and P-02 at ≥ 75 %; both stop at ≤ 30 %.
+- P-03 is the standby pump; it runs while a duty pump is tripped.
+- With faults enabled (the default; `--no-faults` turns them off), P-02 trips for 25 s every 3 min of plant time.
+
+## Security
+
+- **Read-only Modbus.** `ReadOnlyModbusClient` exposes only `read(table, start, count)` for FC 01/02/03/04; `assert_read_only` rejects any other function code. The pymodbus client is private to it, so no code path can issue FC 05/06/15/16. `tests/test_modbus_map.py` and `tests/test_poller.py` check this.
+- **Credentials.** `SCADA_GATEWAY_TOKEN` is read from the environment only, never from a command-line flag, so it does not show in process lists. It is never logged, never written to the local config, and left out of `repr()`. Two kinds work:
+  - **Engine gateway credential** (`SCADA_INGEST_SERVICE_TOKEN`): long-lived and recommended. It is scoped to ingest and the two profile routes.
+  - **SpaceIoT access token** of the project owner: expires after about 15 minutes, so it suits quick tests only.
+- **Network.** The gateway connects only to the PLCs in its profile and to the engine URL, and it does not follow HTTP redirects. Use `https://` for an engine that is not on localhost.
+- Never commit `.env`. `desktop/.env*` (except `.env.example`), `desktop/.venv/` and `desktop/gateway*.json` are git-ignored.
+
+## Tests
+
+```powershell
+cd space-automation-scada\desktop
+.venv\Scripts\python -m pytest -q
+```
+
+| File | Covers |
+|---|---|
+| `test_modbus_map.py` | Area ↔ table mapping, read-only enforcement, request planning |
+| `test_mock_plc.py` | The Modbus server: FC 01–04, write and illegal-address exceptions, plant logic |
+| `test_poller.py` | Live polling of the virtual PLC on an ephemeral port; FC 03 holding registers; exception blocks; disconnect → BAD → reconnect → GOOD; backoff |
+| `test_profile_config.py` | Engine and local profiles, address map, settings, token hygiene |
+| `test_gateway_e2e.py` | A real engine (uvicorn and mongomock on an ephemeral port), end to end: `simulation: false`, 4–20 mA scaling, wire break, the WebSocket broadcast, comm loss, a user access token, engine outage and local-config fallback |
+
+## Later: PySide6 desktop client
+
+A PySide6 client is planned; see `../docs/SPACEIOT_SCADA_ARCHITECTURE.md` §5. It will:
+- sign in through SpaceIoT Core;
+- edit projects in the shared format;
+- talk only to the central server over HTTPS.
+
+The gateway stays a separate headless process.

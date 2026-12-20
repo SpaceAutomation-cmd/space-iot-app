@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { EquipmentPopup } from './components/EquipmentPopup';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveTagTable } from './components/LiveTagTable';
 import { PumpHouseMimic } from './components/PumpHouseMimic';
 import { SessionBar } from './components/SessionBar';
@@ -176,15 +177,19 @@ export default function App() {
             <h1>No SCADA project yet</h1>
             <p className="muted">Create the demo Pump House to get a ready-to-run Modbus TCP PLC profile with scaled, diagnosed tags.</p>
           </div>
-        ) : view === 'mimic' ? (
-          <PumpHouseMimic live={live} registry={registry} onSelect={setSelected} />
         ) : (
-          <LiveTagTable live={live} registry={registry} />
+          <ErrorBoundary area={view === 'mimic' ? 'Process mimic' : 'Live Tags'} resetKey={`${projectId}:${view}`}>
+            {view === 'mimic'
+              ? <PumpHouseMimic live={live} registry={registry} onSelect={setSelected} />
+              : <LiveTagTable live={live} registry={registry} />}
+          </ErrorBoundary>
         )}
       </main>
 
       {equipment && projectId && (
-        <EquipmentPopup equipment={equipment} live={live} registry={registry} api={api} projectId={projectId} onClose={() => setSelected(null)} />
+        <ErrorBoundary area={`${equipment.id} details`} resetKey={equipment.id}>
+          <EquipmentPopup equipment={equipment} live={live} registry={registry} api={api} projectId={projectId} onClose={() => setSelected(null)} />
+        </ErrorBoundary>
       )}
       <footer className="footer muted small">SpaceIoT · Space Automation SCADA · read-only supervision · no PLC writes</footer>
     </div>

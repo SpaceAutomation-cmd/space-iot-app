@@ -22,7 +22,8 @@ export const DEMO_DEVICE = {
 } as const;
 
 const DIAG_4_20: Diagnostics = { kind: '4-20mA', wireBreakBelowMa: 3.6, overRangeAboveMa: 21.0 };
-const ma = (euMin: number, euMax: number): Scaling => ({ rawMin: 4, rawMax: 20, euMin, euMax });
+// Loop registers are µA counts (4000..20000 = 4..20 mA), as served by the SpaceIoT gateway / virtual PLC.
+const ma = (euMin: number, euMax: number): Scaling => ({ rawMin: 4000, rawMax: 20000, euMin, euMax });
 
 export interface DemoTagSpec {
   area: 'di' | 'do' | 'ai';
@@ -188,7 +189,7 @@ export function wireBreakStatus(tag: LiveTag | undefined, diagnostics?: Diagnost
   return { label: 'Loop OK (4–20 mA)', tone: 'good' };
 }
 
-/** mA equivalent of a 4–20 mA raw value (raw is in mA when scaling is rawMin=4, rawMax=20). */
+/** mA equivalent of a 4–20 mA raw value, linear over the tag's raw span (4000..20000 counts for the demo). */
 export function loopCurrentMa(tag: LiveTag | undefined, scaling?: Scaling | null): number | null {
   if (!tag || typeof tag.raw !== 'number' || !scaling) return null;
   const frac = (tag.raw - scaling.rawMin) / (scaling.rawMax - scaling.rawMin);

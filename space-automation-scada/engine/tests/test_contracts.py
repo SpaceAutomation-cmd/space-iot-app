@@ -12,7 +12,7 @@ import pytest
 from pydantic import ValidationError
 
 from scada_engine.contract import CONTRACTS_DIR, all_schemas
-from scada_engine.contracts import (SCHEMAS, CommandRequest, CommandRequestInput, EventEnvelope, PlcTagsSnapshot, TagBinding,
+from scada_engine.contracts import (SCHEMAS, CommandRequest, CommandRequestInput, EventEnvelope, PlcReadingsBatch, PlcTagsSnapshot, TagBinding,
                                     TelemetryEvent, build_command_request, core_command_body)
 
 EXAMPLES = {
@@ -21,6 +21,7 @@ EXAMPLES = {
     CommandRequest: ["commands/examples/do-write.json"],
     EventEnvelope: ["events/examples/command-status.json", "events/examples/device-presence.json"],
     PlcTagsSnapshot: ["telemetry/examples/plc-tags-v1.json"],
+    PlcReadingsBatch: ["telemetry/examples/plc-readings-v1.json"],
 }
 
 
@@ -38,7 +39,7 @@ def test_every_schema_is_committed_and_current():
         path = CONTRACTS_DIR / rel
         assert path.is_file(), f"missing {rel}: python -m scada_engine.contract"
         assert json.loads(path.read_text(encoding="utf-8")) == schema, f"stale {rel}: python -m scada_engine.contract"
-    assert set(SCHEMAS) == {"telemetry/plc-tags-v1.schema.json", "telemetry/telemetry-event.schema.json", "tags/tag-binding.schema.json",
+    assert set(SCHEMAS) == {"telemetry/plc-tags-v1.schema.json", "telemetry/plc-readings-v1.schema.json", "telemetry/telemetry-event.schema.json", "tags/tag-binding.schema.json",
                             "commands/command-request.schema.json", "events/event-envelope.schema.json"}
 
 
@@ -48,6 +49,7 @@ REQUIRED = {
     "commands/command-request.schema.json": {"commandId", "deviceId", "projectId", "tag", "action", "value", "requestedBy", "expiry", "idempotency"},
     "events/event-envelope.schema.json": {"eventId", "eventType", "source", "occurredAt", "organizationId", "data"},
     "telemetry/plc-tags-v1.schema.json": {"format", "projectId", "deviceId", "capturedAt"},
+    "telemetry/plc-readings-v1.schema.json": {"capturedAt"},
 }
 
 

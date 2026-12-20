@@ -1,0 +1,17 @@
+{
+  "format": "spaceiot-plc-readings-v1",
+  "capturedAt": "2026-12-20T08:30:00Z",
+  "gatewayId": "gw-pumphouse-1",
+  "sequence": 1042,
+  "simulation": false,
+  "devices": [
+    { "deviceId": "64b7f0c2a1b2c3d4e5f60719", "commStatus": "ok" }
+  ],
+  "readings": [
+    { "tagId": "modbus:64b7f0c2a1b2c3d4e5f60719:di:0", "raw": true },
+    { "tagId": "modbus:64b7f0c2a1b2c3d4e5f60719:do:0", "raw": true },
+    { "tagId": "modbus:64b7f0c2a1b2c3d4e5f60719:ai:0", "raw": 13600 },
+    { "tagId": "modbus:64b7f0c2a1b2c3d4e5f60719:ai:2", "raw": 2000, "ts": "2026-12-20T08:29:59.800Z" },
+    { "tagId": "modbus:64b7f0c2a1b2c3d4e5f60719:ai:5", "error": "timeout" }
+  ]
+}

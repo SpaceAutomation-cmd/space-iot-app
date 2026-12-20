@@ -1,0 +1,4 @@
+# Gateway + its tests. The end-to-end tests also start the SCADA Engine in-process, so they need the
+# engine's own requirements (they are skipped when the engine cannot be imported).
+-e .[test]
+-r ../engine/requirements-dev.txt

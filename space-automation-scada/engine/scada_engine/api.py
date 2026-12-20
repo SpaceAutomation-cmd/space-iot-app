@@ -67,6 +67,7 @@ CAPABILITIES = {
     # Phase 1A: standalone PLC tag runtime
     "plcRegistry": True,         # scada_plc_devices / scada_plc_tags (Modbus TCP profiles)
     "plcIngest": True,           # POST /ingest/plc-tags (spaceiot-plc-tags-v1, gateway service token)
+    "projectIngest": True,       # POST /projects/{id}/ingest (spaceiot-plc-readings-v1, Bearer access or gateway token)
     "liveTelemetry": True,       # GET /projects/{id}/live
     "websocketStream": True,     # WS /projects/{id}/stream
     "history": True,             # GET /projects/{id}/history (scada_history)
@@ -90,6 +91,8 @@ def capabilities(request: Request) -> dict[str, Any]:
         "projectFormat": {"format": PROJECT_FORMAT, "schemaVersions": [SCHEMA_VERSION]},
         "auth": {"type": "spaceiot-access-token", "header": "Authorization: Bearer", "requiredPage": "scada"},
         "ingest": {"format": "spaceiot-plc-tags-v1", "header": "X-SpaceIoT-Service-Token", "configured": s.ingest_auth_enabled},
+        "projectIngest": {"format": "spaceiot-plc-readings-v1", "path": f"{API_PREFIX}/projects/{{id}}/ingest",
+                          "header": "Authorization: Bearer", "gatewayCredentialConfigured": s.ingest_auth_enabled},
         "stream": {"intervalMs": s.SCADA_STREAM_INTERVAL_MS, "auth": "Authorization header or first message {type: auth}"},
         "staleAfterSeconds": s.SCADA_TAG_STALE_SECONDS,
         "features": CAPABILITIES,

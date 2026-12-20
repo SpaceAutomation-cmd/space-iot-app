@@ -6,8 +6,14 @@ function origin(value: string | undefined, fallback: string): string {
 }
 
 export const ENGINE_URL = origin(import.meta.env.VITE_SCADA_ENGINE_URL, 'http://127.0.0.1:8001');
-/** Empty string = Core sign-in is not configured (paste-token mode only). */
-export const CORE_URL = (import.meta.env.VITE_SPACEIOT_CORE_URL ?? '').trim().replace(/\/+$/, '');
+/** SpaceIoT Core origin for email + password sign-in. Unset = local Core (127.0.0.1:5000);
+ *  set to an empty string to turn sign-in off (paste-token mode only). */
+export const CORE_URL = coreUrl(import.meta.env.VITE_SPACEIOT_CORE_URL);
+
+export function coreUrl(value: string | undefined): string {
+  if (value === undefined) return 'http://127.0.0.1:5000';
+  return value.trim().replace(/\/+$/, '');
+}
 
 export const API_PREFIX = '/api/v1/scada';
 

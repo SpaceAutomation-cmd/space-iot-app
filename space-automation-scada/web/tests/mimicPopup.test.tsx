@@ -43,8 +43,8 @@ function Harness({ live, api }: { live: LiveState; api: EngineApi }) {
 
 const baseLive = () => stateOf([
   liveTag(A.p1Run, { value: true, simulation: true }), liveTag(A.p1Fault, { simulation: true }),
-  liveTag(A.p1Current, { value: 62.5, raw: 10.67, simulation: true }), liveTag(A.p1Cmd, { area: 'do', value: true }),
-  liveTag(A.pressure, { value: 4.2, raw: 10.72 }),
+  liveTag(A.p1Current, { value: 62.5, raw: 10670, simulation: true }), liveTag(A.p1Cmd, { area: 'do', value: true }),
+  liveTag(A.pressure, { value: 4.2, raw: 10720 }),
 ], true);
 
 describe('Pump House mimic -> Equipment popup', () => {
@@ -59,7 +59,7 @@ describe('Pump House mimic -> Equipment popup', () => {
     for (const t of ['status', 'trends', 'diagnostics', 'control']) expect(within(popup).getByTestId(`tab-${t}`)).toBeTruthy();
     const row = within(popup).getByTestId('status-row-current');
     expect(row.textContent).toContain('62.50 A');
-    expect(row.textContent).toContain('10.67');
+    expect(row.textContent).toContain('10670');
     expect(row.textContent).toContain('GOOD');
     expect(row.textContent).toContain('SIM');
     expect(row.textContent).toContain('2026-12-20 08:00:00Z');
@@ -92,12 +92,12 @@ describe('Pump House mimic -> Equipment popup', () => {
 
   it('Diagnostics tab lists modbus tag ids, scaling ranges and wire-break status', () => {
     const { api } = fakeApi();
-    const live = stateOf([liveTag(A.pressure, { value: 0, raw: 2.0, quality: 'BAD', qualityReason: 'wire_break' })]);
+    const live = stateOf([liveTag(A.pressure, { value: 0, raw: 2000, quality: 'BAD', qualityReason: 'wire_break' })]);
     render(<Harness live={live} api={api} />);
     fireEvent.click(screen.getByTestId('equip-PT-101'));
     fireEvent.click(screen.getByTestId('tab-diagnostics'));
     expect(screen.getByTestId('diag-tagid').textContent).toBe(`modbus:${DEVICE}:ai:1`);
-    expect(screen.getByTestId('diag-scaling').textContent).toBe('4..20 -> 0..10 bar');
+    expect(screen.getByTestId('diag-scaling').textContent).toBe('4000..20000 -> 0..10 bar');
     expect(screen.getByTestId('diag-wirebreak').textContent).toBe('WIRE BREAK (< 3.6 mA)');
   });
 

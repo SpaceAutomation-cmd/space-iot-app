@@ -120,6 +120,12 @@ export function PumpHouseMimic({ live, registry, onSelect }: Props) {
 
   return (
     <div className="mimic-wrap">
+      {!anyLiveTag && (
+        <div className="mimic-note" data-testid="mimic-empty">
+          This project has no PLC tags yet, so every symbol shows STALE. Click <b>Create Demo Pump House</b> to add the
+          PH-01 Modbus TCP PLC profile and tags, then <b>Start Simulator</b>.
+        </div>
+      )}
       {anyLiveTag && !demoTagsPresent && (
         <div className="mimic-note">This project's aliases do not match the Pump House template (PH01.*). Use the Live Tags view, or create the demo Pump House.</div>
       )}
@@ -189,7 +195,7 @@ export function PumpHouseMimic({ live, registry, onSelect }: Props) {
 
         {/* ── Valves ── */}
         <Valve id="MBFV-01" x={1010} y={170} state={v1} onSelect={onSelect} />
-        <Valve id="MBFV-02" x={1060} y={300} state={v2} onSelect={onSelect} />
+        <Valve id="MBFV-02" x={1000} y={300} state={v2} onSelect={onSelect} />
 
         {/* ── Instrument tapping points ── */}
         <line x1={760} y1={170} x2={760} y2={128} className="tap" />

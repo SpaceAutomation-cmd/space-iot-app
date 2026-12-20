@@ -59,7 +59,7 @@ describe('Create Demo Pump House', () => {
     expect(device.body).toMatchObject({ protocol: 'modbus_tcp', port: 502, tagPrefix: 'PH01', di: { start: 0, count: 10 }, do: { start: 0, count: 5 }, ai: { start: 0, count: 6 } });
     expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(DEMO_TAGS.length);
     const level = tags.get(`modbus:${DEVICE}:ai:0`)!;
-    expect(level).toMatchObject({ alias: 'PH01.Sump.Level', engineeringUnit: 'm', scaling: { rawMin: 4, rawMax: 20, euMin: 0, euMax: 6 }, diagnostics: { kind: '4-20mA' } });
+    expect(level).toMatchObject({ alias: 'PH01.Sump.Level', engineeringUnit: 'm', scaling: { rawMin: 4000, rawMax: 20000, euMin: 0, euMax: 6 }, diagnostics: { kind: '4-20mA' } });
     expect(tags.get(`modbus:${DEVICE}:di:1`)!.alias).toBe('PH01.P01.Fault');
     expect(steps.at(-1)).toBe('Done');
   });

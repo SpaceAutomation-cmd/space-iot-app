@@ -19,3 +19,10 @@ web/.env*
 !web/.env.example
 web/coverage/
 web/*.tsbuildinfo
+# Phase 1C desktop gateway (scada_gateway + virtual PLC)
+desktop/.venv/
+desktop/__pycache__/
+desktop/**/__pycache__/
+desktop/.env*
+!desktop/.env.example
+desktop/gateway*.json

@@ -16,12 +16,13 @@ interface Props {
 }
 
 function healthTone(h: EngineHealth | null): string {
-  if (!h) return 'stale';
+  if (!h || typeof h.status !== 'string') return 'stale';
   return h.status === 'ok' ? 'good' : h.status === 'degraded' ? 'stale' : 'bad';
 }
 
 export function SessionBar({ token, me, health, streamState, streamDetail, onToken, onSignOut }: Props) {
-  const [mode, setMode] = useState<'login' | 'paste'>(CORE_URL ? 'login' : 'paste');
+  // Email + password sign-in is always the default tab.
+  const [mode, setMode] = useState<'login' | 'paste'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [pasted, setPasted] = useState('');
@@ -80,8 +81,8 @@ export function SessionBar({ token, me, health, streamState, streamDetail, onTok
 
       <div className="status-pills">
         <span className={`pill pill-${healthTone(health)}`} title={`${ENGINE_URL}/api/v1/scada/health`} data-testid="engine-health">
-          ENGINE {health ? health.status.toUpperCase() : 'UNREACHABLE'}
-          {health?.dependencies?.mongodb ? ` · DB ${String(health.dependencies.mongodb.status).toUpperCase()}` : ''}
+          ENGINE {health ? String(health.status ?? 'unknown').toUpperCase() : 'UNREACHABLE'}
+          {health?.dependencies?.mongodb ? ` · DB ${String(health.dependencies.mongodb.status ?? health.dependencies.mongodb).toUpperCase()}` : ''}
         </span>
         <span className={`pill pill-${wsTone}`} title={streamDetail ?? undefined} data-testid="ws-state">WS {wsLabel}</span>
         <span className="pill pill-readonly" data-testid="readonly-indicator">🔒 READ-ONLY MODE (PHASE 1B)</span>
@@ -99,28 +100,35 @@ export function SessionBar({ token, me, health, streamState, streamDetail, onTok
         ) : (
           <div className="auth-box">
             <div className="row gap small">
-              {CORE_URL && (
-                <button className={mode === 'login' ? 'tab active' : 'tab'} onClick={() => { setMode('login'); setError(null); }}>Sign in</button>
-              )}
-              <button className={mode === 'paste' ? 'tab active' : 'tab'} onClick={() => { setMode('paste'); setError(null); }}>Paste token</button>
+              <button type="button" className={mode === 'login' ? 'tab active' : 'tab'} data-testid="mode-login" aria-pressed={mode === 'login'}
+                      onClick={() => { setMode('login'); setError(null); }}>Sign in (Email + Password)</button>
+              <button type="button" className={mode === 'paste' ? 'tab active' : 'tab'} data-testid="mode-paste" aria-pressed={mode === 'paste'}
+                      onClick={() => { setMode('paste'); setError(null); }}>Paste token</button>
             </div>
-            {mode === 'login' && CORE_URL ? (
-              <form className="row gap" onSubmit={submitLogin}>
+            {mode === 'login' && !CORE_URL ? (
+              <div className="muted small" data-testid="login-disabled">Sign-in is off (VITE_SPACEIOT_CORE_URL is empty). Use Paste token.</div>
+            ) : mode === 'login' ? (
+              <form className="row gap" onSubmit={submitLogin} data-testid="login-form">
                 {tempToken ? (
                   <input className="input" placeholder="6-digit authenticator code" value={code} onChange={(e) => setCode(e.target.value)}
                          inputMode="numeric" autoComplete="one-time-code" required />
                 ) : (
                   <>
-                    <input className="input" type="email" placeholder="SpaceIoT email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required />
-                    <input className="input" type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+                    <input className="input" type="email" placeholder="SpaceIoT email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required data-testid="login-email" />
+                    <input className="input" type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required data-testid="login-password" />
                   </>
                 )}
                 <button className="btn btn-primary" disabled={busy}>{busy ? '…' : tempToken ? 'Verify' : 'Sign in'}</button>
               </form>
             ) : (
-              <form className="row gap" onSubmit={submitPaste}>
-                <input className="input mono" type="password" placeholder="Paste SpaceIoT access token (local dev)" value={pasted}
-                       onChange={(e) => setPasted(e.target.value)} autoComplete="off" spellCheck={false} aria-label="Access token" />
+              <form className="row gap" onSubmit={submitPaste} autoComplete="off" data-testid="paste-form">
+                {/* type="text" + autoComplete="off": a password field would be filled by Chrome's password manager.
+                    The value is masked with CSS (.token-input) instead. */}
+                <input className="input mono token-input" type="text" name="spaceiot-access-token" id="spaceiot-access-token"
+                       placeholder="Paste SpaceIoT access token (local dev)" value={pasted}
+                       onChange={(e) => setPasted(e.target.value)} autoComplete="off" autoCorrect="off" autoCapitalize="off"
+                       spellCheck={false} data-lpignore="true" data-1p-ignore="true" data-form-type="other"
+                       aria-label="Access token" data-testid="token-input" />
                 <button className="btn btn-primary">Use token</button>
               </form>
             )}

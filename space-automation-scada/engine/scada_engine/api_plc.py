@@ -21,7 +21,7 @@ from pymongo.errors import BulkWriteError, DuplicateKeyError, PyMongoError
 
 from .api import API_PREFIX, scada_user
 from .auth import AuthError, CurrentUser, get_db, load_user, verify_access_token
-from .contracts import PlcTagsSnapshot
+from .contracts import PlcReadingsBatch, PlcTagsSnapshot
 from .db import OwnedDatabase
 from .live_runtime import LiveRuntime, iso
 from .plc import (AREAS, MAX_DEVICES_PER_PROJECT, MAX_TAGS_PER_PROJECT, PlcDeviceIn, PlcTagCreate, PlcTagEdit,
@@ -69,6 +69,7 @@ def _device_out(d: dict[str, Any], tag_count: int | None = None) -> dict[str, An
     out = {"id": str(d["_id"]), "projectId": str(d["projectId"]),
            **{k: d.get(k) for k in PlcDeviceIn.model_fields},
            "createdAt": iso(d.get("createdAt")), "updatedAt": iso(d.get("updatedAt"))}
+    out["aiRegister"] = d.get("aiRegister") or "input"   # devices stored before Phase 1C
     if tag_count is not None:
         out["tagCount"] = tag_count
     return out
@@ -344,6 +345,124 @@ def ingest_plc_tags(body: PlcTagsSnapshot, request: Request, db: OwnedDatabase =
     except PyMongoError:
         raise err(503, "DB_UNAVAILABLE", "MongoDB is not reachable")
     return {"format": body.format, "deviceId": body.deviceId, "sequence": body.sequence, **result}
+
+
+# ─── Project ingest (Phase 1C: local SpaceIoT Modbus TCP gateway) ─────────────
+
+class _Principal:
+    """Who pushes a batch: a signed-in SpaceIoT user (their own projects only) or the engine's gateway
+    credential (SCADA_INGEST_SERVICE_TOKEN; the tenant is the project's owner)."""
+
+    def __init__(self, user: CurrentUser | None):
+        self.user = user
+
+
+def require_ingest_principal(request: Request, authorization: str | None = Header(default=None)) -> _Principal:
+    settings = request.app.state.settings
+    if not authorization or not authorization.startswith("Bearer ") or not authorization[7:].strip():
+        raise err(401, "NO_TOKEN", "Send Authorization: Bearer <SpaceIoT access token or gateway token>")
+    token = authorization[7:].strip()
+    if settings.ingest_auth_enabled and hmac.compare_digest(token.encode(), settings.SCADA_INGEST_SERVICE_TOKEN.encode()):
+        return _Principal(None)
+    try:
+        user = load_user(request.app.state.db, verify_access_token(token, settings.SPACEIOT_JWT_SECRET))
+    except AuthError as e:
+        raise err(e.status, e.code, e.message)
+    except PyMongoError:
+        raise err(503, "DB_UNAVAILABLE", "MongoDB is not reachable")
+    if not user.can_access_page("scada"):
+        raise err(403, "PAGE_FORBIDDEN", "You do not have access to the scada page")
+    return _Principal(user)
+
+
+def _ingest_key(db: OwnedDatabase, principal: _Principal, project_id: str) -> tuple[str, str]:
+    if principal.user is not None:
+        return _project(db, principal.user, project_id)[2]
+    oid = _oid(project_id, "PROJECT_NOT_FOUND", "Project not found")
+    try:
+        project = db.scada("scada_projects").find_one({"_id": oid}, {"_id": 1, "owner": 1})
+    except PyMongoError:
+        raise err(503, "DB_UNAVAILABLE", "MongoDB is not reachable")
+    if project is None:
+        raise err(404, "PROJECT_NOT_FOUND", "Project not found")
+    return str(project["owner"]), str(project["_id"])
+
+
+def _gateway_filter(key: tuple[str, str], **extra: Any) -> dict[str, Any]:
+    return {"owner": ObjectId(key[0]), "projectId": ObjectId(key[1]), **extra}
+
+
+@plc.get("/projects/{project_id}/plcs")
+def gateway_plcs(project_id: str, principal: _Principal = Depends(require_ingest_principal),
+                 db: OwnedDatabase = Depends(get_db)) -> list[dict[str, Any]]:
+    """Read-only PLC profiles for a local gateway (Bearer access token or gateway credential)."""
+    key = _ingest_key(db, principal, project_id)
+    try:
+        devices = list(db.scada("scada_plc_devices").find(_gateway_filter(key)).sort("nameKey", 1).limit(MAX_DEVICES_PER_PROJECT))
+    except PyMongoError:
+        raise err(503, "DB_UNAVAILABLE", "MongoDB is not reachable")
+    return [_device_out(d) for d in devices]
+
+
+@plc.get("/projects/{project_id}/tags")
+def gateway_tags(project_id: str, principal: _Principal = Depends(require_ingest_principal),
+                 db: OwnedDatabase = Depends(get_db)) -> list[dict[str, Any]]:
+    """Read-only tag map for a local gateway: which tag id lives at which PLC address."""
+    key = _ingest_key(db, principal, project_id)
+    try:
+        cur = db.scada("scada_plc_tags").find(_gateway_filter(key), {"tagId": 1, "alias": 1, "deviceId": 1, "area": 1, "address": 1})
+        tags = list(cur.sort([("deviceId", 1), ("area", 1), ("address", 1)]).limit(MAX_TAGS_PER_PROJECT))
+    except PyMongoError:
+        raise err(503, "DB_UNAVAILABLE", "MongoDB is not reachable")
+    return [{"tagId": t["tagId"], "alias": t["alias"], "deviceId": str(t["deviceId"]), "area": t["area"],
+             "address": int(t["address"]), "dataType": "bool" if t["area"] in ("di", "do") else "number"} for t in tags]
+
+
+@plc.post("/projects/{project_id}/ingest", status_code=202, dependencies=[Depends(_limit_body)])
+def ingest_project_readings(project_id: str, body: PlcReadingsBatch, request: Request,
+                            principal: _Principal = Depends(require_ingest_principal),
+                            db: OwnedDatabase = Depends(get_db)) -> dict[str, Any]:
+    """Batch of raw readings addressed by tag id (`spaceiot-plc-readings-v1`). Runs through the same
+    runtime as the simulator and /ingest/plc-tags: scaling, 4-20 mA diagnostics, history and the
+    WebSocket stream. A device with commStatus comm_error has every tag marked BAD. Read-only:
+    nothing here writes to a PLC."""
+    key = _ingest_key(db, principal, project_id)
+    runtime = _runtime(request)
+    limit = runtime.clock() + FUTURE_TOLERANCE
+    if body.capturedAt > limit or any(r.ts and r.ts > limit for r in body.readings):
+        raise err(422, "CAPTURED_AT_IN_FUTURE", "A timestamp is more than 5 minutes ahead of the server clock")
+    try:
+        cfg = runtime.config(key)
+        status = {d.deviceId: d.commStatus for d in body.devices}
+        known = {dev: d for dev, d in cfg.devices.items()}
+        unknown_devices = sorted({dev for dev in status if dev not in known})
+        disabled = sorted({dev for dev, d in known.items() if not d.get("enabled", True)
+                           and (dev in status or any(r.tagId.split(":")[1] == dev for r in body.readings))})
+        groups: dict[tuple[str, datetime], list[tuple[str, int, Any, str | None]]] = {}
+        unmapped: list[str] = []
+        for r in body.readings:
+            parsed = parse_tag_id(r.tagId)
+            if parsed is None or parsed[0] not in known:
+                unmapped.append(r.tagId)
+                continue
+            dev, area, address = parsed
+            if dev in disabled or status.get(dev) == "comm_error":
+                continue   # comm_error wins: every tag of that PLC is BAD
+            groups.setdefault((dev, r.ts or body.capturedAt), []).append((area, address, r.raw, r.error))
+        accepted = history = 0
+        comm_errors = [dev for dev, st in status.items() if st == "comm_error" and dev in known and dev not in disabled]
+        for dev in comm_errors:
+            res = runtime.apply(key, dev, [], captured_at=body.capturedAt, simulation=body.simulation, comm_error=True)
+            accepted, history = accepted + res["accepted"], history + res["historyPoints"]
+        for (dev, ts), points in groups.items():
+            res = runtime.apply(key, dev, points, captured_at=ts, simulation=body.simulation)
+            accepted, history = accepted + res["accepted"], history + res["historyPoints"]
+            unmapped.extend(f"modbus:{dev}:{u}" for u in res["unmapped"])
+    except PyMongoError:
+        raise err(503, "DB_UNAVAILABLE", "MongoDB is not reachable")
+    return {"format": body.format, "projectId": key[1], "sequence": body.sequence, "simulation": body.simulation,
+            "accepted": accepted, "historyPoints": history, "unmapped": unmapped[:50],
+            "commErrorDevices": comm_errors, "unknownDevices": unknown_devices, "disabledDevices": disabled}
 
 
 # ─── Simulator ───────────────────────────────────────────────────────────────

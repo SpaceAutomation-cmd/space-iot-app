@@ -304,8 +304,74 @@ class PlcTagsSnapshot(_Strict):
         return self
 
 
+PLC_READINGS_FORMAT = "spaceiot-plc-readings-v1"
+TAG_ID_PATTERN = r"^modbus:[0-9a-f]{24}:(di|do|ai):\d{1,5}$"
+MAX_BATCH_DEVICES = 64
+
+
+class PlcReading(_Strict):
+    """One raw reading addressed by its stable tag id (modbus:<device_id>:<area>:<address>)."""
+    tagId: str = Field(pattern=TAG_ID_PATTERN)
+    raw: StrictBool | StrictInt | StrictFloat | None = Field(default=None, description="di/do: bool or 0/1; ai: register value")
+    error: Literal["read_error", "timeout", "illegal_address", "device_busy"] | None = None
+    quality: Literal["GOOD", "BAD"] | None = Field(default=None, description="Gateway hint; BAD without error means read_error. "
+                                                                              "The engine decides the final quality.")
+    ts: datetime | None = Field(default=None, description="Read time of this value (with timezone); default capturedAt")
+
+    @model_validator(mode="after")
+    def _raw_or_error(self) -> "PlcReading":
+        if self.quality == "BAD" and self.error is None:
+            self.error = "read_error"
+        if self.error is None and self.raw is None:
+            raise ValueError("a reading needs raw or error")
+        area = self.tagId.split(":")[2]
+        if self.error is None and area in ("di", "do") and not (isinstance(self.raw, bool) or self.raw in (0, 1)):
+            raise ValueError("di/do raw must be true/false or 0/1")
+        if self.error is None and area == "ai" and isinstance(self.raw, bool):
+            raise ValueError("ai raw must be a number")
+        if self.ts is not None and self.ts.tzinfo is None:
+            raise ValueError("ts must include a timezone")
+        return self
+
+
+class PlcDeviceStatus(_Strict):
+    deviceId: str = Field(pattern=OBJECT_ID, description="scada_plc_devices._id")
+    commStatus: Literal["ok", "comm_error"] = "ok"
+
+
+class PlcReadingsBatch(_Strict):
+    """What a local SpaceIoT PLC gateway pushes to POST /api/v1/scada/projects/{id}/ingest
+    (Authorization: Bearer <SpaceIoT access token or gateway token>). The project comes from the URL;
+    the tenant from the project, never from this payload."""
+    model_config = ConfigDict(extra="forbid", title="PlcReadingsBatch")
+
+    format: Literal["spaceiot-plc-readings-v1"] = PLC_READINGS_FORMAT
+    capturedAt: datetime = Field(description="Gateway poll time, with timezone")
+    gatewayId: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,64}$")
+    sequence: int | None = Field(default=None, ge=0)
+    simulation: bool = Field(default=False, description="false for real PLC values")
+    devices: list[PlcDeviceStatus] = Field(default_factory=list, max_length=MAX_BATCH_DEVICES,
+                                           description="Per-PLC link status; comm_error marks every tag of that PLC BAD")
+    readings: list[PlcReading] = Field(default_factory=list, max_length=MAX_SNAPSHOT_POINTS)
+
+    @model_validator(mode="after")
+    def _checks(self) -> "PlcReadingsBatch":
+        if self.capturedAt.tzinfo is None:
+            raise ValueError("capturedAt must include a timezone")
+        if not self.readings and not any(d.commStatus == "comm_error" for d in self.devices):
+            raise ValueError("readings must not be empty unless a device reports comm_error")
+        ids = [r.tagId for r in self.readings]
+        if len(ids) != len(set(ids)):
+            raise ValueError("duplicate tagId in readings")
+        devs = [d.deviceId for d in self.devices]
+        if len(devs) != len(set(devs)):
+            raise ValueError("duplicate deviceId in devices")
+        return self
+
+
 SCHEMAS: dict[str, type[BaseModel]] = {
     "telemetry/plc-tags-v1.schema.json": PlcTagsSnapshot,
+    "telemetry/plc-readings-v1.schema.json": PlcReadingsBatch,
     "telemetry/telemetry-event.schema.json": TelemetryEvent,
     "tags/tag-binding.schema.json": TagBinding,
     "commands/command-request.schema.json": CommandRequest,

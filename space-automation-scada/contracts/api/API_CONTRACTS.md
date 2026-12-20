@@ -135,10 +135,11 @@ Space Automation SCADA's own Modbus TCP PLC registry and live runtime. It is **i
 | `unitId` | 0–255, default 1 |
 | `di`, `do`, `ai` | `{start, count}` with 0-based protocol addresses. Counts: DI ≤ 1024, DO ≤ 1024, AI ≤ 512, at least one point in total. |
 | `pollIntervalMs` | For the gateway |
+| `aiRegister` | `input` (FC 4, default) or `holding` (FC 3). Phase 1C; see §3C |
 | `enabled` | — |
 | `description` | — |
 
-Areas map to Modbus functions: `di` is discrete inputs (FC 2), `do` is coils (FC 1, read-only supervision), `ai` is input registers (FC 4).
+Areas map to Modbus functions: `di` is discrete inputs (FC 2), `do` is coils (FC 1, read-only supervision), `ai` is input registers (FC 4), or holding registers (FC 3) with `aiRegister: holding`.
 
 **Tag:**
 
@@ -231,6 +232,50 @@ A live tag item looks like `{tagId, alias, deviceId, area, address, dataType, va
   | 4503 | Auth or the database is unavailable |
 
 - **Clean-up:** the subscription is removed on disconnect.
+
+## 3C. Phase 1C: project ingest for the local Modbus TCP gateway
+
+The local gateway (`desktop/scada_gateway`) polls PLCs **read-only** (FC 01/02/03/04 only; FC 05/06/15/16 are never sent) and pushes raw values here. The engine applies the same pipeline as the simulator and `spaceiot-plc-tags-v1`: scaling, 4–20 mA wire-break / over-range, STALE, history deadband and the WebSocket stream. The only difference is `simulation: false`.
+
+**Authentication:** `Authorization: Bearer <credential>`, either:
+- the engine's gateway credential (`SCADA_INGEST_SERVICE_TOKEN`, constant-time compare). The tenant is the project's owner. It is accepted only when the variable is set (32+ characters).
+- a SpaceIoT access token (Core JWT, `type=access`) of the project owner with the `scada` page. Another owner's project gives 404 `PROJECT_NOT_FOUND`; no page gives 403 `PAGE_FORBIDDEN`; refresh tokens are refused (401).
+
+The same credential opens the two profile routes the gateway reads at start-up:
+
+| Method | Path | Answer |
+|---|---|---|
+| GET | `/projects/{pid}/plcs` | Array of Modbus TCP device profiles (as `plc-devices`), including `aiRegister` |
+| GET | `/projects/{pid}/tags` | Array of `{tagId, alias, deviceId, area, address, dataType}` |
+| POST | `/projects/{pid}/ingest` | 202, body `spaceiot-plc-readings-v1` (schema `contracts/telemetry/plc-readings-v1.schema.json`) |
+
+**Device field `aiRegister`** (new, optional): `input` (default, FC 04 input registers) or `holding` (FC 03 holding registers). Devices stored before Phase 1C read as `input`.
+
+**Area → Modbus table:**
+
+| Area | Table | FC |
+|---|---|---|
+| `di` | DISCRETE_INPUT | 02 |
+| `do` | COIL (read-only supervision) | 01 |
+| `ai` | INPUT_REGISTER, or HOLDING_REGISTER when `aiRegister=holding` | 04 / 03 |
+
+**Body:**
+
+```json
+{"format": "spaceiot-plc-readings-v1", "capturedAt": "2026-12-20T08:00:00.000Z", "gatewayId": "gw-pumphouse-1",
+ "sequence": 42, "simulation": false,
+ "devices": [{"deviceId": "<24 hex>", "commStatus": "ok"}],
+ "readings": [{"tagId": "modbus:<24 hex>:ai:0", "raw": 12000, "ts": "2026-12-20T08:00:00.000Z"},
+              {"tagId": "modbus:<24 hex>:di:3", "raw": true},
+              {"tagId": "modbus:<24 hex>:ai:5", "error": "timeout"}]}
+```
+
+- **`readings`:** at most 4096 per batch, no duplicate `tagId`. `raw` is bool or 0/1 for di/do, and a number for ai. `error` is `read_error`, `timeout`, `illegal_address` or `device_busy`. `quality: "BAD"` without an error counts as `read_error`. `ts` is optional per reading (defaults to `capturedAt`).
+- **`devices`:** `commStatus: comm_error` marks every tag of that PLC BAD (`comm_error`). The next GOOD reading recovers it. A batch with no readings is valid only if a device reports `comm_error`.
+- **Limits:** `capturedAt` / `ts` more than 5 min ahead → 422 `CAPTURED_AT_IN_FUTURE`. `simulation` defaults to `false`, and the gateway always sends `false`. The value is stored as sent, so test rigs can flag their data.
+- **Response:** `{format, projectId, sequence, simulation: false, accepted, historyPoints, unmapped, commErrorDevices, unknownDevices, disabledDevices}`. Readings for tags that do not exist, for PLCs of another project, or for disabled PLCs are not stored; they are listed instead.
+- **4–20 mA registers:** the SpaceIoT convention is µA counts, 4000..20000 = 4..20 mA. Set the tag scaling to `rawMin 4000, rawMax 20000` with `diagnostics.kind = 4-20mA`.
+- **Capabilities:** `GET /capabilities` reports `projectIngest: {format, path, header, gatewayCredentialConfigured}`.
 
 ## 4. Engine → Core calls (`scada_engine/integrations/spaceiot_client.py`)
 

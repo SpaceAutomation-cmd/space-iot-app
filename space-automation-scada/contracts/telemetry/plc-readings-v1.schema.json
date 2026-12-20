@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spaceautotech.com/schemas/space-automation-scada/v1/telemetry/plc-readings-v1.schema.json",
+  "x-contract-version": 1,
+  "$defs": {
+    "PlcDeviceStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "deviceId": {
+          "description": "scada_plc_devices._id",
+          "pattern": "^[0-9a-f]{24}$",
+          "title": "Deviceid",
+          "type": "string"
+        },
+        "commStatus": {
+          "default": "ok",
+          "enum": [
+            "ok",
+            "comm_error"
+          ],
+          "title": "Commstatus",
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId"
+      ],
+      "title": "PlcDeviceStatus",
+      "type": "object"
+    },
+    "PlcReading": {
+      "additionalProperties": false,
+      "description": "One raw reading addressed by its stable tag id (modbus:<device_id>:<area>:<address>).",
+      "properties": {
+        "tagId": {
+          "pattern": "^modbus:[0-9a-f]{24}:(di|do|ai):\\d{1,5}$",
+          "title": "Tagid",
+          "type": "string"
+        },
+        "raw": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "di/do: bool or 0/1; ai: register value",
+          "title": "Raw"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "enum": [
+                "read_error",
+                "timeout",
+                "illegal_address",
+                "device_busy"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "quality": {
+          "anyOf": [
+            {
+              "enum": [
+                "GOOD",
+                "BAD"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Gateway hint; BAD without error means read_error. The engine decides the final quality.",
+          "title": "Quality"
+        },
+        "ts": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Read time of this value (with timezone); default capturedAt",
+          "title": "Ts"
+        }
+      },
+      "required": [
+        "tagId"
+      ],
+      "title": "PlcReading",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "What a local SpaceIoT PLC gateway pushes to POST /api/v1/scada/projects/{id}/ingest\n(Authorization: Bearer <SpaceIoT access token or gateway token>). The project comes from the URL;\nthe tenant from the project, never from this payload.",
+  "properties": {
+    "format": {
+      "const": "spaceiot-plc-readings-v1",
+      "default": "spaceiot-plc-readings-v1",
+      "title": "Format",
+      "type": "string"
+    },
+    "capturedAt": {
+      "description": "Gateway poll time, with timezone",
+      "format": "date-time",
+      "title": "Capturedat",
+      "type": "string"
+    },
+    "gatewayId": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z0-9_.:-]{1,64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Gatewayid"
+    },
+    "sequence": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sequence"
+    },
+    "simulation": {
+      "default": false,
+      "description": "false for real PLC values",
+      "title": "Simulation",
+      "type": "boolean"
+    },
+    "devices": {
+      "description": "Per-PLC link status; comm_error marks every tag of that PLC BAD",
+      "items": {
+        "$ref": "#/$defs/PlcDeviceStatus"
+      },
+      "maxItems": 64,
+      "title": "Devices",
+      "type": "array"
+    },
+    "readings": {
+      "items": {
+        "$ref": "#/$defs/PlcReading"
+      },
+      "maxItems": 4096,
+      "title": "Readings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "capturedAt"
+  ],
+  "title": "PlcReadingsBatch",
+  "type": "object"
+}

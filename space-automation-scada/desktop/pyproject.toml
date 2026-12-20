@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spaceiot-scada-gateway"
+version = "0.1.0"
+description = "SpaceIoT Space Automation SCADA: local read-only Modbus TCP PLC gateway and virtual Pump House PLC (Phase 1C)"
+readme = "README.md"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+    "pymodbus==3.16.3",
+    "httpx==0.29.0",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+]
+
+[project.scripts]
+spaceiot-scada-gateway = "scada_gateway.__main__:main"
+spaceiot-mock-plc = "scada_gateway.mock_plc:main"
+
+[tool.setuptools]
+packages = ["scada_gateway"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = ["ignore::DeprecationWarning"]

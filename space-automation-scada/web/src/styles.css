@@ -52,6 +52,7 @@ button, input, select { font: inherit; color: inherit; }
 .auth-box { display: flex; flex-direction: column; gap: 6px; }
 
 .input { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; min-width: 170px; }
+.token-input { -webkit-text-security: disc; text-security: disc; min-width: 280px; }
 .input:focus, select:focus { outline: 1px solid var(--accent); }
 select { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
 .btn { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
@@ -202,3 +203,9 @@ select { background: var(--panel-2); border: 1px solid var(--line); border-radiu
 @media (prefers-reduced-motion: reduce) {
   .pipe-flow.flowing, .impeller.spinning, .pump-fault, .valve-fault, .lamp-alarm { animation: none; }
 }
+
+/* Error boundary card */
+.error-card { max-width: 760px; margin: 40px auto; padding: 18px 20px; border-radius: 10px; border: 1px solid #7f1d1d;
+  background: rgba(239, 68, 68, 0.08); display: flex; flex-direction: column; gap: 10px; }
+.error-card-title { font-weight: 800; color: #fecaca; letter-spacing: 0.02em; }
+.error-card-msg { padding: 8px 10px; border-radius: 6px; background: #0a1120; border: 1px solid var(--line); color: #fca5a5; white-space: pre-wrap; word-break: break-word; }

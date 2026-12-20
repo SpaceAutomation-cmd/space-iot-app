@@ -52,14 +52,19 @@ export class LiveStreamClient {
 
   constructor(options: StreamOptions) {
     if (/[?#]/.test(options.url)) throw new Error('stream URL must not carry a query string or fragment');
+    // Per-field `??` (not `{...defaults, ...options}`): callers such as useLive pass optional
+    // fields as explicit `undefined`, which a spread would copy over the defaults.
     this.o = {
-      createSocket: (url) => new WebSocket(url) as unknown as WebSocketLike,
-      baseDelayMs: 1000,
-      maxDelayMs: 30000,
-      random: Math.random,
-      setTimer: (fn, ms) => setTimeout(fn, ms),
-      clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
-      ...options,
+      url: options.url,
+      getToken: options.getToken,
+      onMessage: options.onMessage,
+      onState: options.onState,
+      createSocket: options.createSocket ?? ((url) => new WebSocket(url) as unknown as WebSocketLike),
+      baseDelayMs: options.baseDelayMs ?? 1000,
+      maxDelayMs: options.maxDelayMs ?? 30000,
+      random: options.random ?? Math.random,
+      setTimer: options.setTimer ?? ((fn, ms) => setTimeout(fn, ms)),
+      clearTimer: options.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>)),
     };
   }
 

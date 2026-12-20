@@ -70,6 +70,16 @@ $env:SCADA_INGEST_SERVICE_TOKEN = "<32+ random characters>"   # only needed for 
 # POST .../simulator/start, then GET .../live or open the WS stream.
 ```
 
+### Phase 1C: local Modbus TCP gateway ingest
+
+| Method | Path | Auth |
+|---|---|---|
+| GET | `/api/v1/scada/projects/{id}/plcs` | `Authorization: Bearer` with a SpaceIoT access token (owner, `scada` page) or the gateway credential (`SCADA_INGEST_SERVICE_TOKEN`) |
+| GET | `/api/v1/scada/projects/{id}/tags` | same |
+| POST | `/api/v1/scada/projects/{id}/ingest` | same; body `spaceiot-plc-readings-v1`; values flagged `simulation: false` |
+
+The gateway is `../desktop/scada_gateway`. Contract: `../contracts/api/API_CONTRACTS.md` §3C. Stop the simulator for a project while a gateway pushes real values into it, otherwise both write the same tags.
+
 ### Phase 1B: web Pump House HMI
 
 The standalone web HMI (`../web/`, http://127.0.0.1:5174) calls this engine from the browser. Allow its origin for REST and the WebSocket stream: `SCADA_CORS_ORIGINS=http://127.0.0.1:5174,http://localhost:5174`. The HMI authenticates the stream with the first-message `{"type":"auth"}` protocol. See `../web/README.md`.

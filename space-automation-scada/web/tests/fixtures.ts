@@ -13,7 +13,7 @@ export function liveTag(alias: string, patch: Partial<LiveTag> = {}): LiveTag {
   return {
     tagId: `modbus:${DEVICE}:${area}:${address}`, alias, deviceId: DEVICE, area, address,
     dataType: area === 'ai' ? 'number' : 'bool',
-    value: area === 'ai' ? 1.5 : false, raw: area === 'ai' ? 8 : false,
+    value: area === 'ai' ? 1.5 : false, raw: area === 'ai' ? 8000 : false,
     engineeringUnit: spec?.engineeringUnit ?? null, quality: 'GOOD', qualityReason: null,
     sourceTime: NOW, receivedAt: NOW, simulation: false, ...patch,
   };

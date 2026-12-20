@@ -10,6 +10,7 @@ Areas (Modbus TCP, 0-based protocol addresses):
   di  discrete inputs  (FC 2)  bool
   do  coils            (FC 1)  bool, read-only supervision in Phase 1A
   ai  input registers  (FC 4)  number, linear scaling rawMin/rawMax -> euMin/euMax
+      or holding registers (FC 3) when the device sets aiRegister="holding" (Phase 1C, still read-only)
 
 Stable tag id: modbus:<device_id>:<area>:<address>, e.g. modbus:64b7f0c2a1b2c3d4e5f60719:ai:30.
 """
@@ -78,6 +79,8 @@ class PlcDeviceIn(_Strict):
     di: ModbusArea = Field(default_factory=ModbusArea)
     do: ModbusArea = Field(default_factory=ModbusArea)
     ai: ModbusArea = Field(default_factory=ModbusArea)
+    aiRegister: Literal["input", "holding"] = Field(
+        default="input", description="Modbus table the gateway reads for the AI area: input registers (FC 4) or holding registers (FC 3)")
     pollIntervalMs: int = Field(default=1000, ge=100, le=60000, description="Gateway poll interval (informational)")
     enabled: bool = True
     description: str | None = Field(default=None, max_length=200)
