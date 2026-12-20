@@ -1,0 +1,120 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EquipmentPopup, READ_ONLY_NOTICE } from '../src/components/EquipmentPopup';
+import { PumpHouseMimic } from '../src/components/PumpHouseMimic';
+import { EngineApi } from '../src/lib/api';
+import { applyUpdate, type LiveState } from '../src/lib/liveStore';
+import { A, equipmentById } from '../src/lib/pumpHouse';
+import { DEVICE, PROJECT, liveTag, registryOf, stateOf } from './fixtures';
+
+afterEach(cleanup);
+
+function fakeApi() {
+  const fetchImpl = vi.fn(async (url: RequestInfo | URL, _init?: RequestInit) => {
+    const u = String(url);
+    if (u.includes('/history?')) {
+      const tagId = new URL(u).searchParams.get('tagId');
+      return new Response(JSON.stringify({
+        projectId: PROJECT, tagId, from: '2026-12-20T07:00:00Z', to: '2026-12-20T08:00:00Z', count: 3, truncated: false,
+        points: [
+          { ts: '2026-12-20T07:50:00Z', value: 10, quality: 'GOOD', qualityReason: null, simulation: true },
+          { ts: '2026-12-20T07:55:00Z', value: 12, quality: 'GOOD', qualityReason: null, simulation: true },
+          { ts: '2026-12-20T07:58:00Z', value: 11, quality: 'GOOD', qualityReason: null, simulation: true },
+        ],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ detail: { code: 'NOT_MOCKED', message: u } }), { status: 404 });
+  });
+  const api = new EngineApi(() => 'tok.en.value', 'http://127.0.0.1:8001', fetchImpl as unknown as typeof fetch);
+  return { api, fetchImpl };
+}
+
+function Harness({ live, api }: { live: LiveState; api: EngineApi }) {
+  const [selected, setSelected] = useState<string | null>(null);
+  const eq = selected ? equipmentById(selected) : undefined;
+  return (
+    <>
+      <PumpHouseMimic live={live} registry={registryOf()} onSelect={setSelected} />
+      {eq && <EquipmentPopup equipment={eq} live={live} registry={registryOf()} api={api} projectId={PROJECT} onClose={() => setSelected(null)} />}
+    </>
+  );
+}
+
+const baseLive = () => stateOf([
+  liveTag(A.p1Run, { value: true, simulation: true }), liveTag(A.p1Fault, { simulation: true }),
+  liveTag(A.p1Current, { value: 62.5, raw: 10.67, simulation: true }), liveTag(A.p1Cmd, { area: 'do', value: true }),
+  liveTag(A.pressure, { value: 4.2, raw: 10.72 }),
+], true);
+
+describe('Pump House mimic -> Equipment popup', () => {
+  it('opens a 4-tab popup when a pump is clicked, showing live status', () => {
+    const { api } = fakeApi();
+    render(<Harness live={baseLive()} api={api} />);
+    expect(screen.queryByTestId('equipment-popup')).toBeNull();
+    fireEvent.click(screen.getByTestId('equip-P-01'));
+    const popup = screen.getByTestId('equipment-popup');
+    expect(within(popup).getByText('Pump P-01')).toBeTruthy();
+    expect(within(popup).getByTestId('popup-state').textContent).toBe('RUNNING');
+    for (const t of ['status', 'trends', 'diagnostics', 'control']) expect(within(popup).getByTestId(`tab-${t}`)).toBeTruthy();
+    const row = within(popup).getByTestId('status-row-current');
+    expect(row.textContent).toContain('62.50 A');
+    expect(row.textContent).toContain('10.67');
+    expect(row.textContent).toContain('GOOD');
+    expect(row.textContent).toContain('SIM');
+    expect(row.textContent).toContain('2026-12-20 08:00:00Z');
+  });
+
+  it('opens from the keyboard too, and closes with Escape', () => {
+    const { api } = fakeApi();
+    render(<Harness live={baseLive()} api={api} />);
+    fireEvent.keyDown(screen.getByTestId('equip-MBFV-01'), { key: 'Enter' });
+    expect(screen.getByText('Motorized Butterfly Valve MBFV-01')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('equipment-popup')).toBeNull();
+  });
+
+  it('Trends tab fetches history (Bearer header, tagId query) and appends live points', async () => {
+    const { api, fetchImpl } = fakeApi();
+    const { rerender } = render(<Harness live={baseLive()} api={api} />);
+    fireEvent.click(screen.getByTestId('equip-PT-101'));
+    fireEvent.click(screen.getByTestId('tab-trends'));
+    await waitFor(() => expect(screen.getByTestId('trend-chart')).toBeTruthy());
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(String(url)).toContain(`/api/v1/scada/projects/${PROJECT}/history?tagId=${encodeURIComponent(`modbus:${DEVICE}:ai:1`)}`);
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer tok.en.value');
+    const circlesBefore = screen.getByTestId('trend-chart').querySelector('path.trend-line')!.getAttribute('d')!;
+    const next = applyUpdate(baseLive(), [liveTag(A.pressure, { value: 5.1, sourceTime: '2026-12-20T08:00:05Z' })]);
+    await act(async () => rerender(<Harness live={next} api={api} />));
+    const after = screen.getByTestId('trend-chart').querySelector('path.trend-line')!.getAttribute('d')!;
+    expect(after.split('L').length).toBeGreaterThan(circlesBefore.split('L').length);
+  });
+
+  it('Diagnostics tab lists modbus tag ids, scaling ranges and wire-break status', () => {
+    const { api } = fakeApi();
+    const live = stateOf([liveTag(A.pressure, { value: 0, raw: 2.0, quality: 'BAD', qualityReason: 'wire_break' })]);
+    render(<Harness live={live} api={api} />);
+    fireEvent.click(screen.getByTestId('equip-PT-101'));
+    fireEvent.click(screen.getByTestId('tab-diagnostics'));
+    expect(screen.getByTestId('diag-tagid').textContent).toBe(`modbus:${DEVICE}:ai:1`);
+    expect(screen.getByTestId('diag-scaling').textContent).toBe('4..20 -> 0..10 bar');
+    expect(screen.getByTestId('diag-wirebreak').textContent).toBe('WIRE BREAK (< 3.6 mA)');
+  });
+
+  it('Control tab is locked in Read-Only Mode with every action disabled', () => {
+    const { api, fetchImpl } = fakeApi();
+    render(<Harness live={baseLive()} api={api} />);
+    fireEvent.click(screen.getByTestId('equip-P-01'));
+    fireEvent.click(screen.getByTestId('tab-control'));
+    const panel = screen.getByTestId('control-locked');
+    expect(panel.textContent).toContain(READ_ONLY_NOTICE);
+    expect(READ_ONLY_NOTICE).toBe('Read-Only Mode (Phase 1B — Remote Control Disabled)');
+    const buttons = within(panel).getAllByRole('button');
+    expect(buttons.length).toBe(3);
+    for (const b of buttons) {
+      expect((b as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(b);
+    }
+    expect(fetchImpl).not.toHaveBeenCalled(); // no command is ever sent
+  });
+});

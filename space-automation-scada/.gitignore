@@ -12,3 +12,10 @@ engine/.venv/
 **/*.egg-info/
 **/build/
 **/dist/
+# Phase 1B web HMI (Vite + React)
+web/node_modules/
+web/dist/
+web/.env*
+!web/.env.example
+web/coverage/
+web/*.tsbuildinfo

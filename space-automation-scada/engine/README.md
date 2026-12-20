@@ -70,6 +70,10 @@ $env:SCADA_INGEST_SERVICE_TOKEN = "<32+ random characters>"   # only needed for 
 # POST .../simulator/start, then GET .../live or open the WS stream.
 ```
 
+### Phase 1B: web Pump House HMI
+
+The standalone web HMI (`../web/`, http://127.0.0.1:5174) calls this engine from the browser. Allow its origin for REST and the WebSocket stream: `SCADA_CORS_ORIGINS=http://127.0.0.1:5174,http://localhost:5174`. The HMI authenticates the stream with the first-message `{"type":"auth"}` protocol. See `../web/README.md`.
+
 ### Health statuses
 
 Every status comes from a real check; results are cached for 5 s.

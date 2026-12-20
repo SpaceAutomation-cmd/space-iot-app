@@ -19,12 +19,15 @@ def ignored(rel: str) -> bool:
 
 @pytest.mark.parametrize("rel", ["engine/.venv/pyvenv.cfg", ".venv/x", "engine/scada_engine/__pycache__/api.cpython-313.pyc",
                                  "engine/tests/__pycache__/x.pyc", "engine/.env", ".env", "desktop/.env.local",
-                                 "engine/.pytest_cache/README.md"])
+                                 "engine/.pytest_cache/README.md",
+                                 "web/node_modules/react/index.js", "web/dist/index.html", "web/.env", "web/.env.local",
+                                 "web/.env.production"])
 def test_ignored(rel):
     assert ignored(rel), rel
 
 
-@pytest.mark.parametrize("rel", ["engine/.env.example", "engine/scada_engine/api.py", "contracts/tags/tag-binding.schema.json"])
+@pytest.mark.parametrize("rel", ["engine/.env.example", "engine/scada_engine/api.py", "contracts/tags/tag-binding.schema.json",
+                                 "web/.env.example", "web/package.json", "web/package-lock.json", "web/src/App.tsx"])
 def test_not_ignored(rel):
     assert not ignored(rel), rel
 
