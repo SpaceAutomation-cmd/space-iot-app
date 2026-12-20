@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spaceautotech.com/schemas/space-automation-scada/v1/telemetry/plc-tags-v1.schema.json",
+  "x-contract-version": 1,
+  "$defs": {
+    "PlcPoint": {
+      "additionalProperties": false,
+      "properties": {
+        "area": {
+          "enum": [
+            "di",
+            "do",
+            "ai"
+          ],
+          "title": "Area",
+          "type": "string"
+        },
+        "address": {
+          "description": "0-based Modbus protocol address",
+          "maximum": 65535,
+          "minimum": 0,
+          "title": "Address",
+          "type": "integer"
+        },
+        "raw": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "di/do: bool or 0/1; ai: register value",
+          "title": "Raw"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "enum": [
+                "read_error",
+                "timeout",
+                "illegal_address",
+                "device_busy"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        }
+      },
+      "required": [
+        "area",
+        "address"
+      ],
+      "title": "PlcPoint",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "What a local SpaceIoT PLC gateway or desktop collector pushes to\nPOST /api/v1/scada/ingest/plc-tags. The tenant is derived from the registered device,\nnever from this payload.",
+  "properties": {
+    "format": {
+      "const": "spaceiot-plc-tags-v1",
+      "title": "Format",
+      "type": "string"
+    },
+    "projectId": {
+      "pattern": "^[0-9a-f]{24}$",
+      "title": "Projectid",
+      "type": "string"
+    },
+    "deviceId": {
+      "description": "scada_plc_devices._id",
+      "pattern": "^[0-9a-f]{24}$",
+      "title": "Deviceid",
+      "type": "string"
+    },
+    "capturedAt": {
+      "description": "Gateway read time, with timezone",
+      "format": "date-time",
+      "title": "Capturedat",
+      "type": "string"
+    },
+    "gatewayId": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z0-9_.:-]{1,64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Gatewayid"
+    },
+    "sequence": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sequence"
+    },
+    "commStatus": {
+      "default": "ok",
+      "enum": [
+        "ok",
+        "comm_error"
+      ],
+      "title": "Commstatus",
+      "type": "string"
+    },
+    "simulation": {
+      "default": false,
+      "title": "Simulation",
+      "type": "boolean"
+    },
+    "points": {
+      "items": {
+        "$ref": "#/$defs/PlcPoint"
+      },
+      "maxItems": 4096,
+      "title": "Points",
+      "type": "array"
+    }
+  },
+  "required": [
+    "format",
+    "projectId",
+    "deviceId",
+    "capturedAt"
+  ],
+  "title": "PlcTagsSnapshot",
+  "type": "object"
+}

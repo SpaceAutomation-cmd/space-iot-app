@@ -9,6 +9,7 @@ All schemas are generated from the engine's Pydantic models (`cd engine; .venv\S
 | `tags/tag-binding.schema.json` | Tag binding v1 (project tag → Core device data point). |
 | `commands/command-request.schema.json` | Command request v1 (contract only; no control in Phase 0). |
 | `events/event-envelope.schema.json` | Event envelope v1 (device presence, command status, engine events). |
+| `telemetry/plc-tags-v1.schema.json` | `spaceiot-plc-tags-v1`: PLC tag snapshot pushed by a local SpaceIoT PLC gateway (Phase 1A). |
 | `*/examples/*.json`, `examples/pump-station.project.json` | Valid examples. IDs, controller IDs and site topics are placeholders. |
 | `api/API_CONTRACTS.md` | Engine API, the Core ↔ Engine field mapping, PENDING items, and the internal-topic evaluation. |
 

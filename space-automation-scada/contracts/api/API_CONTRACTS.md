@@ -16,6 +16,7 @@ Ground rules:
 | Tag binding | `contracts/tags/tag-binding.schema.json` | `tags/examples/*.json` | `contracts.TagBinding` |
 | Command request | `contracts/commands/command-request.schema.json` | `commands/examples/*.json` | `contracts.CommandRequest` |
 | Event envelope | `contracts/events/event-envelope.schema.json` | `events/examples/*.json` | `contracts.EventEnvelope` |
+| PLC tag snapshot (`spaceiot-plc-tags-v1`, Phase 1A) | `contracts/telemetry/plc-tags-v1.schema.json` | `telemetry/examples/plc-tags-v1.json` | `contracts.PlcTagsSnapshot` |
 | Project file (v1) | `contracts/scada-project.schema.json` | `examples/pump-station.project.json` | `models.ProjectFile` |
 
 To regenerate the schemas, run `cd engine; .venv\Scripts\python -m scada_engine.contract`. `tests/test_contracts.py` fails if a committed schema differs from the models.
@@ -115,6 +116,121 @@ Tag-binding module rules mirror Core: a controller binding needs `scada.controll
 Authentication accepts only a Core **access** token: HS256 signed with `JWT_SECRET` (engine `SPACEIOT_JWT_SECRET`), `iss=spaceiot-api`, `aud=spaceiot:access`, `type=access`, with `exp` required. Refresh, TOTP, legacy (no aud/iss) and `alg:none` tokens are refused. The user is then loaded from `users` with a safe field projection, and Core's account checks and `systemconfigs` permission context are applied.
 
 Error body: `{"detail": {"code": "<CODE>", "message": "..."}}`. Auth codes are the same as Core's: `NO_TOKEN`, `TOKEN_EXPIRED`, `INVALID_TOKEN`, `INVALID_TOKEN_TYPE`, `USER_NOT_FOUND` (401); `ACCOUNT_DISABLED`, `EMAIL_NOT_VERIFIED`, `PAGE_FORBIDDEN`, `MODULE_FORBIDDEN` (403). Engine-only codes: `AUTH_NOT_CONFIGURED` (503), `INTERNAL_AUTH_NOT_CONFIGURED` (503) and `INVALID_INTERNAL_TOKEN` (401).
+
+## 3A. Phase 1A: standalone PLC tag runtime
+
+Space Automation SCADA's own Modbus TCP PLC registry and live runtime. It is **independent of SpaceIoT Core**: it uses no Core device registry, no 4G controller logic, no Ground Monitoring logic and no Core MQTT. Values come from a local SpaceIoT PLC gateway or desktop collector, or from the offline simulator. The engine never connects to a PLC (`plcDirectPoll: false`) and never writes to one (`control: false`).
+
+### Registry (`scada_plc_devices`, `scada_plc_tags`)
+
+**Device (Modbus TCP profile):**
+
+| Field | Values |
+|---|---|
+| `name` | Unique per project |
+| `tagPrefix` | `^[A-Za-z][A-Za-z0-9_]{0,23}$`, unique per project; used for generated aliases |
+| `protocol` | `modbus_tcp` |
+| `host` | IP address or hostname, as seen by the gateway |
+| `port` | 1–65535, default 502 |
+| `unitId` | 0–255, default 1 |
+| `di`, `do`, `ai` | `{start, count}` with 0-based protocol addresses. Counts: DI ≤ 1024, DO ≤ 1024, AI ≤ 512, at least one point in total. |
+| `pollIntervalMs` | For the gateway |
+| `enabled` | — |
+| `description` | — |
+
+Areas map to Modbus functions: `di` is discrete inputs (FC 2), `do` is coils (FC 1, read-only supervision), `ai` is input registers (FC 4).
+
+**Tag:**
+
+| Field | Rule |
+|---|---|
+| `tagId` | `modbus:<device_id>:<area>:<address>`. Stable; never changes. |
+| `alias` | Project tag name; unique per project; this is what screens bind to |
+| `dataType` | `bool` for DI/DO, `number` for AI |
+| `access` | Always `read` |
+| `engineeringUnit`, `description` | Optional |
+| `scaling` (AI only) | `{rawMin, rawMax, euMin, euMax}`, linear; the two raw values must differ, and so must the two EU values. Default is the identity 0–65535. |
+| `diagnostics` (AI only) | `{kind: none \| 4-20mA, wireBreakBelowMa: 3.6, overRangeAboveMa: 21.0}`. With `4-20mA`, `rawMin` is 4 mA and `rawMax` is 20 mA. |
+| `historyDeadband` (AI only) | Absolute EU deadband |
+
+**Quality rules:**
+
+| Quality | When |
+|---|---|
+| `GOOD` | A valid fresh value |
+| `BAD` | Reason `wire_break` (< `wireBreakBelowMa`), `out_of_range` (> `overRangeAboveMa`), a point `error` (`read_error`, `timeout`, `illegal_address`, `device_busy`), `comm_error` (device), or `invalid_raw` |
+| `STALE` | Reason `stale`: no fresh value for `SCADA_TAG_STALE_SECONDS` (default 90), counted from min(server receive time, `capturedAt`), so late data is stale on arrival. Reason `no_data`: never received. The last value is kept. |
+
+**`sync-tags`** creates one tag per configured address. Existing tags keep their alias, scaling, unit, diagnostics and description. Tags outside the configured ranges are returned as `orphaned`, and are deleted only with `?prune=true`. Generated aliases are `<tagPrefix>_<AREA><address>`; on a collision the suffix `_2`, `_3`, … is added.
+
+### Ingestion contract: `spaceiot-plc-tags-v1`
+
+`POST /api/v1/scada/ingest/plc-tags` with the header `X-SpaceIoT-Service-Token: <SCADA_INGEST_SERVICE_TOKEN>`, compared in constant time. The body is at most 1 MiB and 4096 points.
+
+```json
+{"format": "spaceiot-plc-tags-v1", "projectId": "<scada_projects._id>", "deviceId": "<scada_plc_devices._id>",
+ "capturedAt": "2026-12-19T08:30:00Z", "gatewayId": "gw-pumphouse-1", "sequence": 42, "commStatus": "ok",
+ "simulation": false,
+ "points": [{"area": "di", "address": 0, "raw": true}, {"area": "ai", "address": 30, "raw": 12000},
+            {"area": "ai", "address": 31, "error": "timeout"}]}
+```
+
+- **Tenant:** taken from the registered device (`owner`), never from the payload. The device must belong to `projectId`, or the answer is 404 `DEVICE_NOT_FOUND`.
+- **Errors:** a disabled device gives 409 `DEVICE_DISABLED`. A `capturedAt` more than 5 min ahead gives 422.
+- **Unmapped points** (no tag at that address) are ignored and listed in `unmapped`.
+- **Response** (202): `{accepted, unmapped, historyPoints, sequence}`.
+- **Codes:** missing or short token → 503 `INGEST_NOT_CONFIGURED`; wrong token → 401 `INVALID_SERVICE_TOKEN`.
+- **Scope of the credential:** the gateway token is separate from `SPACEIOT_INTERNAL_SERVICE_TOKEN` and grants ingestion only. In Phase 1A there is one gateway credential per engine; per-gateway credentials are Phase 1B.
+
+MQTT naming for future gateways (not implemented; the engine has no MQTT connection): `spaceiot/plc/<gatewayId>/<deviceId>/tags` carrying the same `spaceiot-plc-tags-v1` body.
+
+### Live runtime and history
+
+- **Cache:** in memory, per `(ownerId, projectId)`, inside one engine process. Run a single worker.
+- **History** (`scada_history`, documents `{owner, projectId, tagId, ts, value, quality, qualityReason, simulation}`) is written only when:
+  - the value moves by more than the deadband (the tag's `historyDeadband`, else `SCADA_HISTORY_DEADBAND_PERCENT` = 0.5 % of the EU span; any change for booleans);
+  - the quality or reason changes; or
+  - `SCADA_HISTORY_HEARTBEAT_SECONDS` (300) have passed since the last write.
+- **MongoDB down:** points are dropped and counted, and the live cache keeps working.
+
+### Endpoints
+
+All of these need a Core token, the `scada` page and the caller's own project; another owner's project answers 404 `PROJECT_NOT_FOUND`.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET, POST | `/projects/{pid}/plc-devices` | 409 `DEVICE_NAME_TAKEN`, `TAG_PREFIX_TAKEN`, `DEVICE_LIMIT` (64) |
+| GET, PUT, DELETE | `/projects/{pid}/plc-devices/{deviceId}` | PUT replaces the profile. DELETE also deletes the device's tags; history is kept. |
+| POST | `/projects/{pid}/plc-devices/{deviceId}/sync-tags[?prune=true]` | `{created, kept, orphaned, pruned, tagCount}` |
+| GET, POST | `/projects/{pid}/plc-tags[?deviceId=&area=]` | POST: `{deviceId, area, address, alias?, ...}`. Errors: 409 `TAG_EXISTS`, `ALIAS_TAKEN`, `TAG_LIMIT` (10,000); 422 `ADDRESS_NOT_ON_DEVICE`, `INVALID_TAG` |
+| PUT | `/projects/{pid}/plc-tags/{tagId}` | Partial edit of alias, description, engineeringUnit, scaling, diagnostics or historyDeadband |
+| POST | `/projects/{pid}/simulator/start`, `/stop` | Idempotent; `{running, started or stopped, simulation: true}`; 409 `SIMULATOR_LIMIT` |
+| GET | `/projects/{pid}/live` | `{serverTime, staleAfterSeconds, simulator: {running}, tags: [...], byAlias: {alias: tagId}}` |
+| GET | `/projects/{pid}/history?tagId=&from=&to=&limit=` | ISO times with a timezone; the default window is the last hour; range ≤ 31 days; limit ≤ 5000 (default 1000); `truncated` flag; UTC `...Z` timestamps |
+| WS | `/projects/{pid}/stream` | See below |
+
+A live tag item looks like `{tagId, alias, deviceId, area, address, dataType, value, raw, engineeringUnit, quality, qualityReason, sourceTime, receivedAt, simulation}`. Screens bind tags by `alias`; `byAlias` resolves them. The Phase 0 Core-device tag bindings (`/tag-bindings`) are not part of this runtime.
+
+### WebSocket stream
+
+- **Authentication:** either an `Authorization: Bearer <access token>` header, or (for browsers) a first message `{"type": "auth", "token": "..."}` sent within `SCADA_WS_AUTH_TIMEOUT_SECONDS`. Tokens are never put in the URL.
+- **Origin:** a browser `Origin` must be listed in `SCADA_CORS_ORIGINS`.
+- **Server messages:**
+  - `snapshot` with all tags;
+  - `update` with only the changed tags (and `removed` tag ids), coalesced every `SCADA_STREAM_INTERVAL_MS` (250 ms); quality transitions such as GOOD → STALE are included;
+  - `heartbeat` after `SCADA_STREAM_HEARTBEAT_SECONDS` (15 s) idle;
+  - `error`, followed by a close.
+- **Client messages** are ignored; the stream is read-only.
+- **Close codes:**
+
+  | Code | Meaning |
+  |---|---|
+  | 4401 | No token, invalid token, or `TOKEN_EXPIRED`. The stream closes when the access token expires; reconnect with a refreshed token. |
+  | 4403 | `PAGE_FORBIDDEN` or `ORIGIN_FORBIDDEN` |
+  | 4404 | `PROJECT_NOT_FOUND` |
+  | 4503 | Auth or the database is unavailable |
+
+- **Clean-up:** the subscription is removed on disconnect.
 
 ## 4. Engine → Core calls (`scada_engine/integrations/spaceiot_client.py`)
 

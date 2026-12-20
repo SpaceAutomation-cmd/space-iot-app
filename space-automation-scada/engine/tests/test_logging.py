@@ -36,3 +36,9 @@ def test_filter_redacts_args_exceptions_and_configured_secrets(caplog):
     text = caplog.text
     assert TEST_SECRET not in text and TEST_INTERNAL not in text and "a:b@" not in text
     assert "***" in text
+
+
+def test_gateway_token_header_redacted():
+    from conftest import TEST_INGEST
+    for line in (f"X-SpaceIoT-Service-Token: {TEST_INGEST}", f"headers={{'x-spaceiot-service-token': '{TEST_INGEST}'}}"):
+        assert TEST_INGEST not in redact(line), line

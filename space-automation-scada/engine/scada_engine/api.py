@@ -63,24 +63,35 @@ def scada_health(request: Request) -> JSONResponse:
 CAPABILITIES = {
     "projects": True,            # create / list / get (owner-scoped)
     "projectValidation": True,   # shared project format v1
-    "screens": False,            # stored in the project format; screen storage API comes later
     "tagBindings": True,         # bind project tags to the caller's own controllers / visible ground sites (read-only)
+    # Phase 1A: standalone PLC tag runtime
+    "plcRegistry": True,         # scada_plc_devices / scada_plc_tags (Modbus TCP profiles)
+    "plcIngest": True,           # POST /ingest/plc-tags (spaceiot-plc-tags-v1, gateway service token)
+    "liveTelemetry": True,       # GET /projects/{id}/live
+    "websocketStream": True,     # WS /projects/{id}/stream
+    "history": True,             # GET /projects/{id}/history (scada_history)
+    "simulator": True,           # offline PLC simulator, values flagged simulation: true
+    "control": False,            # read-only supervision: no writes to any PLC or device
+    "deviceControl": False,      # (same as control; kept for Phase 0 clients)
+    "plcDirectPoll": False,      # the engine never connects to a PLC; a local gateway pushes values
+    "coreLiveValues": False,     # SpaceIoT Core device live values stay on Core's Socket.IO
+    "screens": False,            # stored in the project format; screen storage API comes later
     "scadaAlarms": False,
-    "history": False,
-    "liveValues": False,         # live values stay on SpaceIoT Core's Socket.IO
-    "deviceControl": False,      # Phase 0: no remote pump/motor/output control
-    "plc": False,                # Phase 0: no PLC communication
     "mqtt": False,               # the engine has no MQTT connection
 }
 
 
 @api.get("/capabilities")
-def capabilities() -> dict[str, Any]:
+def capabilities(request: Request) -> dict[str, Any]:
     """What this engine build can do. Public so a client can check compatibility before sign-in."""
+    s = request.app.state.settings
     return {
-        "service": SERVICE, "version": __version__, "apiVersion": "v1", "phase": 0,
+        "service": SERVICE, "version": __version__, "apiVersion": "v1", "phase": "1A",
         "projectFormat": {"format": PROJECT_FORMAT, "schemaVersions": [SCHEMA_VERSION]},
         "auth": {"type": "spaceiot-access-token", "header": "Authorization: Bearer", "requiredPage": "scada"},
+        "ingest": {"format": "spaceiot-plc-tags-v1", "header": "X-SpaceIoT-Service-Token", "configured": s.ingest_auth_enabled},
+        "stream": {"intervalMs": s.SCADA_STREAM_INTERVAL_MS, "auth": "Authorization header or first message {type: auth}"},
+        "staleAfterSeconds": s.SCADA_TAG_STALE_SECONDS,
         "features": CAPABILITIES,
     }
 

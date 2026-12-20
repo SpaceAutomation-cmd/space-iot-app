@@ -18,6 +18,23 @@ Each control below has its source location and the test that verifies it. "Verif
 | 12 | **Calls to Core** never widen access. | `SpaceIoTClient` forwards the **user's** token, so Core's own authorization decides. Redirects are not followed, so the Authorization header cannot leak. Tokens are never logged. | `test_integrations.py` |
 | 13 | **Ordinary device credentials cannot reach internal topics.** | Evaluated from Core's code: `services/mqttAcl.ts` and the EMQX ACL deny it. See `contracts/api/API_CONTRACTS.md` §5. AWS and HiveMQ ACLs are broker-side and still **pending verification**. | Code review (no Core change in Phase 0) |
 
+## Phase 1A additions (PLC live tag runtime)
+
+| # | Control | Implementation | Verified by |
+|---|---|---|---|
+| 14 | **Gateway ingestion credential**, compared in constant time | `X-SpaceIoT-Service-Token` is checked with `hmac.compare_digest` against `SCADA_INGEST_SERVICE_TOKEN`. Missing or short → 503 `INGEST_NOT_CONFIGURED` (fail closed); wrong → 401. It is separate from the Core internal token, grants ingestion only, and user tokens are not accepted. Production requires it to be strong and different from the other secrets. | `test_live_ingest.py::test_ingest_auth`, `test_ingest_not_configured` |
+| 15 | **Tenant derived on the server** for ingestion | Owner and project come from the registered `scada_plc_devices` document. The payload's `deviceId` must belong to its `projectId`, and an `owner` field in the payload is rejected (422). | `test_live_ingest.py` |
+| 16 | **Owner and project isolation** for the registry, live values, history and the stream | Every query carries owner + projectId, after the project is loaded with `{owner: caller}`. Another user's project answers 404, the same as a missing one. | `test_plc_registry.py`, `test_live_ingest.py::test_live_is_owner_isolated`, `test_live_stream_and_history.py` |
+| 17 | **WebSocket authentication** | A Core access token, in the header or the first message within 5 s, never in the URL. The `Origin` must be allowed. The `scada` page and project ownership are checked. The stream closes with 4401 when the token expires. | `test_live_stream_and_history.py::test_ws_*` |
+| 18 | **Strict ingest validation and size limits** | `extra="forbid"`; DI/DO must be bool or 0/1 and AI a number; duplicate points are rejected; at most 4096 points and 1 MiB; `capturedAt` must have a timezone and be no more than 5 min ahead. | `test_live_ingest.py::test_ingest_schema_validation` |
+| 19 | **Read-only supervision** | `control: false` and `plcDirectPoll: false`. No code path writes to a PLC; coils (`do`) are read-only tags. The simulator only generates values in memory and flags them `simulation: true`. | `test_health_and_capabilities.py`, `test_live_stream_and_history.py` |
+| 20 | **Resource limits** | 64 devices and 10,000 tags per project; 20 simulators per engine; history queries of at most 31 days and 5000 points. | tests above |
+| 21 | **Log redaction** of the gateway header | `RedactingFilter` also covers `X-SpaceIoT-Service-Token`, and `__main__` adds `SCADA_INGEST_SERVICE_TOKEN` to the exact-value list. | `test_logging.py::test_gateway_token_header_redacted` |
+
+Known Phase 1A limits:
+- There is one gateway credential per engine, so a holder can push to any registered device. Per-gateway credentials bound to devices are planned for Phase 1B.
+- Ingestion has no rate limit; put the engine behind the reverse proxy.
+
 ## Not covered in Phase 0 (Phase 1 work)
 
 - **Rate limiting** on engine endpoints. The engine must run behind the reverse proxy (as Core does) before it is exposed.

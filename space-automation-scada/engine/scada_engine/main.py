@@ -14,9 +14,12 @@ from pymongo import MongoClient
 
 from . import __version__
 from .api import api, health
+from .api_plc import plc
 from .config import Settings, load_settings
 from .db import OwnedDatabase, database_name
 from .health import HealthMonitor
+from .live_runtime import LiveRuntime
+from .simulator import SimulatorManager
 
 log = logging.getLogger("scada_engine")
 
@@ -37,6 +40,7 @@ def create_app(settings: Settings | None = None, db: OwnedDatabase | None = None
         if not settings.auth_enabled:
             log.warning("SPACEIOT_JWT_SECRET is not set: every authenticated /api/v1/scada call will answer 503")
         yield
+        await app.state.simulator.stop_all()
         if client is not None:
             client.close()
 
@@ -46,10 +50,12 @@ def create_app(settings: Settings | None = None, db: OwnedDatabase | None = None
     app.state.settings = settings
     app.state.db = db
     app.state.health = HealthMonitor(settings, lambda: app.state.db)
+    app.state.live = LiveRuntime(settings, lambda: app.state.db)
+    app.state.simulator = SimulatorManager(app.state.live)
 
     if settings.cors_origins:
         app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=False,
-                           allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
+                           allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type"])
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -63,4 +69,5 @@ def create_app(settings: Settings | None = None, db: OwnedDatabase | None = None
 
     app.include_router(health)
     app.include_router(api)
+    app.include_router(plc)
     return app

@@ -250,7 +250,62 @@ class EventEnvelope(_Strict):
         return self
 
 
+# ─── PLC tag snapshot (Phase 1A) ─────────────────────────────────────────────
+
+PLC_TAGS_FORMAT = "spaceiot-plc-tags-v1"
+MAX_SNAPSHOT_POINTS = 4096
+
+
+class PlcPoint(_Strict):
+    area: Literal["di", "do", "ai"]
+    address: int = Field(ge=0, le=65535, description="0-based Modbus protocol address")
+    raw: StrictBool | StrictInt | StrictFloat | None = Field(default=None, description="di/do: bool or 0/1; ai: register value")
+    error: Literal["read_error", "timeout", "illegal_address", "device_busy"] | None = None
+
+    @model_validator(mode="after")
+    def _raw_or_error(self) -> "PlcPoint":
+        if self.error is None and self.raw is None:
+            raise ValueError("a point needs raw or error")
+        if self.error is None and self.area in ("di", "do") and not (isinstance(self.raw, bool) or self.raw in (0, 1)):
+            raise ValueError("di/do raw must be true/false or 0/1")
+        if self.error is None and self.area == "ai" and isinstance(self.raw, bool):
+            raise ValueError("ai raw must be a number")
+        return self
+
+
+class PlcTagsSnapshot(_Strict):
+    """What a local SpaceIoT PLC gateway or desktop collector pushes to
+    POST /api/v1/scada/ingest/plc-tags. The tenant is derived from the registered device,
+    never from this payload."""
+    model_config = ConfigDict(extra="forbid", title="PlcTagsSnapshot")
+
+    format: Literal["spaceiot-plc-tags-v1"]
+    projectId: str = Field(pattern=OBJECT_ID)
+    deviceId: str = Field(pattern=OBJECT_ID, description="scada_plc_devices._id")
+    capturedAt: datetime = Field(description="Gateway read time, with timezone")
+    gatewayId: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,64}$")
+    sequence: int | None = Field(default=None, ge=0)
+    commStatus: Literal["ok", "comm_error"] = "ok"
+    simulation: bool = False
+    points: list[PlcPoint] = Field(default_factory=list, max_length=MAX_SNAPSHOT_POINTS)
+
+    @model_validator(mode="after")
+    def _checks(self) -> "PlcTagsSnapshot":
+        if self.capturedAt.tzinfo is None:
+            raise ValueError("capturedAt must include a timezone")
+        if self.commStatus == "ok" and not self.points:
+            raise ValueError("points must not be empty unless commStatus is comm_error")
+        seen = set()
+        for p in self.points:
+            k = (p.area, p.address)
+            if k in seen:
+                raise ValueError(f"duplicate point {p.area}:{p.address}")
+            seen.add(k)
+        return self
+
+
 SCHEMAS: dict[str, type[BaseModel]] = {
+    "telemetry/plc-tags-v1.schema.json": PlcTagsSnapshot,
     "telemetry/telemetry-event.schema.json": TelemetryEvent,
     "tags/tag-binding.schema.json": TagBinding,
     "commands/command-request.schema.json": CommandRequest,

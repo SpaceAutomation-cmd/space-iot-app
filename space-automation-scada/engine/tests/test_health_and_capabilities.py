@@ -125,9 +125,14 @@ def test_capabilities_public_and_honest(client):
     r = client.get("/api/v1/scada/capabilities")
     assert r.status_code == 200
     body = r.json()
-    assert body["apiVersion"] == "v1" and body["phase"] == 0
+    assert body["apiVersion"] == "v1" and body["phase"] == "1A"
     assert body["projectFormat"] == {"format": "space-automation-scada.project", "schemaVersions": [1]}
     f = body["features"]
     assert f["projects"] and f["projectValidation"]
-    for off in ("deviceControl", "plc", "mqtt", "liveValues"):
+    for on in ("plcRegistry", "plcIngest", "liveTelemetry", "websocketStream", "history", "simulator"):
+        assert f[on] is True, on
+    for off in ("control", "deviceControl", "plcDirectPoll", "coreLiveValues", "mqtt"):
         assert f[off] is False, off
+    assert body["ingest"] == {"format": "spaceiot-plc-tags-v1", "header": "X-SpaceIoT-Service-Token", "configured": False}
+    assert body["staleAfterSeconds"] == 90
+    assert "token" not in r.text.lower().replace("x-spaceiot-service-token", "").replace("spaceiot-access-token", "")

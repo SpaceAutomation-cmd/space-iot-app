@@ -44,6 +44,32 @@ $env:SCADA_TEST_MONGODB_URI = "mongodb://127.0.0.1:27017"; .venv\Scripts\python 
 | GET, POST | `/api/v1/scada/projects/{id}/tag-bindings` | token + `scada` page + `scada.controllers` / `scada.ground_monitoring`; own controllers only, ground sites as in Core; `read_write` refused (403 `CONTROL_DISABLED`) |
 | GET | `/api/v1/scada/internal/ping` | `X-Internal-Token` (= `SPACEIOT_INTERNAL_SERVICE_TOKEN`) |
 
+### Phase 1A: standalone PLC tag runtime (read-only supervision)
+
+| Method | Path | Auth |
+|---|---|---|
+| GET, POST | `/api/v1/scada/projects/{id}/plc-devices` | token + `scada` page; own project only (404 otherwise) |
+| GET, PUT, DELETE | `/api/v1/scada/projects/{id}/plc-devices/{deviceId}` | same |
+| POST | `/api/v1/scada/projects/{id}/plc-devices/{deviceId}/sync-tags[?prune=true]` | same; keeps existing aliases / scaling |
+| GET, POST | `/api/v1/scada/projects/{id}/plc-tags` | same |
+| PUT | `/api/v1/scada/projects/{id}/plc-tags/{tagId}` | same (`tagId` = `modbus:<device_id>:<area>:<address>`) |
+| POST | `/api/v1/scada/ingest/plc-tags` | `X-SpaceIoT-Service-Token` (= `SCADA_INGEST_SERVICE_TOKEN`); body `spaceiot-plc-tags-v1` |
+| POST | `/api/v1/scada/projects/{id}/simulator/start`, `/stop` | token + page; values flagged `simulation: true` |
+| GET | `/api/v1/scada/projects/{id}/live` | token + page |
+| GET | `/api/v1/scada/projects/{id}/history?tagId=&from=&to=&limit=` | token + page |
+| WS | `/api/v1/scada/projects/{id}/stream` | `Authorization` header or first message `{"type":"auth","token":...}`; Origin must be in `SCADA_CORS_ORIGINS` |
+
+Run **one worker**: the live cache and simulators live in the engine process. The engine never connects to or writes to a PLC (`plcDirectPoll: false`, `control: false`). A local SpaceIoT PLC gateway or desktop collector pushes snapshots. Full contract: `../contracts/api/API_CONTRACTS.md` §3A.
+
+Try it without hardware:
+
+```powershell
+$env:SCADA_INGEST_SERVICE_TOKEN = "<32+ random characters>"   # only needed for gateway ingestion
+.venv\Scripts\python -m scada_engine
+# with a SpaceIoT access token: create a project, POST a plc-device, POST .../sync-tags,
+# POST .../simulator/start, then GET .../live or open the WS stream.
+```
+
 ### Health statuses
 
 Every status comes from a real check; results are cached for 5 s.
@@ -58,6 +84,6 @@ Overall: `ok` only when MongoDB and the Core API are both `ok`; `degraded` when 
 
 ## Layout
 
-`scada_engine/config.py` settings (weak-secret rules) · `health.py` dependency checks · `db.py` collection ownership guard · `auth.py` token + account checks · `permissions.py` port of Core's page + module rules · `scope.py` tenant / owner / project isolation · `models.py` shared project format · `contracts.py` the four integration contracts · `api.py` routes · `main.py` app factory · `logging_setup.py` log redaction · `contract.py` JSON Schema export · `integrations/spaceiot_client.py` calls to Core's existing API · `integrations/mqtt_consumer.py` internal-event adapter (disabled in Phase 0).
+`scada_engine/config.py` settings (weak-secret rules) · `health.py` dependency checks · `db.py` collection ownership guard · `auth.py` token + account checks · `permissions.py` port of Core's page + module rules · `scope.py` tenant / owner / project isolation · `plc.py` PLC registry models, tag ids, scaling and 4-20 mA rules · `live_runtime.py` live cache, quality, staleness, history throttling · `simulator.py` offline PLC simulator · `api_plc.py` Phase 1A routes and the WebSocket stream · `models.py` shared project format · `contracts.py` the four integration contracts · `api.py` routes · `main.py` app factory · `logging_setup.py` log redaction · `contract.py` JSON Schema export · `integrations/spaceiot_client.py` calls to Core's existing API · `integrations/mqtt_consumer.py` internal-event adapter (disabled in Phase 0).
 
 See also `../contracts/api/API_CONTRACTS.md`, `../docs/DATABASE_AND_INDEXES.md`, `../docs/SECURITY.md`.

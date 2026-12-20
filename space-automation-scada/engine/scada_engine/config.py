@@ -54,6 +54,19 @@ class Settings(BaseSettings):
     # Timeout of each dependency check in the health endpoints.
     SCADA_HEALTH_TIMEOUT_MS: int = Field(default=2000, ge=100, le=10000)
 
+    # ── Phase 1A: PLC live tag runtime ──
+    # Credential of local SpaceIoT PLC gateways / desktop collectors (header X-SpaceIoT-Service-Token).
+    # Separate from SPACEIOT_INTERNAL_SERVICE_TOKEN so a gateway credential grants ingestion only.
+    SCADA_INGEST_SERVICE_TOKEN: str = Field(default="", repr=False)
+    SCADA_TAG_STALE_SECONDS: int = Field(default=90, ge=5, le=86400)
+    SCADA_HISTORY_HEARTBEAT_SECONDS: int = Field(default=300, ge=5, le=86400)
+    SCADA_HISTORY_DEADBAND_PERCENT: float = Field(default=0.5, ge=0, le=100)   # of the tag's EU span
+    SCADA_STREAM_INTERVAL_MS: int = Field(default=250, ge=50, le=5000)
+    SCADA_STREAM_HEARTBEAT_SECONDS: float = Field(default=15, ge=0.2, le=300)
+    SCADA_WS_AUTH_TIMEOUT_SECONDS: float = Field(default=5, ge=0.5, le=60)
+    SCADA_SIMULATOR_INTERVAL_MS: int = Field(default=1000, ge=50, le=60000)
+    SCADA_SIMULATOR_MAX_PROJECTS: int = Field(default=20, ge=1, le=1000)
+
     @field_validator("MONGODB_URI")
     @classmethod
     def _mongo_scheme(cls, v: str) -> str:
@@ -86,6 +99,12 @@ class Settings(BaseSettings):
                     raise ValueError(f"{name} {reason} in production")
             if self.SPACEIOT_JWT_SECRET == self.SPACEIOT_INTERNAL_SERVICE_TOKEN:
                 raise ValueError("SPACEIOT_INTERNAL_SERVICE_TOKEN must differ from SPACEIOT_JWT_SECRET")
+            if self.SCADA_INGEST_SERVICE_TOKEN:
+                reason = weak_secret_reason(self.SCADA_INGEST_SERVICE_TOKEN)
+                if reason:
+                    raise ValueError(f"SCADA_INGEST_SERVICE_TOKEN {reason} in production")
+                if self.SCADA_INGEST_SERVICE_TOKEN in (self.SPACEIOT_JWT_SECRET, self.SPACEIOT_INTERNAL_SERVICE_TOKEN):
+                    raise ValueError("SCADA_INGEST_SERVICE_TOKEN must differ from the other secrets")
             if "*" in self.cors_origins:
                 raise ValueError("SCADA_CORS_ORIGINS may not contain * in production")
             if not self.SPACEIOT_API_BASE_URL:
@@ -99,6 +118,10 @@ class Settings(BaseSettings):
     @property
     def auth_enabled(self) -> bool:
         return bool(self.SPACEIOT_JWT_SECRET)
+
+    @property
+    def ingest_auth_enabled(self) -> bool:
+        return len(self.SCADA_INGEST_SERVICE_TOKEN) >= MIN_SECRET_LENGTH
 
     @property
     def internal_auth_enabled(self) -> bool:

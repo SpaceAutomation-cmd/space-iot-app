@@ -6,7 +6,7 @@ The engine shares SpaceIoT Core's MongoDB (`MONGODB_URI`, default database `iot-
 
 | Class | Collections | Engine may |
 |---|---|---|
-| **Engine-owned** | `scada_projects`, `scada_screens`, `scada_tag_bindings`, `scada_alarms`, `scada_events`, `scada_history` | Read and write. |
+| **Engine-owned** | `scada_projects`, `scada_screens`, `scada_tag_bindings`, `scada_alarms`, `scada_events`, `scada_history`, `scada_plc_devices`, `scada_plc_tags` (Phase 1A) | Read and write. |
 | **Core, read-only allow-list** | `users` (safe projection only), `systemconfigs`, `projects`, `plants`, `sites`, `teams`, `networkdevices`, `controllertelemetries`, `controllercommands`, `alarms`, `groundsites`, `groundtelemetries`, `devices`, `devicedatas` | Read only: `find`, `find_one`, `count_documents`, `aggregate` (`$out`/`$merge` refused). Any other attribute raises `CollectionOwnershipError`. |
 | **Everything else** | e.g. `otps`, `provisioningtokens`, `wificonfigs`, `activitylogs`, `roles`, `setuplocks`, `pendingcontrollers` | Unreachable (`CollectionOwnershipError`). |
 
@@ -65,6 +65,11 @@ Created by `OwnedDatabase.ensure_indexes()` only when `SCADA_ENSURE_INDEXES=true
 | scada_tag_bindings | `owner_device` | owner, deviceId | "Which bindings use this device" (device deleted or transferred in Core) |
 | scada_alarms | `project_active_raised` | projectId, active, raisedAt desc | Phase 1 |
 | scada_events | `project_ts` | projectId, ts desc | Phase 1 |
-| scada_history | `project_tag_ts` | projectId, tag, ts desc | Phase 1. Consider a time-series collection and a TTL once retention is decided (needs approval). |
+| scada_history | `owner_project_tag_ts` | owner, projectId, tagId, ts desc | Phase 1A history queries (replaces the Phase 0 proposal `project_tag_ts`, which was never created). Consider a time-series collection and a TTL once retention is decided (needs approval). |
+| scada_plc_devices | `owner_project_name_unique` | owner, projectId, nameKey (unique) | Unique PLC name per project |
+| scada_plc_devices | `project_prefix_unique` | projectId, tagPrefix (unique) | Unique alias prefix per project |
+| scada_plc_tags | `project_tagid_unique` | projectId, tagId (unique) | One tag per point |
+| scada_plc_tags | `project_alias_unique` | projectId, alias (unique) | Unique alias per project |
+| scada_plc_tags | `owner_device_address` | owner, deviceId, area, address | Registry and runtime lookups |
 
 Verified against a real MongoDB in `tests/test_mongo_integration.py`, using a throwaway `scada_engine_test_*` database that is dropped afterwards. That test also checks that the unique indexes reject duplicates that bypass the API pre-check.

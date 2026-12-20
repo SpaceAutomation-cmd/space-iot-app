@@ -20,6 +20,8 @@ SCADA_OWNED_COLLECTIONS: frozenset[str] = frozenset({
     "scada_alarms",
     "scada_events",
     "scada_history",
+    "scada_plc_devices",   # Phase 1A: standalone PLC registry (not Core's device registry)
+    "scada_plc_tags",
 })
 
 # Core-owned collections the engine may READ. Anything else (refresh tokens live inside users,
@@ -110,7 +112,12 @@ class OwnedDatabase:
             self.scada("scada_tag_bindings").create_index([("owner", ASCENDING), ("deviceId", ASCENDING)], name="owner_device"),
             self.scada("scada_alarms").create_index([("projectId", ASCENDING), ("active", ASCENDING), ("raisedAt", DESCENDING)], name="project_active_raised"),
             self.scada("scada_events").create_index([("projectId", ASCENDING), ("ts", DESCENDING)], name="project_ts"),
-            self.scada("scada_history").create_index([("projectId", ASCENDING), ("tag", ASCENDING), ("ts", DESCENDING)], name="project_tag_ts"),
+            self.scada("scada_history").create_index([("owner", ASCENDING), ("projectId", ASCENDING), ("tagId", ASCENDING), ("ts", DESCENDING)], name="owner_project_tag_ts"),
+            self.scada("scada_plc_devices").create_index([("owner", ASCENDING), ("projectId", ASCENDING), ("nameKey", ASCENDING)], name="owner_project_name_unique", unique=True),
+            self.scada("scada_plc_devices").create_index([("projectId", ASCENDING), ("tagPrefix", ASCENDING)], name="project_prefix_unique", unique=True),
+            self.scada("scada_plc_tags").create_index([("projectId", ASCENDING), ("tagId", ASCENDING)], name="project_tagid_unique", unique=True),
+            self.scada("scada_plc_tags").create_index([("projectId", ASCENDING), ("alias", ASCENDING)], name="project_alias_unique", unique=True),
+            self.scada("scada_plc_tags").create_index([("owner", ASCENDING), ("deviceId", ASCENDING), ("area", ASCENDING), ("address", ASCENDING)], name="owner_device_address"),
         ]
         return made
 

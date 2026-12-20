@@ -16,7 +16,7 @@ _PATTERNS = [
     (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1" + REDACTED),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*"), REDACTED),
     (re.compile(r"(?i)\b((?:mongodb(?:\+srv)?|mqtts?|redis|amqps?|https?)://)[^/\s@]+@"), r"\1" + REDACTED + "@"),
-    (re.compile(r"(?i)(x-internal-token['\"]?\s*[:=]\s*['\"]?)[^\s'\",}]+"), r"\1" + REDACTED),
+    (re.compile(r"(?i)(x-(?:internal|spaceiot-service)-token['\"]?\s*[:=]\s*['\"]?)[^\s'\",}]+"), r"\1" + REDACTED),
     (re.compile(r"(?i)\b(password|passwd|secret|token)(['\"]?\s*[:=]\s*['\"]?)[^\s'\",}&]+"), r"\1\2" + REDACTED),
 ]
 
