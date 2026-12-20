@@ -5,7 +5,8 @@
  *  - service: TLS-only connection from env, subscriptions, cache + Socket.IO events per site room,
  *    QoS 1 non-retained command publish, ACK forwarding matched to the command and audited;
  *  - API: GET /status and POST /command through the real router (auth → page → module → role →
- *    limiter), audit log entries;
+ *    limiter), audit log entries; calibration commands from operators / engineers on sites they own
+ *    or that are shared with them (allowedUsers), refused for view-only roles (403) and unassigned sites (404);
  *  - sockets: joinGroundSite checks user, page and module and keeps one site room per socket;
  *  - config: credentials only from env (documented empty in .env.example), routes mounted.
  * In-memory models and a fake MQTT client; no database, broker or network.
@@ -381,6 +382,7 @@ const savedConsole = { log: console.log, warn: console.warn, error: console.erro
 let server: http.Server;
 let base = '';
 let engineer: any, admin: any, operator: any, noScada: any, inactive: any;
+let opOwner: any, opShared: any, engShared: any, engOutsider: any, owsShared: any, viewerShared: any;
 let ctx: ReturnType<typeof makeService>;
 
 const mkUser = (role: string, permissions: string[], extra: Record<string, unknown> = {}) =>
@@ -399,8 +401,21 @@ before(async () => {
   for (const k of ['log', 'warn', 'error'] as const) console[k] = () => {};
   restores.push(installStubs(User, users), installStubs(ActivityLog, logs), installStubs(SystemConfig, sysConfigs), installStubs(GroundSite, groundSites));
   engineer = await mkUser('engineer', ['dashboard', 'scada']);
-  // Per-customer registry: both test sites belong to the engineer (admins see every site).
-  for (const siteId of ['bw3', 'bw4']) await seed(groundSites, { siteTopic: `${P}/${siteId}`, siteId, owner: engineer._id, enabled: true });
+  opOwner = await mkUser('operator', ['dashboard', 'scada']);
+  opShared = await mkUser('operator', ['dashboard', 'scada']);
+  engShared = await mkUser('engineer', ['dashboard', 'scada']);
+  engOutsider = await mkUser('engineer', ['dashboard', 'scada']);
+  owsShared = await mkUser('ows', ['dashboard', 'scada']);
+  viewerShared = await mkUser('viewer', ['dashboard', 'scada']);
+  // Per-customer registry: both test sites belong to the engineer (admins see every site). bw3 is shared
+  // (Admin Panel › Site Access) with an operator, an engineer and two view-only users; bw5 belongs to an operator.
+  for (const siteId of ['bw3', 'bw4']) {
+    await seed(groundSites, {
+      siteTopic: `${P}/${siteId}`, siteId, owner: engineer._id, enabled: true,
+      allowedUsers: siteId === 'bw3' ? [opShared._id, engShared._id, owsShared._id, viewerShared._id] : [],
+    });
+  }
+  await seed(groundSites, { siteTopic: `${P}/bw5`, siteId: 'bw5', owner: opOwner._id, allowedUsers: [], enabled: true });
   admin = await mkUser('admin', ['dashboard', 'scada']);
   operator = await mkUser('operator', ['dashboard', 'scada']);
   noScada = await mkUser('operator', ['dashboard', 'reports']);
@@ -461,13 +476,16 @@ describe('/api/ground-monitoring', () => {
     assert.equal((await call('GET', `/status?topic=${encodeURIComponent('elsewhere/bw3')}`, operator)).status, 400);
   });
 
-  test('POST /command: operators are refused (403) and the refusal is audited; nothing is published', async () => {
+  test('POST /command: view-only roles (OWS, viewer) are refused (403) even on a site shared with them; audited; nothing is published', async () => {
     ctx.clients[0].brokerConnects();
-    const r = await call('POST', '/command', operator, { topic: SITE, command: 'WIRE', value: 52 });
+    const r = await call('POST', '/command', owsShared, { topic: SITE, command: 'WIRE', value: 52 });
     assert.equal(r.status, 403);
     assert.equal(r.json.code, 'FORBIDDEN');
     assert.deepEqual(actions(), ['GROUND_COMMAND_DENIED']);
     assert.equal(logs.docs[0].target, SITE);
+    for (const command of ['AIR_CAL', 'CASING', 'CORRECTION']) {
+      assert.equal((await call('POST', '/command', viewerShared, { topic: SITE, command, value: command === 'AIR_CAL' ? 0.81 : 0.5 })).status, 403);
+    }
     assert.equal(ctx.clients[0].published.length, 0);
     assert.equal((await call('POST', '/command', inactive, { topic: SITE, command: 'WIRE', value: 52 })).status, 403, 'inactive accounts are refused by auth');
     assert.equal(ctx.clients[0].published.length, 0);
@@ -521,6 +539,41 @@ describe('/api/ground-monitoring', () => {
     assert.deepEqual(ctx.emits.map(([room, ev, d]) => [room, ev, d.commandId]), [[groundSiteRoom(SITE), 'groundAck', r.json.commandId]]);
     assert.equal(ctx.audits.at(-1)![1], 'GROUND_COMMAND_ACKED');
     assert.equal(String(ctx.audits.at(-1)![0]._id), String(engineer._id));
+  });
+
+  test('POST /command: operators and engineers send AIR_CAL / WIRE / CASING / CORRECTION to sites they own or that are shared with them', async () => {
+    const c = ctx.clients[0];
+    c.brokerConnects();
+    const bw5 = `${P}/bw5`;
+    const cases: Array<[any, string, string, number | string, string]> = [
+      [opOwner, bw5, 'AIR_CAL', 0.8123, 'AIR_CAL=0.8123'],
+      [opOwner, bw5, 'WIRE', 40, 'WIRE=40.000'],
+      [opShared, SITE, 'AIR_CAL', 'START', 'AIR_CAL=START'],
+      [opShared, SITE, 'CASING', 0.6, 'CASING=0.600'],
+      [engShared, SITE, 'CORRECTION', -0.2, 'CORRECTION=-0.200'],
+      [engShared, SITE, 'WIRE', 52, 'WIRE=52.000'],
+    ];
+    for (const [user, topic, command, value, payload] of cases) {
+      const r = await call('POST', '/command', user, { topic, command, value });
+      assert.equal(r.status, 202, `${user.role} ${command} on ${topic}: ${JSON.stringify(r.json)}`);
+      assert.deepEqual(c.published.at(-1), { topic: `${topic}/calibration/cmd`, payload, opts: { qos: 1, retain: false } });
+    }
+    await new Promise((res) => setImmediate(res));
+    const sent = logs.docs.filter((l) => l.action === 'GROUND_COMMAND_SENT');
+    assert.deepEqual(sent.map((l) => [String(l.user), l.userRole, l.target]), cases.map(([u, topic]) => [String(u._id), u.role, topic]));
+  });
+
+  test('POST /command: operators and engineers cannot command a site they are not assigned to (404, audited, nothing published)', async () => {
+    const c = ctx.clients[0];
+    c.brokerConnects();
+    for (const [user, topic] of [[operator, SITE], [engOutsider, SITE], [opShared, `${P}/bw4`], [engShared, `${P}/bw5`]] as Array<[any, string]>) {
+      const r = await call('POST', '/command', user, { topic, command: 'WIRE', value: 52 });
+      assert.equal(r.status, 404, `${user.role} on ${topic}`);
+      assert.equal(r.json.code, 'SITE_NOT_FOUND');
+    }
+    assert.equal(c.published.length, 0);
+    await new Promise((res) => setImmediate(res));
+    assert.equal(logs.docs.filter((l) => l.action === 'GROUND_COMMAND_DENIED' && l.details?.reason === 'site_not_in_scope').length, 4);
   });
 
   test('POST /command while the broker is down: 503 BROKER_UNAVAILABLE, audited as failed', async () => {

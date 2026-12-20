@@ -11,9 +11,12 @@ import {
 /**
  * /api/ground-monitoring/calibration — GLT500T field calibration (docs/glt500t-calibration.md).
  *   GET  /:siteKey                   any role with the SCADA page and the Ground Monitoring module
- *   PUT  /:siteKey                   + engineer / admin / super_admin  (Step 2: wire, casing, correction)
- *   POST /:siteKey/air-calibration   + engineer / admin / super_admin  (Step 1: open-air zero voltage)
- *   POST /:siteKey/restore-factory   + engineer / admin / super_admin
+ *   PUT  /:siteKey                   + operator / engineer / admin / super_admin  (Step 2: wire, casing, correction)
+ *   POST /:siteKey/air-calibration   + operator / engineer / admin / super_admin  (Step 1: open-air zero voltage)
+ *   POST /:siteKey/restore-factory   + operator / engineer / admin / super_admin
+ * Roles: GROUND_CALIBRATION_ROLES (services/groundSiteAccess.ts); every other role is view only. Every
+ * route is also scoped to the sites the caller can access (GroundSite owner or allowedUsers; admins: all):
+ * any other site answers 404 SITE_NOT_FOUND.
  * Order: auth → page → module → role → rate limit → handler. Every write is audited (ActivityLog,
  * module 'ground_monitoring'); refusals of the role check are audited too.
  */
@@ -26,7 +29,7 @@ const requireCalibrationRole = (action: string) => (req: Request, res: Response,
   }
   return res.status(403).json({
     error: 'Insufficient permissions',
-    message: 'Only engineers and administrators can change sensor calibration.',
+    message: 'Only operators, engineers and administrators can change sensor calibration.',
     code: 'FORBIDDEN',
   });
 };

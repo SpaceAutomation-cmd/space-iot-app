@@ -80,7 +80,7 @@ Every reading gets one field status, shown as a banner on the Live tab and sent 
 
 ## Calibration tab — Site Calibration
 
-Select the site in the header first. Calibration needs the engineer, admin or super_admin role. Operators see the values but the buttons are disabled.
+Select the site in the header first. Calibration needs the operator, engineer, admin or super_admin role, on a site you own or that an administrator shared with you (Admin Panel › Site Access). Every other role (for example OWS or EWS) sees the values but the buttons are disabled. Sharing a site never lets anyone edit, disable or delete it: that stays with its owner and administrators.
 
 ### Step 1 — Air Calibration
 
@@ -115,15 +115,15 @@ A collapsed section under Step 2.
 
 ## API
 
-The dashboard runs in a sandbox without `allow-same-origin` (GM-02). It has no storage and no token. Calibration is therefore stored by the API, per user and per site. The site key is the site's MQTT topic root.
+The dashboard runs in a sandbox without `allow-same-origin` (GM-02). It has no storage and no token. Calibration is therefore stored by the API, one record per site, kept under the site's owner. The owner, every user the site is shared with and the administrators read and update that same record; each change is attributed to the person who made it. The site key is the site's MQTT topic root. A site the caller cannot access answers `404 SITE_NOT_FOUND`.
 
 | Request | Who | What |
 |---|---|---|
-| `GET /api/ground-monitoring/calibration/:siteKey` | SCADA page + Ground Monitoring module | The saved calibration, or the factory defaults (`persisted: false`, status REQUIRED) |
-| `PUT /api/ground-monitoring/calibration/:siteKey` | + engineer / admin / super_admin | Step 2: `{ wireLengthM, casingHeightM?, correctionM?, waterDensityKgM3?, notes?, dipMeterBglM? }` (omitted casing / correction = 0; omitted density = the stored one). With `dipMeterBglM`: Match to Dip Meter |
-| `POST /api/ground-monitoring/calibration/:siteKey/air-calibration` | + engineer / admin / super_admin | Step 1: `{ airZeroVoltageV?, levelStatus?, source?, samples?, spreadMv? }`. `source` is `instant` (default; the voltage sent, or the backend's live voltage when omitted), `controller` (the controller's 30 s average) or `dashboard` (the dashboard's 30 s average). The 30 s sources must lie in 0.70–0.88 V; `dashboard` also needs ≥ 5 samples and a spread ≤ 3 mV. Refusals: `400 OUT_OF_AIR_WINDOW` / `INSUFFICIENT_SAMPLES` / `NOT_STEADY`, audited |
-| `POST /api/ground-monitoring/calibration/:siteKey/restore-factory` | + engineer / admin / super_admin | Air zero 0.500 V, correction 0, status REQUIRED; wire and casing kept |
-| `POST /api/ground-monitoring/command` | engineer / admin / super_admin | `AIR_CAL` (a voltage, 4 dp, or `START`), `WIRE`, `CASING`, `CORRECTION`, `DENSITY` to `{site}/calibration/cmd` (QoS 1, rate limited, audited) |
+| `GET /api/ground-monitoring/calibration/:siteKey` | SCADA page + Ground Monitoring module, on a site you can access | The saved calibration, or the factory defaults (`persisted: false`, status REQUIRED) |
+| `PUT /api/ground-monitoring/calibration/:siteKey` | + operator / engineer / admin / super_admin | Step 2: `{ wireLengthM, casingHeightM?, correctionM?, waterDensityKgM3?, notes?, dipMeterBglM? }` (omitted casing / correction = 0; omitted density = the stored one). With `dipMeterBglM`: Match to Dip Meter |
+| `POST /api/ground-monitoring/calibration/:siteKey/air-calibration` | + operator / engineer / admin / super_admin | Step 1: `{ airZeroVoltageV?, levelStatus?, source?, samples?, spreadMv? }`. `source` is `instant` (default; the voltage sent, or the backend's live voltage when omitted), `controller` (the controller's 30 s average) or `dashboard` (the dashboard's 30 s average). The 30 s sources must lie in 0.70–0.88 V; `dashboard` also needs ≥ 5 samples and a spread ≤ 3 mV. Refusals: `400 OUT_OF_AIR_WINDOW` / `INSUFFICIENT_SAMPLES` / `NOT_STEADY`, audited |
+| `POST /api/ground-monitoring/calibration/:siteKey/restore-factory` | + operator / engineer / admin / super_admin | Air zero 0.500 V, correction 0, status REQUIRED; wire and casing kept |
+| `POST /api/ground-monitoring/command` | operator / engineer / admin / super_admin, on a site you can access | `AIR_CAL` (a voltage, 4 dp, or `START`), `WIRE`, `CASING`, `CORRECTION`, `DENSITY` to `{site}/calibration/cmd` (QoS 1, rate limited, audited) |
 
 The SCADA page around the dashboard (`app/scada/ground-monitoring/page.tsx`) makes these calls with `apiFetch`. It answers the dashboard over a schema-checked `postMessage` channel (`lib/groundCalibrationBridge.ts`); no token ever enters the dashboard. Opened in its own tab, the dashboard has no app around it and calibration cannot be changed.
 

@@ -10,8 +10,10 @@
  * Ground Monitoring dropdown, Live SLD and the GIS Command Area Map (GET /sites,
  * controllers/groundSiteController.ts) and Reports › Groundwater Monitoring
  * (controllers/groundReportController.ts). A site the caller may not see is reported exactly like a
- * site that does not exist. Visibility grants view access only: commands still need an engineering
- * role, and editing / deleting a site stays with its owner and administrators.
+ * site that does not exist. Visibility (owner OR allowedUsers) is also what lets a calibration role
+ * (GROUND_CALIBRATION_ROLES: operator, engineer, admin, super_admin) calibrate the site and send its
+ * calibration commands; every other role stays view only. Editing / deleting a site stays with its
+ * owner and administrators (GROUND_SITE_MANAGE_ROLES + ownership, controllers/groundSiteController.ts).
  */
 import mongoose, { Types } from 'mongoose';
 import { GroundSite } from '../models/GroundSite';
@@ -26,6 +28,15 @@ export const seesAllGroundSites = (role: unknown): boolean => ALL_SITES_ROLES.in
 export const GROUND_SITE_MANAGE_ROLES: readonly string[] = ['super_admin', 'admin', 'engineer'];
 export const canManageGroundSites = (user: { role?: string; isActive?: boolean } | undefined): boolean =>
   !!user && user.isActive !== false && GROUND_SITE_MANAGE_ROLES.includes(String(user.role));
+
+/**
+ * Who may calibrate a site they can access (Site Calibration: Air Calibration, wire / casing /
+ * correction, Reset to Factory, and the AIR_CAL / WIRE / CASING / CORRECTION / DENSITY commands).
+ * Every other role (ows, ews, supervisor, wua, survey, executive_*, quality_assurance, …) is view only.
+ */
+export const GROUND_CALIBRATION_ROLES: readonly string[] = ['super_admin', 'admin', 'engineer', 'operator'];
+export const canCalibrateGroundSites = (user: { role?: string; isActive?: boolean } | undefined | null): boolean =>
+  !!user && user.isActive !== false && GROUND_CALIBRATION_ROLES.includes(String(user.role));
 
 /**
  * GROUND_REQUIRE_REGISTERED_SITES: 'true' / 'false'; unset → true when NODE_ENV=production, else
@@ -55,6 +66,24 @@ export async function canAccessGroundSite(user: GroundScopeUser | undefined | nu
   if (seesAllGroundSites(user.role)) return true;
   if (!user._id || !mongoose.isValidObjectId(String(user._id))) return false;
   return (await GroundSite.countDocuments({ siteTopic, ...groundSiteViewerFilter(user._id) })) > 0;
+}
+
+/**
+ * The calibration record a site uses, or null when the caller may not access the site.
+ * A registered site has ONE record, kept under its GroundSite owner, whoever (owner, a user in
+ * allowedUsers, an administrator) changes it. An unregistered topic (administrators only) keeps the
+ * caller's own record, as before.
+ */
+export async function groundCalibrationScope(user: GroundScopeUser | undefined | null, siteTopic: string): Promise<{ owner: Types.ObjectId | string; registered: boolean } | null> {
+  if (!user?._id || !mongoose.isValidObjectId(String(user._id))) return null;
+  const uid = String(user._id);
+  const site = await GroundSite.findOne({ siteTopic }).select({ owner: 1, allowedUsers: 1 })
+    .lean<{ owner: Types.ObjectId; allowedUsers?: Types.ObjectId[] } | null>();
+  if (site) {
+    const visible = seesAllGroundSites(user.role) || String(site.owner) === uid || (site.allowedUsers ?? []).some((u) => String(u) === uid);
+    return visible ? { owner: site.owner, registered: true } : null;
+  }
+  return seesAllGroundSites(user.role) ? { owner: user._id, registered: false } : null;
 }
 
 /** Loads the enabled registered topics into the live service's allowlist. Never throws. */

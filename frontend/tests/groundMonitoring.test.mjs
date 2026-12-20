@@ -354,10 +354,10 @@ describe('Site Calibration tab — controller commands', () => {
     assert.match(page.$('calCmdWIRE').textContent, /ACK ✓ · verified/);
   });
 
-  test('operators (canCommand false) and a disconnected backend broker: saved, but not sent to the controller', async () => {
+  test('view-only roles (canCommand false) and a disconnected backend broker: saved, but not sent to the controller', async () => {
     const op = await inApp({ canCommand: false, canEdit: false });
     assert.equal(op.page.$('calSave').disabled, true);
-    assert.match(op.page.$('calSave').title, /engineers and administrators/);
+    assert.match(op.page.$('calSave').title, /Only operators, engineers and administrators/);
     const down = await inApp({ broker: { configured: true, connected: false, state: 'offline', prefix: PREFIX } });
     await saveDims(down.page, down.parent);
     assert.equal(down.parent.pendingRequest('command'), undefined);

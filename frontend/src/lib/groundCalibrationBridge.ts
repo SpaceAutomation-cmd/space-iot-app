@@ -25,6 +25,16 @@ export const BRIDGE_VERSION = 1;
 export const BRIDGE_ACTIONS = ['load', 'save', 'airCal', 'restore', 'status', 'watch', 'command'] as const;
 export type BridgeAction = (typeof BRIDGE_ACTIONS)[number];
 
+/**
+ * Roles that may run Site Calibration (Air Calibration, wire / casing / correction, Save & Send, Reset to
+ * Factory, calibration commands) on any site they can access: their own or one shared with them
+ * (Admin Panel › Site Access). Same list as the backend (services/groundSiteAccess.ts
+ * GROUND_CALIBRATION_ROLES), which decides; every other role is view only. Sharing never changes this:
+ * site settings (edit / delete / access) stay with the owner and administrators.
+ */
+export const GROUND_CALIBRATION_ROLES: readonly string[] = ['super_admin', 'admin', 'engineer', 'operator'];
+export const canCalibrateGroundSite = (role: string | null | undefined): boolean => GROUND_CALIBRATION_ROLES.includes(String(role));
+
 /** Same rule as the backend (controllers/groundCalibrationController.ts SITE_KEY_REGEX). */
 export const SITE_KEY_REGEX = /^(?!(?:.*\/)?\.{1,2}(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+){0,9}$/;
 const REQUEST_ID_REGEX = /^[A-Za-z0-9_-]{1,64}$/;
@@ -272,7 +282,7 @@ export interface BridgeDeps {
   getFrameWindow: () => FrameWindow | null;
   apiFetch: (input: string, init?: RequestInit) => Promise<Response>;
   endpoints: GroundEndpoints;
-  /** UI hints only (the API decides): engineer / admin / super_admin. */
+  /** UI hints only (the API decides, per site): GROUND_CALIBRATION_ROLES. */
   canEdit: () => boolean;
   canCommand?: () => boolean;
   /** Socket.IO site rooms (omit: `watch` answers LIVE_UNAVAILABLE). */

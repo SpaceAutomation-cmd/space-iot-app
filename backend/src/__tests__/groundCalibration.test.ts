@@ -11,7 +11,9 @@
  *    role → limiter): defaults, Step 2 dimensions, Step 1 Air Calibration (refused on a sensor fault, by
  *    the request or by the backend's own live cache; the controller's / dashboard's 30 s average), water
  *    density, Match to Dip Meter (live or dashboard value, ±2 m), restore-factory, legacy two-point records,
- *    audit log, owner scoping, RBAC, capped history.
+ *    audit log, one record per site (GroundSite owner) shared by everyone who may access it, site scope
+ *    (owner / allowedUsers / admin; others 404), RBAC (operator / engineer / admin / super_admin write,
+ *    other roles view only), capped history.
  * In-memory models; no database or network.
  */
 import { test, describe, before, after } from 'node:test';
@@ -30,6 +32,7 @@ import { User } from '../models/User';
 import { ActivityLog } from '../models/ActivityLog';
 import { SystemConfig } from '../models/SystemConfig';
 import { GroundSensorCalibration } from '../models/GroundSensorCalibration';
+import { GroundSite } from '../models/GroundSite';
 import { signAccessToken } from '../utils/tokens';
 import * as G from '../services/glt500tCalibration';
 import { normalizeSiteKey } from '../controllers/groundCalibrationController';
@@ -406,11 +409,15 @@ const users = memoryCollection();
 const cals = memoryCollection([['owner', 'siteTopic']]);
 const logs = memoryCollection();
 const sysConfigs = memoryCollection();
+const groundSites = memoryCollection([['siteTopic']]);
 const restores: Array<() => void> = [];
 const savedConsole = { log: console.log, warn: console.warn, error: console.error };
 let server: http.Server;
 let base = '';
-let engineer: any, engineer2: any, operator: any, noScada: any;
+let engineer: any, engineer2: any, operator: any, ows: any, noScada: any;
+
+/** Every topic root the API tests calibrate: registered, owned by `engineer`. */
+const ENGINEER_SITES = ['spaceauto/gw/bw3', 'capuf/glt500t/bw9', 'capuf/glt500t/dip', 'capuf/glt500t/live-air', 'legacy/site', 'site/air30', 'site/cap', 'site/density', 'site/dip-offline'];
 
 const mkUser = (role: string, permissions: string[]) =>
   seed(users, { name: `${role} ${crypto.randomBytes(2).toString('hex')}`, email: `${role}-${crypto.randomBytes(3).toString('hex')}@example.com`, role, isActive: true, authProvider: 'google', permissions, subpagePermissions: [] });
@@ -428,11 +435,16 @@ const actions = () => logs.docs.map((l) => l.action);
 
 before(async () => {
   for (const k of ['log', 'warn', 'error'] as const) console[k] = () => {};
-  restores.push(installStubs(User, users), installStubs(GroundSensorCalibration, cals), installStubs(ActivityLog, logs), installStubs(SystemConfig, sysConfigs));
+  restores.push(installStubs(User, users), installStubs(GroundSensorCalibration, cals), installStubs(ActivityLog, logs), installStubs(SystemConfig, sysConfigs), installStubs(GroundSite, groundSites));
   engineer = await mkUser('engineer', ['dashboard', 'scada']);
   engineer2 = await mkUser('engineer', ['dashboard', 'scada']);
   operator = await mkUser('operator', ['dashboard', 'scada']);
+  ows = await mkUser('ows', ['dashboard', 'scada']);
   noScada = await mkUser('operator', ['dashboard', 'reports']);
+  // SITE is shared (Admin Panel › Site Access) with the operator and the OWS user; engineer2 is not assigned.
+  for (const siteTopic of ENGINEER_SITES) {
+    await seed(groundSites, { siteTopic, siteId: siteTopic.split('/').pop(), owner: engineer._id, allowedUsers: siteTopic === 'spaceauto/gw/bw3' ? [operator._id, ows._id] : [], enabled: true });
+  }
   const app = express();
   app.use(express.json());
   app.use('/api/ground-monitoring/calibration', groundCalibrationRoutes);
@@ -469,19 +481,20 @@ describe('/api/ground-monitoring/calibration', () => {
     const r = await call('GET', SITE, operator);
     assert.equal(r.status, 200);
     assert.equal(r.json.persisted, false);
-    assert.equal(r.json.canEdit, false, 'operators cannot edit');
+    assert.equal(r.json.canEdit, true, 'operators may calibrate a site shared with them');
+    assert.equal((await call('GET', SITE, ows)).json.canEdit, false, 'OWS is view only');
     assert.deepEqual(r.json.calibration, plain(G.factoryDefaults()));
     assert.equal(r.json.spec.FACTORY_ZERO_V, 0.5);
     assert.equal(r.json.spec.SPAN_V, 2);
     assert.equal((await call('GET', SITE, engineer)).json.canEdit, true);
   });
 
-  test('operators cannot save, air-calibrate or restore (403, audited)', async () => {
-    const r = await call('PUT', SITE, operator, DIMS);
+  test('view-only roles (OWS) cannot save, air-calibrate or restore, even on a site shared with them (403, audited)', async () => {
+    const r = await call('PUT', SITE, ows, DIMS);
     assert.equal(r.status, 403);
     assert.equal(r.json.code, 'FORBIDDEN');
-    assert.equal((await call('POST', SITE, operator, { airZeroVoltageV: 0.81 }, '/air-calibration')).status, 403);
-    assert.equal((await call('POST', SITE, operator, {}, '/restore-factory')).status, 403);
+    assert.equal((await call('POST', SITE, ows, { airZeroVoltageV: 0.81 }, '/air-calibration')).status, 403);
+    assert.equal((await call('POST', SITE, ows, {}, '/restore-factory')).status, 403);
     assert.ok(actions().filter((a) => a === 'GROUND_CALIBRATION_DENIED').length >= 3);
     assert.equal(cals.docs.length, 0);
   });
@@ -566,10 +579,15 @@ describe('/api/ground-monitoring/calibration', () => {
     }
   });
 
-  test('owner-scoped: another engineer sees factory defaults for the same topic root', async () => {
+  test('one record per site: a user it is shared with reads the same calibration; an unassigned engineer gets 404', async () => {
     const r = await call('GET', SITE, engineer2);
-    assert.equal(r.json.persisted, false);
-    assert.equal(r.json.calibration.airZeroVoltageV, 0.5);
+    assert.equal(r.status, 404);
+    assert.equal(r.json.code, 'SITE_NOT_FOUND');
+    const own = await call('GET', SITE, engineer);
+    const shared = await call('GET', SITE, operator);
+    assert.equal(shared.json.persisted, true);
+    assert.deepEqual(shared.json.calibration, own.json.calibration);
+    assert.equal(cals.docs.filter((d) => d.siteTopic === SITE).length, 1);
   });
 
   test('restore-factory: air zero 0.500 V and correction 0 (REQUIRED), wire and casing kept, history preserved, audited', async () => {
@@ -728,5 +746,112 @@ describe('/api/ground-monitoring/calibration', () => {
     const doc = cals.docs.find((d) => d.siteTopic === 'site/cap');
     assert.equal(doc.history.length, S.HISTORY_LIMIT);
     assert.equal(doc.history[doc.history.length - 1].wireLengthM, 40 + S.HISTORY_LIMIT + 2);
+  });
+});
+
+describe('Site Calibration: operators and engineers on owned and shared (allowedUsers) sites', () => {
+  const OWNED_BY_OPERATOR = 'share/op-owned';
+  const SHARED = 'share/eng-owned';
+  const DIMS = { wireLengthM: 40, casingHeightM: 0.5, correctionM: 0.1 };
+  let opOwner: any, engOwner: any, opShared: any, engShared: any, owsShared: any, viewerShared: any, opOutsider: any, engOutsider: any, admin: any;
+
+  const writes = (site: string, user: any) => [
+    () => call('PUT', site, user, DIMS),
+    () => call('POST', site, user, { airZeroVoltageV: 0.8, levelStatus: 'ok' }, '/air-calibration'),
+    () => call('POST', site, user, {}, '/restore-factory'),
+  ];
+
+  before(async () => {
+    const scada = ['dashboard', 'scada'];
+    opOwner = await mkUser('operator', scada);
+    engOwner = await mkUser('engineer', scada);
+    opShared = await mkUser('operator', scada);
+    engShared = await mkUser('engineer', scada);
+    owsShared = await mkUser('ows', scada);
+    viewerShared = await mkUser('viewer', scada);
+    opOutsider = await mkUser('operator', scada);
+    engOutsider = await mkUser('engineer', scada);
+    admin = await mkUser('admin', scada);
+    await seed(groundSites, { siteTopic: OWNED_BY_OPERATOR, siteId: 'op-owned', owner: opOwner._id, allowedUsers: [], enabled: true });
+    await seed(groundSites, {
+      siteTopic: SHARED, siteId: 'eng-owned', owner: engOwner._id, enabled: true,
+      allowedUsers: [opShared._id, engShared._id, owsShared._id, viewerShared._id],
+    });
+  });
+
+  test('an operator calibrates a site they own: save, air calibration, reset to factory', async () => {
+    for (const w of writes(OWNED_BY_OPERATOR, opOwner)) assert.equal((await w()).status, 200);
+    const doc = cals.docs.find((d) => d.siteTopic === OWNED_BY_OPERATOR);
+    assert.equal(String(doc.owner), String(opOwner._id));
+    assert.deepEqual(doc.history.map((h: any) => h.action), ['save', 'air-calibration', 'restore-factory']);
+  });
+
+  test('operators and engineers in allowedUsers calibrate a shared site; one record under the site owner, every change attributed', async () => {
+    assert.equal((await call('GET', SHARED, opShared)).json.canEdit, true);
+    assert.equal((await call('GET', SHARED, engShared)).json.canEdit, true);
+    const saved = await call('PUT', SHARED, opShared, DIMS);
+    assert.equal(saved.status, 200, JSON.stringify(saved.json));
+    assert.equal((await call('POST', SHARED, engShared, { airZeroVoltageV: 0.8123, levelStatus: 'ok' }, '/air-calibration')).status, 200);
+    const owner = await call('GET', SHARED, engOwner);
+    assert.equal(owner.json.calibration.wireLengthM, 40, "the owner sees the shared operator's dimensions");
+    assert.equal(owner.json.calibration.airZeroVoltageV, 0.8123, "and the shared engineer's air zero");
+    assert.equal((await call('POST', SHARED, opShared, {}, '/restore-factory')).status, 200);
+    const docs = cals.docs.filter((d) => d.siteTopic === SHARED);
+    assert.equal(docs.length, 1, 'one record per site');
+    assert.equal(String(docs[0].owner), String(engOwner._id), 'kept under the GroundSite owner');
+    assert.deepEqual(docs[0].history.map((h: any) => [h.action, String(h.by)]), [
+      ['save', String(opShared._id)], ['air-calibration', String(engShared._id)], ['restore-factory', String(opShared._id)],
+    ]);
+    assert.equal(String(docs[0].calibratedById), String(opShared._id));
+    const audit = logs.docs.filter((l) => l.target === SHARED && ['GROUND_CALIBRATION_SAVED', 'GROUND_AIR_CALIBRATION', 'GROUND_CALIBRATION_RESTORED'].includes(l.action));
+    assert.deepEqual(audit.map((l) => [l.action, String(l.user), l.userRole]), [
+      ['GROUND_CALIBRATION_SAVED', String(opShared._id), 'operator'],
+      ['GROUND_AIR_CALIBRATION', String(engShared._id), 'engineer'],
+      ['GROUND_CALIBRATION_RESTORED', String(opShared._id), 'operator'],
+    ]);
+  });
+
+  test('operators and engineers cannot read or calibrate a site they are not assigned to (404, audited, nothing stored)', async () => {
+    const before = JSON.stringify(cals.docs.find((d) => d.siteTopic === SHARED));
+    for (const user of [opOutsider, engOutsider]) {
+      assert.equal((await call('GET', SHARED, user)).status, 404);
+      for (const w of writes(SHARED, user)) {
+        const r = await w();
+        assert.equal(r.status, 404);
+        assert.equal(r.json.code, 'SITE_NOT_FOUND');
+      }
+      for (const w of writes('share/unregistered', user)) assert.equal((await w()).status, 404, 'unregistered topics: administrators only');
+    }
+    assert.equal(JSON.stringify(cals.docs.find((d) => d.siteTopic === SHARED)), before);
+    assert.equal(cals.docs.some((d) => d.siteTopic === 'share/unregistered'), false);
+    assert.equal(logs.docs.filter((l) => l.action === 'GROUND_CALIBRATION_DENIED' && l.details?.reason === 'site_not_in_scope' && l.target === SHARED).length, 6);
+  });
+
+  test('view-only roles in allowedUsers (OWS, viewer) cannot calibrate (403)', async () => {
+    const before = JSON.stringify(cals.docs.find((d) => d.siteTopic === SHARED));
+    for (const user of [owsShared, viewerShared]) {
+      assert.equal((await call('GET', SHARED, user)).json.canEdit, false);
+      for (const w of writes(SHARED, user)) assert.equal((await w()).status, 403);
+    }
+    assert.equal(JSON.stringify(cals.docs.find((d) => d.siteTopic === SHARED)), before);
+  });
+
+  test("administrators calibrate any site into its owner's record; a record kept under the caller's own id is carried over", async () => {
+    const site = 'share/legacy';
+    await seed(groundSites, { siteTopic: site, siteId: 'legacy', owner: engOwner._id, allowedUsers: [], enabled: true });
+    await seed(cals, {
+      owner: admin._id, siteTopic: site, deviceKey: site, sensorModel: 'GLT500T', airZeroVoltageV: 0.79, wireLengthM: 30, casingHeightM: 0.4,
+      correctionM: 0, calibrationStatus: 'VALID', history: [{ at: new Date('2026-11-01T00:00:00Z'), action: 'save', by: admin._id, byName: 'Admin', calibrationStatus: 'VALID', notes: '' }],
+    });
+    assert.equal((await call('GET', site, admin)).json.calibration.airZeroVoltageV, 0.79, 'served until the site record exists');
+    assert.equal((await call('PUT', site, admin, { wireLengthM: 31, casingHeightM: 0.4 })).status, 200);
+    const siteDoc = cals.docs.find((d) => d.siteTopic === site && String(d.owner) === String(engOwner._id));
+    assert.ok(siteDoc, "now kept under the site owner");
+    assert.equal(siteDoc.airZeroVoltageV, 0.79, 'the air zero is carried over');
+    assert.equal(siteDoc.history.length, 2, 'with its history');
+    assert.equal((await call('GET', site, engOwner)).json.calibration.wireLengthM, 31, 'the owner sees it');
+    // An unregistered topic keeps the administrator's own record, as before.
+    assert.equal((await call('PUT', 'share/admin-only', admin, DIMS)).status, 200);
+    assert.equal(String(cals.docs.find((d) => d.siteTopic === 'share/admin-only').owner), String(admin._id));
   });
 });

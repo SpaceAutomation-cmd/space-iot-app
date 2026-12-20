@@ -1,11 +1,12 @@
 import { Request, Response } from 'express';
+import { Types } from 'mongoose';
 import { GroundSensorCalibration, IGroundSensorCalibration, ICalibrationHistoryEntry } from '../models/GroundSensorCalibration';
 import {
   GLT500T_SPEC, Glt500tCalibration, calibrationStatusOf, factoryDefaults, levelStatusFromVoltage, isSensorFaultStatus,
   normalizeStoredCalibration, validateAirCalibration, validateSiteDimensions, AIR_CAL_SENSOR_FAULT_MESSAGE,
   AIR_WINDOW_REASONS, DIP_MATCH_TOO_LARGE_MESSAGE, dipMeterCorrection, evaluateLevel,
 } from '../services/glt500tCalibration';
-import { ENGINEERING_ROLES } from '../middleware/controllerAccess';
+import { canCalibrateGroundSites, groundCalibrationScope } from '../services/groundSiteAccess';
 import { logActivity } from '../utils/logActivity';
 import { getGroundMonitoringService } from './groundMonitoringController';
 
@@ -24,7 +25,12 @@ import { getGroundMonitoringService } from './groundMonitoringController';
  *   POST …/restore-factory    air zero back to 0.500 V and correction 0 m (wire and casing kept)
  *
  * `siteKey` is the site's MQTT topic root (e.g. capuf/glt500t/bw3), URL-encoded as one path segment.
- * Records are owner-scoped, like every 4G controller API. The API is called only by the authenticated
+ * Site scope (services/groundSiteAccess.ts): a site the caller cannot access (not its owner, not in its
+ * allowedUsers, not an administrator) answers 404 SITE_NOT_FOUND, like an unknown one. A registered site
+ * has ONE record, kept under its GroundSite owner, so the owner, every user it is shared with and the
+ * administrators all read and update the same active calibration; the history entry and the
+ * ActivityLog record name who made each change. Writes need GROUND_CALIBRATION_ROLES (operator,
+ * engineer, admin, super_admin), checked by the router. The API is called only by the authenticated
  * SCADA wrapper (app/scada/ground-monitoring/page.tsx), never by the sandboxed dashboard, which has no
  * token. The controller copy is updated separately through POST /api/ground-monitoring/command
  * (AIR_CAL / WIRE / CASING / CORRECTION / DENSITY), which the dashboard sends after a successful save here.
@@ -39,8 +45,7 @@ export function normalizeSiteKey(raw: unknown): string | null {
   return key.length > 0 && key.length <= 128 && SITE_KEY_REGEX.test(key) ? key : null;
 }
 
-export const canEditCalibration = (user: { role?: string; isActive?: boolean } | undefined): boolean =>
-  !!user && user.isActive !== false && (ENGINEERING_ROLES as readonly string[]).includes(String(user.role));
+export const canEditCalibration = canCalibrateGroundSites;
 
 const iso = (d: unknown): string | null => (d instanceof Date ? d.toISOString() : typeof d === 'string' ? d : null);
 const actorName = (user: any): string => String(user?.name || user?.email || 'Unknown');
@@ -64,8 +69,30 @@ function historyEntry(action: ICalibrationHistoryEntry['action'], user: any, cal
   };
 }
 
-/** Stores `next` for (owner, siteKey), appending to the capped history. Returns the stored record. */
-async function persist(user: any, siteKey: string, existing: IGroundSensorCalibration | null, next: Glt500tCalibration, entry: ICalibrationHistoryEntry) {
+type Scope = { owner: Types.ObjectId | string; registered: boolean };
+
+/**
+ * The site's record: the one under the scope owner; until that exists, a record the caller kept under
+ * their own id before calibrations became per site (it is copied to the site's record on the next write).
+ */
+async function loadRecord(scope: Scope, user: any, siteKey: string) {
+  const doc = await GroundSensorCalibration.findOne({ owner: scope.owner, siteTopic: siteKey });
+  if (doc || String(scope.owner) === String(user._id)) return doc;
+  return GroundSensorCalibration.findOne({ owner: user._id, siteTopic: siteKey });
+}
+
+/** Resolves the caller's scope for the site, or answers 404 SITE_NOT_FOUND (audited for writes). */
+async function scopeOr404(req: Request, res: Response, siteKey: string, action: string | null): Promise<Scope | null> {
+  const scope = await groundCalibrationScope(req.user, siteKey);
+  if (!scope) {
+    if (action) void logActivity(req.user, 'GROUND_CALIBRATION_DENIED', 'ground_monitoring', siteKey, undefined, { action, reason: 'site_not_in_scope' });
+    res.status(404).json({ error: 'Site not found', message: 'No such Ground Monitoring site.', code: 'SITE_NOT_FOUND' });
+  }
+  return scope;
+}
+
+/** Stores `next` as the site's record (scope owner, siteKey), appending to the capped history. Returns the stored record. */
+async function persist(user: any, scope: Scope, siteKey: string, existing: IGroundSensorCalibration | null, next: Glt500tCalibration, entry: ICalibrationHistoryEntry) {
   const history = [...(existing?.history ?? []), entry].slice(-GLT500T_SPEC.HISTORY_LIMIT);
   const fields = {
     sensorModel: GLT500T_SPEC.SENSOR_MODEL,
@@ -82,11 +109,12 @@ async function persist(user: any, siteKey: string, existing: IGroundSensorCalibr
     notes: next.notes,
     history,
   };
-  if (existing) {
+  if (existing && String(existing.owner) === String(scope.owner)) {
     await GroundSensorCalibration.updateOne({ _id: existing._id }, { $set: fields });
     return GroundSensorCalibration.findOne({ _id: existing._id });
   }
-  return GroundSensorCalibration.create({ owner: user._id, siteTopic: siteKey, deviceKey: siteKey, ...fields });
+  // New, or carried over from the caller's own pre-per-site record (left in place, no longer read once this exists).
+  return GroundSensorCalibration.create({ owner: scope.owner, siteTopic: siteKey, deviceKey: siteKey, ...fields });
 }
 
 function siteKeyOr400(req: Request, res: Response): string | null {
@@ -122,7 +150,9 @@ export async function getCalibration(req: Request, res: Response) {
   const siteKey = siteKeyOr400(req, res);
   if (!siteKey) return;
   try {
-    const doc = await GroundSensorCalibration.findOne({ owner: req.user._id, siteTopic: siteKey });
+    const scope = await scopeOr404(req, res, siteKey, null);
+    if (!scope) return;
+    const doc = await loadRecord(scope, req.user, siteKey);
     return res.json({
       siteKey, persisted: !!doc, calibration: view(doc), history: historyView(doc),
       spec: GLT500T_SPEC, canEdit: canEditCalibration(req.user),
@@ -146,7 +176,9 @@ export async function saveCalibration(req: Request, res: Response) {
     return res.status(400).json({ error: 'Invalid calibration', code: 'CALIBRATION_INVALID', errors: [{ code: 'DIP_INVALID', field: 'dipMeterBglM', message: 'Enter the dip meter reading in metres below ground level.' }] });
   }
   try {
-    const existing = await GroundSensorCalibration.findOne({ owner: req.user._id, siteTopic: siteKey });
+    const scope = await scopeOr404(req, res, siteKey, 'save');
+    if (!scope) return;
+    const existing = await loadRecord(scope, req.user, siteKey);
     const before = view(existing);
     const { dipMeterBglM: _dip, ...dims } = body;
     const check = validateSiteDimensions({ waterDensityKgM3: before.waterDensityKgM3, ...dims });
@@ -180,7 +212,7 @@ export async function saveCalibration(req: Request, res: Response) {
     }
 
     const action = match ? 'dip-meter-match' : 'save';
-    const saved = await persist(req.user, siteKey, existing, next, historyEntry(action, req.user, next, at));
+    const saved = await persist(req.user, scope, siteKey, existing, next, historyEntry(action, req.user, next, at));
     const after = view(saved);
     if (match) {
       void logActivity(req.user, 'GROUND_CALIBRATION_DIP_MATCH', 'ground_monitoring', siteKey, saved?._id ? String(saved._id) : undefined, {
@@ -221,6 +253,14 @@ export async function airCalibration(req: Request, res: Response) {
   if (body.source !== undefined && !(AIR_SOURCES as readonly unknown[]).includes(body.source)) {
     return res.status(400).json({ error: 'Invalid air calibration', code: 'CALIBRATION_INVALID', errors: [{ code: 'SOURCE_INVALID', field: 'source', message: `source must be one of ${AIR_SOURCES.join(', ')}.` }] });
   }
+  let scope: Scope | null;
+  try {
+    scope = await scopeOr404(req, res, siteKey, 'air_calibration');
+  } catch (err) {
+    console.error('[ground-calibration] scope lookup failed:', err);
+    return res.status(500).json({ error: 'Could not save the air calibration', code: 'CALIBRATION_SAVE_FAILED' });
+  }
+  if (!scope) return;
   const source = (body.source ?? 'instant') as AirSource;
   const samples = isFiniteNumber(body.samples) && Number.isInteger(body.samples) && body.samples >= 0 && body.samples <= 1_000_000 ? body.samples : null;
   const spreadMv = isFiniteNumber(body.spreadMv) && body.spreadMv >= 0 && body.spreadMv <= 10_000 ? Math.round(body.spreadMv * 100) / 100 : null;
@@ -263,14 +303,14 @@ export async function airCalibration(req: Request, res: Response) {
     });
   }
   try {
-    const existing = await GroundSensorCalibration.findOne({ owner: req.user._id, siteTopic: siteKey });
+    const existing = await loadRecord(scope, req.user, siteKey);
     const before = view(existing);
     const at = new Date();
     const next: Glt500tCalibration = {
       ...before, airZeroVoltageV: check.value, airCalibratedAt: at.toISOString(), calibrationStatus: 'VALID',
       lastCalibrationDate: at.toISOString(), calibratedBy: actorName(req.user),
     };
-    const saved = await persist(req.user, siteKey, existing, next, historyEntry('air-calibration', req.user, next, at));
+    const saved = await persist(req.user, scope, siteKey, existing, next, historyEntry('air-calibration', req.user, next, at));
     const after = view(saved);
     void logActivity(req.user, 'GROUND_AIR_CALIBRATION', 'ground_monitoring', siteKey, saved?._id ? String(saved._id) : undefined, {
       siteKey, airZeroVoltageV: after.airZeroVoltageV, previousAirZeroVoltageV: before.airZeroVoltageV, source, samples, spreadMv,
@@ -291,7 +331,9 @@ export async function restoreFactoryCalibration(req: Request, res: Response) {
   const siteKey = siteKeyOr400(req, res);
   if (!siteKey) return;
   try {
-    const existing = await GroundSensorCalibration.findOne({ owner: req.user._id, siteTopic: siteKey });
+    const scope = await scopeOr404(req, res, siteKey, 'restore_factory');
+    if (!scope) return;
+    const existing = await loadRecord(scope, req.user, siteKey);
     const before = view(existing);
     const at = new Date();
     const f = factoryDefaults();
@@ -305,7 +347,7 @@ export async function restoreFactoryCalibration(req: Request, res: Response) {
       calibratedBy: actorName(req.user),
       notes: 'Factory calibration restored.',
     };
-    const saved = await persist(req.user, siteKey, existing, next, historyEntry('restore-factory', req.user, next, at));
+    const saved = await persist(req.user, scope, siteKey, existing, next, historyEntry('restore-factory', req.user, next, at));
     const after = view(saved);
     void logActivity(req.user, 'GROUND_CALIBRATION_RESTORED', 'ground_monitoring', siteKey, saved?._id ? String(saved._id) : undefined,
       { siteKey, previousAirZeroVoltageV: before.airZeroVoltageV, previousCorrectionM: before.correctionM }, { before: { ...before }, after: { ...after } });

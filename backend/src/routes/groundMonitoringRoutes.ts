@@ -3,16 +3,16 @@ import { auth } from '../middleware/auth';
 import { requirePage, API_PAGE_ACCESS } from '../middleware/pagePermission';
 import { requireModule } from '../middleware/modulePermission';
 import { groundCommandLimiter } from '../middleware/rateLimiter';
-import { ENGINEERING_ROLES } from '../middleware/controllerAccess';
 import { logActivity } from '../utils/logActivity';
 import { getGroundStatus, sendGroundCommand } from '../controllers/groundMonitoringController';
 import { createGroundSite, deleteGroundSite, listGroundSites, updateGroundSite } from '../controllers/groundSiteController';
-import { canManageGroundSites } from '../services/groundSiteAccess';
+import { canCalibrateGroundSites, canManageGroundSites } from '../services/groundSiteAccess';
 
 /**
  * /api/ground-monitoring — live data and firmware calibration commands (docs/ground-monitoring-broker-migration.md).
  *   GET  /status    any role with the SCADA page and the Ground Monitoring module
- *   POST /command   + engineer / admin / super_admin, 20 per 10 minutes per user, audited
+ *   POST /command   + operator / engineer / admin / super_admin (GROUND_CALIBRATION_ROLES) on a site the
+ *                   caller can access (owner or allowedUsers; admins: all), 20 per 10 minutes per user, audited
  *   GET    /sites       site registry, scoped to the caller's sites (admins: all)
  *   POST   /sites       + engineer / admin / super_admin, audited
  *   PATCH  /sites/:id   + engineer (own sites) / admin / super_admin, audited
@@ -23,8 +23,8 @@ import { canManageGroundSites } from '../services/groundSiteAccess';
 const router = Router();
 const access = [auth, requirePage(API_PAGE_ACCESS.groundMonitoring), requireModule('scada.ground_monitoring')];
 
-export const canSendGroundCommand = (user: { role?: string; isActive?: boolean } | undefined): boolean =>
-  !!user && user.isActive !== false && (ENGINEERING_ROLES as readonly string[]).includes(String(user.role));
+/** Calibration commands follow the calibration roles (services/groundSiteAccess.ts); the site scope is checked in the handler. */
+export const canSendGroundCommand = canCalibrateGroundSites;
 
 const requireCommandRole = (req: Request, res: Response, next: NextFunction) => {
   if (canSendGroundCommand(req.user)) return next();
@@ -35,7 +35,7 @@ const requireCommandRole = (req: Request, res: Response, next: NextFunction) => 
   }
   return res.status(403).json({
     error: 'Insufficient permissions',
-    message: 'Only engineers and administrators can send calibration commands.',
+    message: 'Only operators, engineers and administrators can send calibration commands.',
     code: 'FORBIDDEN',
   });
 };

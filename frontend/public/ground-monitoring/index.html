@@ -971,7 +971,7 @@ let cmds={};
 function cmdClearAll(){for(const c of Object.values(cmds)){clearTimeout(c.ackTimer);clearTimeout(c.verifyTimer);}cmds={};}
 function cmdReady(){
   if(!gmBridge.available)return 'Only available inside the SpaceIoT app.';
-  if(!gmBridge.canCommand)return 'Only engineers and administrators can send calibration commands.';
+  if(!gmBridge.canCommand)return 'Only operators, engineers and administrators can send calibration commands.';
   if(!gm.topic)return 'Select a site first.';
   if(gm.link===false)return 'The live link to the SpaceIoT backend is down.';
   if(!gm.broker||!gm.broker.connected)return 'The SpaceIoT backend is not connected to the Ground Monitoring broker.';
@@ -1027,7 +1027,7 @@ const corrInput=v=>v.toFixed(Math.abs(v*100-Math.round(v*100))>1e-6?3:2);
 function calEditBlocked(){
   if(!GLT)return 'The calibration module (glt500t-calibration.js) did not load: reload the dashboard.';
   if(!gmBridge.available)return 'Calibration is only available inside the SpaceIoT app (SCADA › Ground Monitoring).';
-  if(!gmBridge.canEdit)return 'Only engineers and administrators can change calibration.';
+  if(!gmBridge.canEdit)return 'Only operators, engineers and administrators can change calibration.';
   if(!gm.topic||!cal.siteKey)return 'Select a site first.';
   if(cal.state!=='loaded')return cal.state==='error'?'The calibration of this site could not be loaded: reload the dashboard.':'Loading the calibration of this site…';
   return null;

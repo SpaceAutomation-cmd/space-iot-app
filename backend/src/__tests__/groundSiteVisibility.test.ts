@@ -5,7 +5,9 @@
  *    the socket watch / overview and Groundwater reports;
  *  - users left unchecked are denied; unchecking revokes at once, also for the previous owner (the
  *    acting admin takes over `owner`) and for connected sockets;
- *  - invalid ids → 400, non-admins → 403; changes audited; view access never grants edit rights.
+ *  - invalid ids → 400, non-admins → 403; changes audited; access never grants site edit / delete rights;
+ *  - a shared site can be calibrated (calibration API + commands) by operators and engineers, never by
+ *    view-only roles, and never by users it is not shared with.
  * Models are in-memory; no database or broker is contacted.
  */
 import { test, describe, before, after } from 'node:test';
@@ -19,6 +21,7 @@ process.env.JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(64).toStri
 
 import adminRoutes from '../routes/adminRoutes';
 import groundMonitoringRoutes from '../routes/groundMonitoringRoutes';
+import groundCalibrationRoutes from '../routes/groundCalibrationRoutes';
 import reportRoutes from '../routes/reportRoutes';
 import { setGroundMonitoringService } from '../controllers/groundMonitoringController';
 import { DEFAULT_GROUND_TOPIC_PREFIX, GroundMonitoringService, groundSiteRoom } from '../services/groundMonitoringMqttService';
@@ -29,6 +32,7 @@ import { ActivityLog } from '../models/ActivityLog';
 import { SystemConfig } from '../models/SystemConfig';
 import { GroundSite } from '../models/GroundSite';
 import { GroundTelemetry } from '../models/GroundTelemetry';
+import { GroundSensorCalibration } from '../models/GroundSensorCalibration';
 import { signAccessToken } from '../utils/tokens';
 import { memoryCollection, installStubs, seed } from './helpers/memoryModel';
 
@@ -42,6 +46,7 @@ const logs = memoryCollection();
 const sysConfigs = memoryCollection();
 const groundSites = memoryCollection([['siteTopic']]);
 const telemetry = memoryCollection();
+const calibrations = memoryCollection([['owner', 'siteTopic']]);
 const restores: Array<() => void> = [];
 const savedConsole = { log: console.log, warn: console.warn, error: console.error };
 let server: http.Server;
@@ -99,13 +104,14 @@ before(async () => {
   for (const k of ['log', 'warn', 'error'] as const) console[k] = () => {};
   restores.push(
     installStubs(User, users), installStubs(ActivityLog, logs), installStubs(SystemConfig, sysConfigs),
-    installStubs(GroundSite, groundSites), installStubs(GroundTelemetry, telemetry),
+    installStubs(GroundSite, groundSites), installStubs(GroundTelemetry, telemetry), installStubs(GroundSensorCalibration, calibrations),
   );
   setGroundMonitoringService(svc);
   for (const t of [A, B, C]) svc.handleMessage(t, JSON.stringify({ water_level_bgl_m: 10.5, temperature_c: 25, level_status: 'OK' }), false);
   const app = express();
   app.use(express.json());
   app.use('/api/admin', adminRoutes);
+  app.use('/api/ground-monitoring/calibration', groundCalibrationRoutes);
   app.use('/api/ground-monitoring', groundMonitoringRoutes);
   app.use('/api/reports', reportRoutes);
   server = http.createServer(app);
@@ -178,7 +184,60 @@ describe('Ground site visibility (allowedUsers, Admin Panel only)', () => {
     assert.equal((await call('PATCH', `/api/ground-monitoring/sites/${siteIdOf(B)}`, engViewer, { displayName: 'mine now' })).status, 404);
     assert.equal((await call('DELETE', `/api/ground-monitoring/sites/${siteIdOf(B)}`, engViewer)).status, 404);
     assert.equal((await call('PATCH', `/api/ground-monitoring/sites/${siteIdOf(B)}`, viewers[0], { displayName: 'x' })).status, 403, 'operator: no site management');
-    assert.equal((await call('POST', '/api/ground-monitoring/command', viewers[0], { topic: B, command: 'CAL_STATUS' })).status, 403, 'operator: no commands');
+    const cmd = await call('POST', '/api/ground-monitoring/command', viewers[0], { topic: B, command: 'WIRE', value: 52 });
+    assert.equal(cmd.status, 404, 'operator: no commands to a site not shared with them');
+    assert.equal(cmd.json.code, 'SITE_NOT_FOUND');
+  });
+
+  test('a shared site: operators and engineers in allowedUsers calibrate it; view-only roles and unassigned users cannot; nobody shared edits or deletes it', async () => {
+    const D = `${P}/vis-d`;
+    const cal = (u: any, method: string, suffix = '', body?: unknown) => call(method, `/api/ground-monitoring/calibration/${encodeURIComponent(D)}${suffix}`, u, body);
+    const owner = await mkUser('engineer');
+    const op = await mkUser('operator');
+    const eng = await mkUser('engineer');
+    const ows = await mkUser('ows');
+    const viewer = await mkUser('viewer');
+    const strangers = [await mkUser('operator'), await mkUser('engineer')];
+    await seed(groundSites, { siteTopic: D, siteId: 'vis-d', owner: owner._id, allowedUsers: [], enabled: true });
+    const grant = await call('PUT', `/api/admin/ground-sites/${siteIdOf(D)}/access`, admin, { allowedUsers: [String(owner._id), String(op._id), String(eng._id), String(ows._id), String(viewer._id)] });
+    assert.equal(grant.status, 200);
+
+    for (const u of [op, eng]) {
+      const list = (await call('GET', '/api/ground-monitoring/sites', u)).json.sites.find((s: any) => s.siteTopic === D);
+      assert.equal(list.shared, true, 'still listed as shared');
+      assert.equal((await cal(u, 'GET')).json.canEdit, true, `${u.role}: calibration unlocked on a shared site`);
+      assert.equal((await cal(u, 'PUT', '', { wireLengthM: 45, casingHeightM: 0.5 })).status, 200);
+      assert.equal((await cal(u, 'POST', '/air-calibration', { airZeroVoltageV: 0.81, levelStatus: 'ok' })).status, 200);
+      assert.equal((await cal(u, 'POST', '/restore-factory', {})).status, 200);
+      assert.equal((await call('POST', '/api/ground-monitoring/command', u, { topic: D, command: 'CASING', value: 0.5 })).status, 503, 'passes role and scope; no broker in this test');
+    }
+    assert.equal(calibrations.docs.filter((d) => d.siteTopic === D).length, 1, 'one shared record');
+    assert.equal(String(calibrations.docs.find((d) => d.siteTopic === D).owner), String(owner._id));
+
+    for (const u of [ows, viewer]) {
+      assert.equal((await cal(u, 'GET')).json.canEdit, false, `${u.role}: view only`);
+      assert.equal((await cal(u, 'PUT', '', { wireLengthM: 45 })).status, 403);
+      assert.equal((await cal(u, 'POST', '/air-calibration', { airZeroVoltageV: 0.81 })).status, 403);
+      assert.equal((await cal(u, 'POST', '/restore-factory', {})).status, 403);
+      assert.equal((await call('POST', '/api/ground-monitoring/command', u, { topic: D, command: 'WIRE', value: 45 })).status, 403);
+    }
+    for (const u of strangers) {
+      assert.equal((await cal(u, 'GET')).status, 404);
+      assert.equal((await cal(u, 'PUT', '', { wireLengthM: 45 })).status, 404);
+      assert.equal((await call('POST', '/api/ground-monitoring/command', u, { topic: D, command: 'WIRE', value: 45 })).status, 404);
+    }
+
+    // Site records stay with the owner and administrators.
+    const before = JSON.stringify(siteDoc(D));
+    for (const u of [op, eng, ows, viewer]) {
+      assert.notEqual((await call('PATCH', `/api/ground-monitoring/sites/${siteIdOf(D)}`, u, { displayName: 'taken', enabled: false })).status, 200, `${u.role}: no edit`);
+      assert.notEqual((await call('DELETE', `/api/ground-monitoring/sites/${siteIdOf(D)}`, u)).status, 200, `${u.role}: no delete`);
+      assert.equal((await call('PUT', `/api/admin/ground-sites/${siteIdOf(D)}/access`, u, { allowedUsers: [String(u._id)] })).status, 403, `${u.role}: no access control`);
+    }
+    assert.equal((await call('PATCH', `/api/ground-monitoring/sites/${siteIdOf(D)}`, op, { displayName: 'x' })).status, 403, 'operators: no site management at all');
+    assert.equal((await call('PATCH', `/api/ground-monitoring/sites/${siteIdOf(D)}`, eng, { displayName: 'x' })).status, 404, 'shared engineer: not their site record');
+    assert.equal(JSON.stringify(siteDoc(D)), before, 'site record unchanged');
+    assert.equal((await call('PATCH', `/api/ground-monitoring/sites/${siteIdOf(D)}`, owner, { displayName: 'Well D' })).status, 200, 'the owner still edits it');
   });
 
   test('unchecking revokes at once, including the previous owner and connected sockets', async () => {

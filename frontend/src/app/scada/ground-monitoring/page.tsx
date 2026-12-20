@@ -31,14 +31,12 @@ import { useRole } from '@/hooks/useRole';
 import { apiFetch } from '@/lib/apiFetch';
 import { API_ENDPOINTS } from '@/lib/config';
 import { createAuthenticatedSocket } from '@/lib/socket';
-import { createGroundMonitoringBridge, joinWithTimeout, JoinResult } from '@/lib/groundCalibrationBridge';
+import { canCalibrateGroundSite, createGroundMonitoringBridge, joinWithTimeout, JoinResult } from '@/lib/groundCalibrationBridge';
 import { ManageGroundSitesButton } from '@/components/ground-monitoring/ManageGroundSitesButton';
 
 const GROUND_MONITORING_SRC = '/ground-monitoring/index.html';
 /** No allow-same-origin (GM-02): the framed page must never share this origin's storage. */
 const GROUND_MONITORING_SANDBOX = 'allow-scripts allow-forms allow-modals allow-downloads';
-/** Roles the API lets change calibration and send commands (UI hint for the dashboard; the API decides). */
-const CALIBRATION_EDIT_ROLES = ['super_admin', 'admin', 'engineer'];
 
 function GroundMonitoringView() {
   const [loaded, setLoaded] = useState(false);
@@ -61,8 +59,10 @@ function GroundMonitoringView() {
       status: API_ENDPOINTS.GROUND_STATUS,
       command: API_ENDPOINTS.GROUND_COMMAND,
     },
-    canEdit: () => CALIBRATION_EDIT_ROLES.includes(roleRef.current),
-    canCommand: () => CALIBRATION_EDIT_ROLES.includes(roleRef.current),
+    // UI hints for the dashboard (operator / engineer / admin / super_admin, lib/groundCalibrationBridge.ts);
+    // the API decides per site (owned or shared through Site Access) and its `canEdit` answer wins.
+    canEdit: () => canCalibrateGroundSite(roleRef.current),
+    canCommand: () => canCalibrateGroundSite(roleRef.current),
     live: {
       join: (topic) => {
         const socket = socketRef.current;

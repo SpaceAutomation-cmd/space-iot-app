@@ -228,9 +228,14 @@ describe('lib/groundSites API client', () => {
 });
 
 describe('Manage Sites dialog', () => {
-  let Dialog;
+  let Dialog, sharedSiteBadge;
   before(async () => {
-    ({ GroundSitesManagerDialog: Dialog } = await loadComponent('components/ground-monitoring/GroundSitesManagerDialog.tsx', { real: ['@/lib/groundSites'] }));
+    ({ GroundSitesManagerDialog: Dialog, sharedSiteBadge } = await loadComponent('components/ground-monitoring/GroundSitesManagerDialog.tsx', { real: ['@/lib/groundSites', '@/lib/groundCalibrationBridge'] }));
+  });
+
+  test('shared-site badge: calibration roles keep calibration; view-only roles see view only', () => {
+    for (const role of ['operator', 'engineer', 'admin', 'super_admin']) assert.equal(sharedSiteBadge(role), 'Shared with you · calibration allowed, site settings view only', role);
+    for (const role of ['ows', 'viewer', 'supervisor']) assert.equal(sharedSiteBadge(role), 'Shared with you · view only', role);
   });
 
   const UNREG = { siteTopic: `${P}/new-well`, siteId: 'new-well', lastSeenAt: '2026-12-15T06:00:00.000Z', dropped: true };
@@ -375,7 +380,7 @@ describe('Manage Sites dialog', () => {
     h.unmount();
   });
 
-  test('engineer: a site shared through the Admin Panel is listed as view only (no switch, Edit or Delete)', async () => {
+  test('engineer: a site shared through the Admin Panel has no switch, Edit or Delete, and its badge keeps calibration allowed', async () => {
     const shared = { ...SITE_B, id: ID(5), siteTopic: `${P}/shared`, siteId: 'shared', displayName: 'Shared Well', enabled: true, owner: null, shared: true };
     serve({ sites: [SITE_A, shared] });
     const h = mount(Dialog, store, { open: true, role: 'engineer', onClose: () => {} });
@@ -383,7 +388,7 @@ describe('Manage Sites dialog', () => {
     const items = findAll(tree, (n) => n.type === 'li');
     const sharedItem = items.find((li) => /Shared Well/.test(textOf(li)));
     const ownItem = items.find((li) => /Village Well 3/.test(textOf(li)));
-    assert.match(textOf(sharedItem), /Shared with you · view only/);
+    assert.match(textOf(sharedItem), /Shared with you · calibration allowed, site settings view only/);
     assert.equal(findAll(sharedItem, (n) => n.type === 'button').length, 0, 'no switch, Edit or Delete on a shared site');
     assert.equal(findAll(ownItem, (n) => n.type === 'button').length, 3, 'own site: switch, Edit, Delete');
     assert.equal(gs.parseGroundSiteList({ sites: [shared, SITE_A] }).sites.map((x) => x.shared).join(), 'true,false');

@@ -470,7 +470,7 @@ describe('Site Calibration — Step 1 Air Calibration (30 seconds)', () => {
     telemetry(op.page, { level_voltage_v: 0.81 });
     op.page.$('calAirRun').click();
     await flush();
-    assert.match(op.page.$('calAirState').textContent, /Air Calibration runs on the controller: Only engineers and administrators can send calibration commands\./);
+    assert.match(op.page.$('calAirState').textContent, /Air Calibration runs on the controller: Only operators, engineers and administrators can send calibration commands\./);
   });
 
   test('a server refusal (409 SENSOR_FAULT) of the controller\'s value is shown as a failure', async () => {
@@ -634,12 +634,17 @@ describe('Site Calibration — Step 2 Site Dimensions & Correction', () => {
     assert.equal(page.$('calCorr').value, '0.00');
   });
 
-  test('operators: every calibration action is disabled (the API refuses them anyway)', async () => {
+  test('view-only roles (canEdit false): every calibration action is disabled (the API refuses them anyway)', async () => {
     const { page } = await inApp({ canEdit: false, canCommand: false });
     for (const id of ['calAirRun', 'calSave', 'calReset', 'calDipMatch', 'calDensitySave']) {
       assert.equal(page.$(id).disabled, true, id);
-      assert.match(page.$(id).title, /engineers and administrators/);
+      assert.match(page.$(id).title, /Only operators, engineers and administrators/);
     }
+  });
+
+  test('calibration roles (canEdit true): Air Calibration, Save & Send, Reset to Factory, Dip Meter and Density are enabled', async () => {
+    const { page } = await inApp({ canEdit: true, canCommand: true });
+    for (const id of ['calAirRun', 'calSave', 'calReset', 'calDipMatch', 'calDensitySave']) assert.equal(page.$(id).disabled, false, id);
   });
 });
 
@@ -779,6 +784,20 @@ describe('postMessage channel — SCADA wrapper (lib/groundCalibrationBridge.ts)
       assert.equal(r.m.data.user, undefined);
       assert.doesNotMatch(JSON.stringify(r.m), /SECRET/);
     }
+  });
+
+  test('role gate: operator, engineer, admin and super_admin calibrate; every other role is view only', () => {
+    assert.deepEqual([...B.GROUND_CALIBRATION_ROLES].sort(), ['admin', 'engineer', 'operator', 'super_admin']);
+    for (const role of ['operator', 'engineer', 'admin', 'super_admin']) assert.equal(B.canCalibrateGroundSite(role), true, role);
+    for (const role of ['viewer', 'ows', 'ews', 'supervisor', 'wua', 'survey', 'quality_assurance', 'executive_civil', '', null, undefined]) {
+      assert.equal(B.canCalibrateGroundSite(role), false, String(role));
+    }
+    const page = src('../src/app/scada/ground-monitoring/page.tsx');
+    assert.match(page, /canEdit: \(\) => canCalibrateGroundSite\(roleRef\.current\)/);
+    assert.match(page, /canCommand: \(\) => canCalibrateGroundSite\(roleRef\.current\)/);
+    assert.doesNotMatch(page, /CALIBRATION_EDIT_ROLES|\['super_admin', 'admin', 'engineer'\]/, 'one role list, in the bridge');
+    const backend = src('../../backend/src/services/groundSiteAccess.ts');
+    assert.match(backend, /export const GROUND_CALIBRATION_ROLES: readonly string\[\] = \['super_admin', 'admin', 'engineer', 'operator'\];/, 'same list as the API');
   });
 
   test('the wrapper page uses the bridge with apiFetch and keeps the sandbox without allow-same-origin', () => {
