@@ -470,7 +470,7 @@ describe('Site Calibration — Step 1 Air Calibration (30 seconds)', () => {
     telemetry(op.page, { level_voltage_v: 0.81 });
     op.page.$('calAirRun').click();
     await flush();
-    assert.match(op.page.$('calAirState').textContent, /Air Calibration runs on the controller: Only operators, engineers and administrators can send calibration commands\./);
+    assert.match(op.page.$('calAirState').textContent, /Air Calibration runs on the controller: Calibration access is not enabled for your account\. Ask an administrator to grant Ground Monitoring Calibration permission\./);
   });
 
   test('a server refusal (409 SENSOR_FAULT) of the controller\'s value is shown as a failure', async () => {
@@ -634,11 +634,11 @@ describe('Site Calibration — Step 2 Site Dimensions & Correction', () => {
     assert.equal(page.$('calCorr').value, '0.00');
   });
 
-  test('view-only roles (canEdit false): every calibration action is disabled (the API refuses them anyway)', async () => {
+  test('without the Ground Monitoring Calibration permission (canEdit false): every calibration action is disabled, with the read-only notice', async () => {
     const { page } = await inApp({ canEdit: false, canCommand: false });
     for (const id of ['calAirRun', 'calSave', 'calReset', 'calDipMatch', 'calDensitySave']) {
       assert.equal(page.$(id).disabled, true, id);
-      assert.match(page.$(id).title, /Only operators, engineers and administrators/);
+      assert.equal(page.$(id).title, 'Calibration access is not enabled for your account. Ask an administrator to grant Ground Monitoring Calibration permission.');
     }
   });
 
@@ -786,18 +786,29 @@ describe('postMessage channel — SCADA wrapper (lib/groundCalibrationBridge.ts)
     }
   });
 
-  test('role gate: operator, engineer, admin and super_admin calibrate; every other role is view only', () => {
-    assert.deepEqual([...B.GROUND_CALIBRATION_ROLES].sort(), ['admin', 'engineer', 'operator', 'super_admin']);
-    for (const role of ['operator', 'engineer', 'admin', 'super_admin']) assert.equal(B.canCalibrateGroundSite(role), true, role);
-    for (const role of ['viewer', 'ows', 'ews', 'supervisor', 'wua', 'survey', 'quality_assurance', 'executive_civil', '', null, undefined]) {
-      assert.equal(B.canCalibrateGroundSite(role), false, String(role));
+  test('permission gate: admins always; anyone else needs Ground Monitoring + Ground Monitoring Calibration, whatever the role', async () => {
+    const P = await import('../src/lib/modulePermissions.ts');
+    const access = (user) => ({
+      isAdminRole: user.role === 'admin' || user.role === 'super_admin',
+      canAccessModule: (k) => P.canAccessSubpage(user, k, { adminAccessMode: 'super', systemMode: 'team' }),
+    });
+    const lists = (role, subpages) => ({ role, permissions: ['dashboard', 'scada'], subpagePermissions: subpages, subpagePermissionsExplicit: true, subpagePermissionsVersion: 2 });
+    const GM = 'scada.ground_monitoring';
+    assert.equal(B.GROUND_CALIBRATION_MODULE, 'scada.ground_calibration');
+    for (const role of ['ows', 'ews', 'operator', 'engineer', 'viewer']) {
+      assert.equal(B.canCalibrateGroundSite(access(lists(role, [GM, B.GROUND_CALIBRATION_MODULE]))), true, `${role} granted`);
+      assert.equal(B.canCalibrateGroundSite(access(lists(role, [GM]))), false, `${role} revoked`);
+      assert.equal(B.canCalibrateGroundSite(access(lists(role, [B.GROUND_CALIBRATION_MODULE]))), false, `${role}: needs Ground Monitoring too`);
     }
+    for (const role of ['admin', 'super_admin']) assert.equal(B.canCalibrateGroundSite(access(lists(role, []))), true, role);
     const page = src('../src/app/scada/ground-monitoring/page.tsx');
-    assert.match(page, /canEdit: \(\) => canCalibrateGroundSite\(roleRef\.current\)/);
-    assert.match(page, /canCommand: \(\) => canCalibrateGroundSite\(roleRef\.current\)/);
-    assert.doesNotMatch(page, /CALIBRATION_EDIT_ROLES|\['super_admin', 'admin', 'engineer'\]/, 'one role list, in the bridge');
+    assert.match(page, /calibrateRef\.current = canCalibrateGroundSite\(access\);/);
+    assert.match(page, /canEdit: \(\) => calibrateRef\.current,/);
+    assert.match(page, /canCommand: \(\) => calibrateRef\.current,/);
+    assert.doesNotMatch(page, /CALIBRATION_EDIT_ROLES|\['super_admin', 'admin', 'engineer'/, 'no role list');
     const backend = src('../../backend/src/services/groundSiteAccess.ts');
-    assert.match(backend, /export const GROUND_CALIBRATION_ROLES: readonly string\[\] = \['super_admin', 'admin', 'engineer', 'operator'\];/, 'same list as the API');
+    assert.match(backend, /export const GROUND_CALIBRATION_MODULE = 'scada\.ground_calibration';/, 'same module as the API');
+    assert.match(backend, /&& canAccessSubpage\(user, 'scada\.ground_monitoring', ctx\)\r?\n\s+&& canAccessSubpage\(user, GROUND_CALIBRATION_MODULE, ctx\);/, 'same rule as the API');
   });
 
   test('the wrapper page uses the bridge with apiFetch and keeps the sandbox without allow-same-origin', () => {

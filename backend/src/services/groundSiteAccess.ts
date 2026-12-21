@@ -10,13 +10,17 @@
  * Ground Monitoring dropdown, Live SLD and the GIS Command Area Map (GET /sites,
  * controllers/groundSiteController.ts) and Reports › Groundwater Monitoring
  * (controllers/groundReportController.ts). A site the caller may not see is reported exactly like a
- * site that does not exist. Visibility (owner OR allowedUsers) is also what lets a calibration role
- * (GROUND_CALIBRATION_ROLES: operator, engineer, admin, super_admin) calibrate the site and send its
- * calibration commands; every other role stays view only. Editing / deleting a site stays with its
- * owner and administrators (GROUND_SITE_MANAGE_ROLES + ownership, controllers/groundSiteController.ts).
+ * site that does not exist. Visibility (owner OR allowedUsers) is also the set of sites a user with the
+ * Ground Monitoring Calibration permission (canCalibrateGroundSites: module scada.ground_calibration,
+ * granted per user or per role in the Admin Panel; admins always) may calibrate and send calibration
+ * commands to. The permission never widens visibility and never grants site management: editing /
+ * deleting a site stays with its owner and administrators (GROUND_SITE_MANAGE_ROLES + ownership,
+ * controllers/groundSiteController.ts).
  */
 import mongoose, { Types } from 'mongoose';
 import { GroundSite } from '../models/GroundSite';
+import { canAccessPage, canAccessSubpage, PermissionContext, PermissionSubject } from '../models/modulePermissions';
+import { getPermissionContext } from '../models/SystemConfig';
 import type { GroundMonitoringService } from './groundMonitoringMqttService';
 
 export interface GroundScopeUser { _id?: Types.ObjectId | string; role?: string }
@@ -29,14 +33,40 @@ export const GROUND_SITE_MANAGE_ROLES: readonly string[] = ['super_admin', 'admi
 export const canManageGroundSites = (user: { role?: string; isActive?: boolean } | undefined): boolean =>
   !!user && user.isActive !== false && GROUND_SITE_MANAGE_ROLES.includes(String(user.role));
 
+/** The Admin Panel permission (module) behind Site Calibration. */
+export const GROUND_CALIBRATION_MODULE = 'scada.ground_calibration';
+export const GROUND_CALIBRATION_FORBIDDEN_MESSAGE =
+  'Calibration access is not enabled for your account. Ask an administrator to grant Ground Monitoring Calibration permission.';
+
+type CalibrationSubject = PermissionSubject & { isActive?: boolean };
+
 /**
- * Who may calibrate a site they can access (Site Calibration: Air Calibration, wire / casing /
- * correction, Reset to Factory, and the AIR_CAL / WIRE / CASING / CORRECTION / DENSITY commands).
- * Every other role (ows, ews, supervisor, wua, survey, executive_*, quality_assurance, …) is view only.
+ * Who may calibrate the sites they can access (Site Calibration: Air Calibration, wire / casing /
+ * correction, Reset to Factory, and the AIR_CAL / WIRE / CASING / CORRECTION / DENSITY commands), for a
+ * known permission context:
+ *   admin / super_admin   always
+ *   anyone else           the SCADA page + Ground Monitoring + Ground Monitoring Calibration modules,
+ *                         whatever the built-in role (ows, ews, operator, engineer, …). Defaults: on for
+ *                         engineer and operator, off for every other role (models/modulePermissions.ts);
+ *                         an explicit grant or revoke (per user or custom role) is always obeyed.
  */
-export const GROUND_CALIBRATION_ROLES: readonly string[] = ['super_admin', 'admin', 'engineer', 'operator'];
-export const canCalibrateGroundSites = (user: { role?: string; isActive?: boolean } | undefined | null): boolean =>
-  !!user && user.isActive !== false && GROUND_CALIBRATION_ROLES.includes(String(user.role));
+export function canCalibrateWithContext(user: CalibrationSubject | undefined | null, ctx: PermissionContext): boolean {
+  if (!user || (user as { isActive?: boolean }).isActive === false) return false;
+  if (seesAllGroundSites(user.role)) return true;
+  return canAccessPage(user, 'scada', ctx)
+    && canAccessSubpage(user, 'scada.ground_monitoring', ctx)
+    && canAccessSubpage(user, GROUND_CALIBRATION_MODULE, ctx);
+}
+
+/** canCalibrateWithContext with the system's current permission context. Fails closed. */
+export async function canCalibrateGroundSites(user: CalibrationSubject | undefined | null): Promise<boolean> {
+  if (!user) return false;
+  try {
+    return canCalibrateWithContext(user, await getPermissionContext());
+  } catch {
+    return false;
+  }
+}
 
 /**
  * GROUND_REQUIRE_REGISTERED_SITES: 'true' / 'false'; unset → true when NODE_ENV=production, else

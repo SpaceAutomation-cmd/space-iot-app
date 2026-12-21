@@ -29,8 +29,8 @@ import { getGroundMonitoringService } from './groundMonitoringController';
  * allowedUsers, not an administrator) answers 404 SITE_NOT_FOUND, like an unknown one. A registered site
  * has ONE record, kept under its GroundSite owner, so the owner, every user it is shared with and the
  * administrators all read and update the same active calibration; the history entry and the
- * ActivityLog record name who made each change. Writes need GROUND_CALIBRATION_ROLES (operator,
- * engineer, admin, super_admin), checked by the router. The API is called only by the authenticated
+ * ActivityLog record name who made each change. Writes need the Ground Monitoring Calibration
+ * permission (services/groundSiteAccess.ts canCalibrateGroundSites), checked by the router. The API is called only by the authenticated
  * SCADA wrapper (app/scada/ground-monitoring/page.tsx), never by the sandboxed dashboard, which has no
  * token. The controller copy is updated separately through POST /api/ground-monitoring/command
  * (AIR_CAL / WIRE / CASING / CORRECTION / DENSITY), which the dashboard sends after a successful save here.
@@ -155,7 +155,7 @@ export async function getCalibration(req: Request, res: Response) {
     const doc = await loadRecord(scope, req.user, siteKey);
     return res.json({
       siteKey, persisted: !!doc, calibration: view(doc), history: historyView(doc),
-      spec: GLT500T_SPEC, canEdit: canEditCalibration(req.user),
+      spec: GLT500T_SPEC, canEdit: await canEditCalibration(req.user),
     });
   } catch (err) {
     console.error('[ground-calibration] load failed:', err);

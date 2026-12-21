@@ -165,6 +165,7 @@ export function useRole(): RoleHelpers {
     permissions: user?.permissions,
     subpagePermissions: user?.subpagePermissions,
     subpagePermissionsExplicit: user?.subpagePermissionsExplicit,
+    subpagePermissionsVersion: user?.subpagePermissionsVersion,
   };
   const permissions = effectivePages(subject) as PagePermission[];
   const isSuperAdmin = role === 'super_admin';

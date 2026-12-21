@@ -45,6 +45,11 @@ interface AdminUser {
   subpagePermissions?: string[];
   /** false / missing: legacy account whose module list predates per-module permissions. */
   subpagePermissionsExplicit?: boolean;
+  /**
+   * Module catalogue version the lists were saved at (missing = 1). A module added later (Ground
+   * Monitoring Calibration) shows the role default until the user is saved (lib/modulePermissions.ts).
+   */
+  subpagePermissionsVersion?: number | null;
   /** Custom role (Role slug) whose matrix set this user's pages and modules. */
   customRole?: string | null;
   /** true: pages / modules were set by hand; role changes no longer reach this user. */
@@ -225,7 +230,8 @@ const ACCESS_ACTION: PermissionAction = 'view';
 
 /**
  * Role matrix rows: each page row, then its module rows (4G Controllers, Projects & Sites, Fleet
- * Provisioning, Ground Monitoring under SCADA; 4G Controller Reports under Reports), indented.
+ * Provisioning, Ground Monitoring, Ground Monitoring Calibration under SCADA; 4G Controller Reports
+ * under Reports), indented.
  */
 interface RoleMatrixRow { id: string; label: string; color: string; parent?: string; parentLabel?: string }
 const ROLE_MATRIX_ROWS: RoleMatrixRow[] = PERMISSION_MODULES.flatMap(m => [
@@ -1932,7 +1938,7 @@ export default function AdminPage() {
                           <tr key={row.id} className={`hover:bg-secondary/10 transition-colors ${row.parent ? 'bg-secondary/5' : ''}`} data-role-row={row.id}>
                             <td className={`py-2 ${row.parent ? 'pl-6 pr-3' : 'px-3'}`}>
                               {row.parent ? (
-                                <span className="flex items-center gap-1.5 text-xs text-foreground/90 whitespace-nowrap">
+                                <span className="flex items-center gap-1.5 text-xs text-foreground/90 whitespace-nowrap" title={MODULE_DESCRIPTIONS[row.id]}>
                                   <span className="text-muted-foreground/50" aria-hidden="true">└</span>
                                   {row.label}
                                   <span className={`rounded px-1 text-[9px] uppercase tracking-wide bg-secondary/50 ${row.color}`}>{row.parentLabel}</span>

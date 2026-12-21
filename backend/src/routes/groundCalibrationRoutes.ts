@@ -4,6 +4,7 @@ import { requirePage, API_PAGE_ACCESS } from '../middleware/pagePermission';
 import { requireModule } from '../middleware/modulePermission';
 import { groundCalibrationWriteLimiter } from '../middleware/rateLimiter';
 import { logActivity } from '../utils/logActivity';
+import { GROUND_CALIBRATION_FORBIDDEN_MESSAGE, GROUND_CALIBRATION_MODULE } from '../services/groundSiteAccess';
 import {
   airCalibration, canEditCalibration, getCalibration, restoreFactoryCalibration, saveCalibration,
 } from '../controllers/groundCalibrationController';
@@ -11,10 +12,11 @@ import {
 /**
  * /api/ground-monitoring/calibration — GLT500T field calibration (docs/glt500t-calibration.md).
  *   GET  /:siteKey                   any role with the SCADA page and the Ground Monitoring module
- *   PUT  /:siteKey                   + operator / engineer / admin / super_admin  (Step 2: wire, casing, correction)
- *   POST /:siteKey/air-calibration   + operator / engineer / admin / super_admin  (Step 1: open-air zero voltage)
- *   POST /:siteKey/restore-factory   + operator / engineer / admin / super_admin
- * Roles: GROUND_CALIBRATION_ROLES (services/groundSiteAccess.ts); every other role is view only. Every
+ *   PUT  /:siteKey                   + Ground Monitoring Calibration  (Step 2: wire, casing, correction)
+ *   POST /:siteKey/air-calibration   + Ground Monitoring Calibration  (Step 1: open-air zero voltage)
+ *   POST /:siteKey/restore-factory   + Ground Monitoring Calibration
+ * Writes need the Ground Monitoring Calibration permission (module scada.ground_calibration, Admin Panel;
+ * admins always; services/groundSiteAccess.ts canCalibrateGroundSites), not a particular role. Every
  * route is also scoped to the sites the caller can access (GroundSite owner or allowedUsers; admins: all):
  * any other site answers 404 SITE_NOT_FOUND.
  * Order: auth → page → module → role → rate limit → handler. Every write is audited (ActivityLog,
@@ -22,15 +24,16 @@ import {
  */
 const router = Router();
 
-const requireCalibrationRole = (action: string) => (req: Request, res: Response, next: NextFunction) => {
-  if (canEditCalibration(req.user)) return next();
+const requireCalibrationRole = (action: string) => async (req: Request, res: Response, next: NextFunction) => {
+  if (await canEditCalibration(req.user)) return next();
   if (req.user) {
-    void logActivity(req.user, 'GROUND_CALIBRATION_DENIED', 'ground_monitoring', req.params?.siteKey, undefined, { action, reason: 'role_not_permitted' });
+    void logActivity(req.user, 'GROUND_CALIBRATION_DENIED', 'ground_monitoring', req.params?.siteKey, undefined, { action, reason: 'calibration_not_permitted' });
   }
   return res.status(403).json({
     error: 'Insufficient permissions',
-    message: 'Only operators, engineers and administrators can change sensor calibration.',
+    message: GROUND_CALIBRATION_FORBIDDEN_MESSAGE,
     code: 'FORBIDDEN',
+    requiredModules: [GROUND_CALIBRATION_MODULE],
   });
 };
 

@@ -37,7 +37,7 @@ export const ROLE_DEFAULT_PAGES: Readonly<Record<string, readonly string[]>> = {
 /** Module keys per parent page, in display order. */
 export const SUBPAGE_DEFINITIONS: Readonly<Record<string, readonly string[]>> = {
   admin:   ['admin.users', 'admin.roles', 'admin.teams', 'admin.system', 'admin.infrastructure', 'admin.activity'],
-  scada:   ['scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring'],
+  scada:   ['scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring', 'scada.ground_calibration'],
   reports: ['reports.controllers', 'reports.ground_monitoring', 'reports.pump', 'reports.electrical', 'reports.oms', 'reports.rssi'],
   devices: ['devices.lorawan', 'devices.wifi', 'devices.gsm', 'devices.bluetooth', 'devices.esp32'],
 };
@@ -55,6 +55,7 @@ export const SUBPAGE_LABELS: Readonly<Record<string, string>> = {
   'scada.hierarchy':         'Projects & Sites',
   'scada.provisioning':      'Fleet Provisioning',
   'scada.ground_monitoring': 'Ground Monitoring',
+  'scada.ground_calibration': 'Ground Monitoring Calibration',
   'reports.controllers':     '4G Controller Reports',
   'reports.ground_monitoring': 'Groundwater Monitoring Reports',
   'reports.pump':            'Pump Reports',
@@ -73,11 +74,36 @@ export const FULL_SCADA_MODULES: readonly string[] = SUBPAGE_DEFINITIONS.scada;
 /** View modules: every other role (takes effect only while the role also has the SCADA page). */
 export const VIEW_SCADA_MODULES: readonly string[] = ['scada.controllers', 'scada.ground_monitoring'];
 
-/** SCADA modules a NEW user gets, per role; roles not listed get VIEW_SCADA_MODULES. */
+/**
+ * SCADA modules a NEW user gets, per role; roles not listed get VIEW_SCADA_MODULES. Operators also get
+ * Ground Monitoring Calibration; every other non-admin role is view only until an admin grants it.
+ */
 export const ROLE_DEFAULT_SCADA_MODULES: Readonly<Record<string, readonly string[]>> = {
   super_admin: FULL_SCADA_MODULES,
   admin:       FULL_SCADA_MODULES,
   engineer:    FULL_SCADA_MODULES,
+  operator:    [...VIEW_SCADA_MODULES, 'scada.ground_calibration'],
+};
+
+/**
+ * Modules that are a permission inside another module's screen, not a screen of their own (no route,
+ * no navigation entry): module -> the module whose screen it acts in. It takes effect only together
+ * with that module (scada.ground_calibration: the Site Calibration tab of Ground Monitoring).
+ */
+export const ACTION_MODULES: Readonly<Record<string, string>> = {
+  'scada.ground_calibration': 'scada.ground_monitoring',
+};
+
+/**
+ * Module catalogue version. A module added in version N (SUBPAGE_ADDED_IN; unlisted = 1) follows the
+ * user's role default (defaultSubpagesForRole) until the user's module list is saved at version N or
+ * later (User.subpagePermissionsVersion; missing = 1). From then on the saved list decides it, ON or
+ * OFF, like every other module. So accounts saved before a module existed neither lose nor gain access
+ * by surprise, and an admin's explicit choice is always obeyed.
+ */
+export const SUBPAGE_CATALOGUE_VERSION = 2;
+export const SUBPAGE_ADDED_IN: Readonly<Record<string, number>> = {
+  'scada.ground_calibration': 2,
 };
 
 /**
@@ -105,6 +131,8 @@ export interface PermissionSubject {
   permissions?: readonly string[] | null;
   subpagePermissions?: readonly string[] | null;
   subpagePermissionsExplicit?: boolean | null;
+  /** SUBPAGE_CATALOGUE_VERSION the module list was last saved at (missing = 1). */
+  subpagePermissionsVersion?: number | null;
 }
 
 export interface PermissionContext {
@@ -133,16 +161,26 @@ export function effectivePages(user: PermissionSubject): string[] {
   return stored.length === 0 || legacyDashboardOnly ? [...defaults] : [...stored];
 }
 
-/** Module keys in effect (see the model at the top). Unknown keys are ignored; catalogue order. */
+/**
+ * Module keys in effect (see the model at the top). Unknown keys are ignored; catalogue order. A module
+ * newer than the user's saved list follows the role default (SUBPAGE_CATALOGUE_VERSION).
+ */
 export function effectiveSubpages(user: PermissionSubject): string[] {
   const stored = new Set((Array.isArray(user.subpagePermissions) ? user.subpagePermissions : []).filter(isKnownSubpage));
-  if (user.subpagePermissionsExplicit === true) return ALL_SUBPAGES.filter((k) => stored.has(k));
-  const out: string[] = [];
-  for (const keys of Object.values(SUBPAGE_DEFINITIONS)) {
-    const own = keys.filter((k) => stored.has(k));
-    out.push(...(own.length > 0 ? own : keys));
+  const savedAt = typeof user.subpagePermissionsVersion === 'number' ? user.subpagePermissionsVersion : 1;
+  const newer = (k: string) => (SUBPAGE_ADDED_IN[k] ?? 1) > savedAt;
+  const roleDefault = new Set(defaultSubpagesForRole(user.role));
+  const on = new Set(ALL_SUBPAGES.filter((k) => newer(k) && roleDefault.has(k)));
+  if (user.subpagePermissionsExplicit === true) {
+    for (const k of stored) if (!newer(k)) on.add(k);
+  } else {
+    for (const keys of Object.values(SUBPAGE_DEFINITIONS)) {
+      const known = keys.filter((k) => !newer(k));
+      const own = known.filter((k) => stored.has(k));
+      for (const k of own.length > 0 ? own : known) on.add(k);
+    }
   }
-  return out;
+  return ALL_SUBPAGES.filter((k) => on.has(k));
 }
 
 /** True if the user may open a module's screen and use its API. */
@@ -189,8 +227,8 @@ export const ROLE_ROW_PAGES: Readonly<Record<string, string | null>> = {
 
 /** Module rows of the role matrix. Each sits under its parent row (its page key: scada, reports). */
 export const ROLE_MATRIX_SUBPAGES: readonly string[] = [
-  'scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring', 'reports.controllers',
-  'reports.ground_monitoring',
+  'scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring', 'scada.ground_calibration',
+  'reports.controllers', 'reports.ground_monitoring',
 ];
 
 /** Every row of the role matrix: page rows, then module rows. */
@@ -294,6 +332,7 @@ export const MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   'scada.hierarchy':         'View and manage the Project → Plant → Site hierarchy. Editing still needs an engineering role.',
   'scada.provisioning':      'Board pinout library, batch tokens, Pending devices inbox and bulk CSV import (engineering roles).',
   'scada.ground_monitoring': 'Groundwater Monitor dashboard under SCADA.',
+  'scada.ground_calibration': 'Allow Air Calibration, Wire/Casing/Correction updates, and Factory Reset on assigned Groundwater sites.',
   'reports.controllers':     'Telemetry, alarm and health exports for 4G controllers.',
   'reports.ground_monitoring': 'Groundwater (GLT500T) history: water level, temperature and sensor status exports (CSV, Excel, PDF).',
   'reports.pump':            'Pump reports tab.',
@@ -397,13 +436,13 @@ export function roleDefaultSelection(role: string): PermissionSelection {
 export function customRoleSelection(role: string, matrix: unknown): PermissionSelection {
   const preset = roleDefaultSelection(role);
   return applyRoleMatrix(
-    { role, permissions: preset.pages, subpagePermissions: preset.subpages, subpagePermissionsExplicit: true },
+    { role, permissions: preset.pages, subpagePermissions: preset.subpages, subpagePermissionsExplicit: true, subpagePermissionsVersion: SUBPAGE_CATALOGUE_VERSION },
     sanitizeRoleMatrix(matrix),
     'off',
   );
 }
 
-/** Module rows shown under a role-matrix row ('scada' -> the four SCADA modules). */
+/** Module rows shown under a role-matrix row ('scada' -> the five SCADA modules). */
 export const roleMatrixChildren = (row: string): string[] => ROLE_MATRIX_SUBPAGES.filter((k) => parentPageOf(k) === row);
 
 /**

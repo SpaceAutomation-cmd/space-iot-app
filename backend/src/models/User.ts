@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
-import { ALL_PAGES as CATALOGUE_PAGES, ROLE_DEFAULT_PAGES, defaultSubpagesForRole } from './modulePermissions';
+import { ALL_PAGES as CATALOGUE_PAGES, ROLE_DEFAULT_PAGES, defaultSubpagesForRole, SUBPAGE_CATALOGUE_VERSION } from './modulePermissions';
 
 // Module (sub-section) catalogue, role presets and the access resolver live in ./modulePermissions
 // (kept identical to frontend/src/lib/modulePermissions.ts).
@@ -161,6 +161,8 @@ export interface IUser extends mongoose.Document {
   subpagePermissions: string[];
   /** true: subpagePermissions is the complete module grant list (see ./modulePermissions). */
   subpagePermissionsExplicit: boolean;
+  /** Module catalogue version the list was last saved at (missing = 1; see SUBPAGE_CATALOGUE_VERSION). */
+  subpagePermissionsVersion?: number;
   /**
    * Slug of a custom (non-system) Role whose matrix sets this user's pages and modules. The base
    * `role` still decides what the user may DO (controls, engineering actions, admin bypass).
@@ -289,6 +291,11 @@ const userSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  // No default on purpose: a document saved before a module existed (missing = 1) keeps the role
+  // default for that module until its list is saved again (./modulePermissions SUBPAGE_ADDED_IN).
+  subpagePermissionsVersion: {
+    type: Number
+  },
   // Custom role (Role.slug, isSystem false) that sets pages and modules; null = none.
   customRole: {
     type: String,
@@ -393,6 +400,8 @@ userSchema.pre('save', async function () {
     }
     this.subpagePermissionsExplicit = true;
   }
+  // A new account's list is written against today's module catalogue.
+  if (this.isNew && this.subpagePermissionsVersion == null) this.subpagePermissionsVersion = SUBPAGE_CATALOGUE_VERSION;
 
   // Hash password before saving (only for local auth, and only if not already hashed)
   if (!this.isModified('password') || !this.password) return;

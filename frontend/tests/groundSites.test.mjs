@@ -233,9 +233,11 @@ describe('Manage Sites dialog', () => {
     ({ GroundSitesManagerDialog: Dialog, sharedSiteBadge } = await loadComponent('components/ground-monitoring/GroundSitesManagerDialog.tsx', { real: ['@/lib/groundSites', '@/lib/groundCalibrationBridge'] }));
   });
 
-  test('shared-site badge: calibration roles keep calibration; view-only roles see view only', () => {
-    for (const role of ['operator', 'engineer', 'admin', 'super_admin']) assert.equal(sharedSiteBadge(role), 'Shared with you · calibration allowed, site settings view only', role);
-    for (const role of ['ows', 'viewer', 'supervisor']) assert.equal(sharedSiteBadge(role), 'Shared with you · view only', role);
+  test('shared-site badge follows the Ground Monitoring Calibration permission, not the role', () => {
+    assert.equal(sharedSiteBadge(true), 'Shared with you · calibration allowed, site settings view only');
+    assert.equal(sharedSiteBadge(false), 'Shared with you · view only');
+    const button = src('../src/components/ground-monitoring/ManageGroundSitesButton.tsx');
+    assert.match(button, /canCalibrate=\{canCalibrateGroundSite\(access\)\}/, 'the button passes the permission check');
   });
 
   const UNREG = { siteTopic: `${P}/new-well`, siteId: 'new-well', lastSeenAt: '2026-12-15T06:00:00.000Z', dropped: true };
@@ -380,10 +382,15 @@ describe('Manage Sites dialog', () => {
     h.unmount();
   });
 
-  test('engineer: a site shared through the Admin Panel has no switch, Edit or Delete, and its badge keeps calibration allowed', async () => {
+  test('engineer: a site shared through the Admin Panel has no switch, Edit or Delete; the badge shows the calibration permission', async () => {
     const shared = { ...SITE_B, id: ID(5), siteTopic: `${P}/shared`, siteId: 'shared', displayName: 'Shared Well', enabled: true, owner: null, shared: true };
     serve({ sites: [SITE_A, shared] });
-    const h = mount(Dialog, store, { open: true, role: 'engineer', onClose: () => {} });
+    const without = mount(Dialog, store, { open: true, role: 'engineer', canCalibrate: false, onClose: () => {} });
+    const lockedItem = findAll(await without.settle(), (n) => n.type === 'li').find((li) => /Shared Well/.test(textOf(li)));
+    assert.match(textOf(lockedItem), /Shared with you · view only/, 'calibration permission revoked');
+    without.unmount();
+    serve({ sites: [SITE_A, shared] });
+    const h = mount(Dialog, store, { open: true, role: 'engineer', canCalibrate: true, onClose: () => {} });
     const tree = await h.settle();
     const items = findAll(tree, (n) => n.type === 'li');
     const sharedItem = items.find((li) => /Shared Well/.test(textOf(li)));

@@ -25,15 +25,29 @@ export const BRIDGE_VERSION = 1;
 export const BRIDGE_ACTIONS = ['load', 'save', 'airCal', 'restore', 'status', 'watch', 'command'] as const;
 export type BridgeAction = (typeof BRIDGE_ACTIONS)[number];
 
+/** The Admin Panel permission (module) behind Site Calibration. */
+export const GROUND_CALIBRATION_MODULE = 'scada.ground_calibration';
+
+/** What canCalibrateGroundSite needs from useRole(). */
+export interface CalibrationAccess {
+  /** admin / super_admin (built-in role). */
+  isAdminRole: boolean;
+  /** useRole().canAccessModule: parent page on + module granted, same rules as the API. */
+  canAccessModule: (key: string) => boolean;
+}
+
 /**
- * Roles that may run Site Calibration (Air Calibration, wire / casing / correction, Save & Send, Reset to
- * Factory, calibration commands) on any site they can access: their own or one shared with them
- * (Admin Panel › Site Access). Same list as the backend (services/groundSiteAccess.ts
- * GROUND_CALIBRATION_ROLES), which decides; every other role is view only. Sharing never changes this:
- * site settings (edit / delete / access) stay with the owner and administrators.
+ * May the user run Site Calibration (Air Calibration, wire / casing / correction, Save & Send, Reset to
+ * Factory, calibration commands) on the sites they can access (their own, or shared with them through
+ * Admin Panel › Site Access)? admin / super_admin always; anyone else (any built-in role) with the
+ * Ground Monitoring and Ground Monitoring Calibration permissions. Same rule as the backend
+ * (services/groundSiteAccess.ts canCalibrateWithContext), which decides; this is a UI hint. It never
+ * widens which sites are visible and never grants site settings (edit / delete / access).
  */
-export const GROUND_CALIBRATION_ROLES: readonly string[] = ['super_admin', 'admin', 'engineer', 'operator'];
-export const canCalibrateGroundSite = (role: string | null | undefined): boolean => GROUND_CALIBRATION_ROLES.includes(String(role));
+export function canCalibrateGroundSite(access: CalibrationAccess): boolean {
+  if (access.isAdminRole) return true;
+  return access.canAccessModule('scada.ground_monitoring') && access.canAccessModule(GROUND_CALIBRATION_MODULE);
+}
 
 /** Same rule as the backend (controllers/groundCalibrationController.ts SITE_KEY_REGEX). */
 export const SITE_KEY_REGEX = /^(?!(?:.*\/)?\.{1,2}(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+){0,9}$/;
@@ -282,7 +296,7 @@ export interface BridgeDeps {
   getFrameWindow: () => FrameWindow | null;
   apiFetch: (input: string, init?: RequestInit) => Promise<Response>;
   endpoints: GroundEndpoints;
-  /** UI hints only (the API decides, per site): GROUND_CALIBRATION_ROLES. */
+  /** UI hints only (the API decides, per site): canCalibrateGroundSite. */
   canEdit: () => boolean;
   canCommand?: () => boolean;
   /** Socket.IO site rooms (omit: `watch` answers LIVE_UNAVAILABLE). */

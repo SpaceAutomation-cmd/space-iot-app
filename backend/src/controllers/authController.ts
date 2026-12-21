@@ -130,6 +130,7 @@ const buildUserResponse = (user: any) => ({
   subpagePermissions: user.subpagePermissions || [],
   // Lets the UI apply the same module rules as the API (models/modulePermissions.ts).
   subpagePermissionsExplicit: user.subpagePermissionsExplicit === true,
+  subpagePermissionsVersion: typeof user.subpagePermissionsVersion === 'number' ? user.subpagePermissionsVersion : null,
   // Custom role whose matrix set the lists above (they are already applied), and whether an admin
   // overrode them by hand. For display; access is decided by the lists.
   customRole: user.customRole ?? null,

@@ -10,7 +10,8 @@
  *     latitude / longitude (places the well on the GIS Command Area Map). No user assignment here:
  *     which users can view a site is managed ONLY in the Admin Panel (Site Access / Edit User ›
  *     Ground Sites). A site shared with an engineer is listed without Edit / Delete (its settings stay
- *     with the owner); calibration on it is still allowed for calibration roles (lib/groundCalibrationBridge.ts);
+ *     with the owner); its badge says whether the caller may still calibrate it (the Ground Monitoring
+ *     Calibration permission, lib/groundCalibrationBridge.ts canCalibrateGroundSite);
  *   - administrators also see live or dropped site topics that are not registered yet, with a
  *     one-click "Register" that pre-fills the form;
  *   - delete asks for confirmation; every change shows its outcome and reloads the list.
@@ -25,11 +26,12 @@ import {
   fetchGroundSiteList, formatGeoPoint, formFromGroundSite, groundSiteName, groundSiteOwnerLabel,
   updateGroundSite, updateGroundSiteBody,
 } from '@/lib/groundSites';
-import { canCalibrateGroundSite } from '@/lib/groundCalibrationBridge';
 
 export interface GroundSitesManagerDialogProps {
   open: boolean;
   role: string;
+  /** The caller has the Ground Monitoring Calibration permission (canCalibrateGroundSite); badge text only. */
+  canCalibrate?: boolean;
   onClose: () => void;
   /** Called after any successful create / update / delete. */
   onChanged?: () => void;
@@ -43,12 +45,12 @@ const formatTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString()
 const inputClass = 'w-full rounded-lg border border-border/60 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-brand-500/40 disabled:opacity-60';
 const buttonClass = 'inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed';
 
-/** Badge of a site shared with the caller: its settings are the owner's; calibration follows the role. */
-export function sharedSiteBadge(role: string): string {
-  return canCalibrateGroundSite(role) ? 'Shared with you · calibration allowed, site settings view only' : 'Shared with you · view only';
+/** Badge of a site shared with the caller: its settings are the owner's; calibration follows the permission. */
+export function sharedSiteBadge(canCalibrate: boolean): string {
+  return canCalibrate ? 'Shared with you · calibration allowed, site settings view only' : 'Shared with you · view only';
 }
 
-export function GroundSitesManagerDialog({ open, role, onClose, onChanged }: GroundSitesManagerDialogProps) {
+export function GroundSitesManagerDialog({ open, role, canCalibrate = false, onClose, onChanged }: GroundSitesManagerDialogProps) {
   const isAdmin = canAssignGroundSiteOwner(role);
   const [list, setList] = useState<GroundSiteList | null>(null);
   const [loading, setLoading] = useState(false);
@@ -361,7 +363,7 @@ export function GroundSitesManagerDialog({ open, role, onClose, onChanged }: Gro
                           {s.enabled ? 'Enabled' : 'Disabled'}
                         </span>
                         {s.shared && (
-                          <span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-xs font-medium text-violet-700 dark:text-violet-300">{sharedSiteBadge(role)}</span>
+                          <span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-xs font-medium text-violet-700 dark:text-violet-300">{sharedSiteBadge(canCalibrate)}</span>
                         )}
                         {s.status && (
                           <span className={`rounded-full px-2 py-0.5 text-xs ${s.status === 'online' ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300' : 'bg-red-500/10 text-red-600 dark:text-red-300'}`}>

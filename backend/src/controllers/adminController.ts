@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { User, UserRole, PagePermission, ALL_ROLES, ROLE_DEFAULT_PERMISSIONS, ALL_PAGES, ADMIN_EMAIL_CONST } from '../models/User';
-import { applyRoleMatrix, defaultSubpagesForRole, moduleAccessChanges, sanitizeSubpages, PermissionSubject } from '../models/modulePermissions';
+import { applyRoleMatrix, defaultSubpagesForRole, moduleAccessChanges, sanitizeSubpages, PermissionSubject, SUBPAGE_CATALOGUE_VERSION } from '../models/modulePermissions';
 import { Role, roleMatrixFromStored } from '../models/Role';
 import { AdminAccessMode, SystemConfig, SystemMode, invalidateSystemModeCache, DEFAULT_SYSTEM_CONFIG } from '../models/SystemConfig';
 import { logActivity } from '../utils/logActivity';
@@ -10,8 +10,8 @@ import { containsText, pageParams, queryText } from '../utils/queryParams';
 import { removeUserFromGroundSites } from './groundSiteAccessController';
 
 // H2: every admin user action is audited with sanitized before/after (never passwords or tokens).
-const USER_AUDIT_FIELDS = ['role', 'customRole', 'permissions', 'subpagePermissions', 'subpagePermissionsExplicit', 'permissionsOverride', 'isActive', 'name', 'phone', 'department', 'village', 'project'] as const;
-const ACCESS_AUDIT_FIELDS = ['role', 'customRole', 'permissions', 'subpagePermissions', 'subpagePermissionsExplicit', 'permissionsOverride'] as const;
+const USER_AUDIT_FIELDS = ['role', 'customRole', 'permissions', 'subpagePermissions', 'subpagePermissionsExplicit', 'subpagePermissionsVersion', 'permissionsOverride', 'isActive', 'name', 'phone', 'department', 'village', 'project'] as const;
+const ACCESS_AUDIT_FIELDS = ['role', 'customRole', 'permissions', 'subpagePermissions', 'subpagePermissionsExplicit', 'subpagePermissionsVersion', 'permissionsOverride'] as const;
 const auditUser = (req: Request, action: string, target: any, before?: Record<string, unknown>, after?: Record<string, unknown>, details?: Record<string, unknown>) =>
   void logActivity(req.user, action, 'users', target?.email, target?._id ? String(target._id) : undefined, details, { before, after });
 
@@ -21,6 +21,7 @@ const accessSubject = (u: any): PermissionSubject => ({
   permissions: [...(u.permissions ?? [])],
   subpagePermissions: [...(u.subpagePermissions ?? [])],
   subpagePermissionsExplicit: u.subpagePermissionsExplicit === true,
+  subpagePermissionsVersion: typeof u.subpagePermissionsVersion === 'number' ? u.subpagePermissionsVersion : null,
 });
 
 /** Audit details: which modules a change opened or closed for the user (effective access, admin bypass ignored). */
@@ -48,6 +49,7 @@ async function applyAccessSource(user: any): Promise<boolean> {
     user.subpagePermissions = defaultSubpagesForRole(user.role);
   }
   user.subpagePermissionsExplicit = true;
+  user.subpagePermissionsVersion = SUBPAGE_CATALOGUE_VERSION;
   user.permissionsOverride = false;
   return true;
 }
@@ -189,7 +191,7 @@ export const createUser = async (req: Request, res: Response) => {
     const preset = presetAccess(role);
     const source = customRoleDoc
       ? applyRoleMatrix(
-          { role, permissions: preset.pages, subpagePermissions: preset.subpages, subpagePermissionsExplicit: true },
+          { role, permissions: preset.pages, subpagePermissions: preset.subpages, subpagePermissionsExplicit: true, subpagePermissionsVersion: SUBPAGE_CATALOGUE_VERSION },
           roleMatrixFromStored(customRoleDoc.permissions),
           'off',
         )
@@ -223,6 +225,7 @@ export const createUser = async (req: Request, res: Response) => {
       permissions: userPermissions,
       subpagePermissions: validSubpagePerms,
       subpagePermissionsExplicit: true,
+      subpagePermissionsVersion: SUBPAGE_CATALOGUE_VERSION,
       permissionsOverride,
       authProvider: 'local',
       isActive: true,
@@ -385,6 +388,8 @@ export const updateUserPermissions = async (req: Request, res: Response) => {
     if (validSubpagePerms) {
       targetUser.subpagePermissions = validSubpagePerms;
       targetUser.subpagePermissionsExplicit = true;
+      // The admin saw and saved every module of today's catalogue: newer-module defaults no longer apply.
+      targetUser.subpagePermissionsVersion = SUBPAGE_CATALOGUE_VERSION;
     }
     // Set by hand: role matrix changes (custom or built-in role) leave this user alone from now on.
     targetUser.permissionsOverride = true;

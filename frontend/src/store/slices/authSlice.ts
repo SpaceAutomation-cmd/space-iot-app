@@ -21,6 +21,8 @@ interface User {
   subpagePermissions?: string[];
   /** true: subpagePermissions is the complete module grant list (lib/modulePermissions.ts). */
   subpagePermissionsExplicit?: boolean;
+  /** Module catalogue version the lists were saved at (missing = 1; lib/modulePermissions.ts SUBPAGE_CATALOGUE_VERSION). */
+  subpagePermissionsVersion?: number | null;
   /** Custom role whose matrix set `permissions` / `subpagePermissions` (already applied by the server). */
   customRole?: string | null;
   /** true: an admin set this user's permissions by hand (role changes no longer apply). */

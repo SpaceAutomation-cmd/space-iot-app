@@ -45,9 +45,10 @@ function GroundMonitoringView() {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const socketRef = useRef<Socket | null>(null);
-  const { role } = useRole();
-  const roleRef = useRef(role);
-  roleRef.current = role;
+  const access = useRole();
+  /** Ground Monitoring Calibration permission (lib/groundCalibrationBridge.ts), read by the bridge on every hello. */
+  const calibrateRef = useRef(false);
+  calibrateRef.current = canCalibrateGroundSite(access);
 
   const bridge = useMemo(() => createGroundMonitoringBridge({
     getFrameWindow: () => frameRef.current?.contentWindow ?? null,
@@ -59,10 +60,10 @@ function GroundMonitoringView() {
       status: API_ENDPOINTS.GROUND_STATUS,
       command: API_ENDPOINTS.GROUND_COMMAND,
     },
-    // UI hints for the dashboard (operator / engineer / admin / super_admin, lib/groundCalibrationBridge.ts);
-    // the API decides per site (owned or shared through Site Access) and its `canEdit` answer wins.
-    canEdit: () => canCalibrateGroundSite(roleRef.current),
-    canCommand: () => canCalibrateGroundSite(roleRef.current),
+    // UI hints for the dashboard (the Ground Monitoring Calibration permission, admins always); the API
+    // decides per site (owned or shared through Site Access) and its `canEdit` answer wins.
+    canEdit: () => calibrateRef.current,
+    canCommand: () => calibrateRef.current,
     live: {
       join: (topic) => {
         const socket = socketRef.current;

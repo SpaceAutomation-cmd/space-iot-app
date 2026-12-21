@@ -69,7 +69,7 @@ describe('customRoleSelection: the toggles equal what the API stores', () => {
   test('the backend createUser uses the same applyRoleMatrix path as Edit User', () => {
     const controller = src('../../backend/src/controllers/adminController.ts');
     assert.match(controller, /const customRoleRef: unknown = req\.body\?\.customRoleId \?\? req\.body\?\.customRole;/);
-    assert.match(controller, /applyRoleMatrix\(\s*\{ role, permissions: preset\.pages, subpagePermissions: preset\.subpages, subpagePermissionsExplicit: true \},\s*roleMatrixFromStored\(customRoleDoc\.permissions\),\s*'off',\s*\)/);
+    assert.match(controller, /applyRoleMatrix\(\s*\{ role, permissions: preset\.pages, subpagePermissions: preset\.subpages, subpagePermissionsExplicit: true, subpagePermissionsVersion: SUBPAGE_CATALOGUE_VERSION \},\s*roleMatrixFromStored\(customRoleDoc\.permissions\),\s*'off',\s*\)/);
     assert.match(controller, /customRole: customRoleDoc\?\.slug \?\? null,/);
     assert.match(controller, /code: 'CUSTOM_ROLE_NOT_FOUND'/);
     assert.match(controller, /followsCustomRole: !permissionsOverride/);

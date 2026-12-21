@@ -11,9 +11,11 @@ import { MapPin } from 'lucide-react';
 import { useRole } from '@/hooks/useRole';
 import { canManageGroundSites } from '@/lib/groundSites';
 import { GroundSitesManagerDialog } from '@/components/ground-monitoring/GroundSitesManagerDialog';
+import { canCalibrateGroundSite } from '@/lib/groundCalibrationBridge';
 
 export function ManageGroundSitesButton({ onSitesChanged }: { onSitesChanged?: () => void }) {
-  const { role } = useRole();
+  const access = useRole();
+  const { role } = access;
   const [open, setOpen] = useState(false);
   const [changed, setChanged] = useState(false);
 
@@ -37,7 +39,7 @@ export function ManageGroundSitesButton({ onSitesChanged }: { onSitesChanged?: (
       >
         <MapPin className="w-4 h-4" aria-hidden="true" /> Manage Sites
       </button>
-      <GroundSitesManagerDialog open={open} role={role} onClose={close} onChanged={() => setChanged(true)} />
+      <GroundSitesManagerDialog open={open} role={role} canCalibrate={canCalibrateGroundSite(access)} onClose={close} onChanged={() => setChanged(true)} />
     </>
   );
 }

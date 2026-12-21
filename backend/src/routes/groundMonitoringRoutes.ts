@@ -6,12 +6,12 @@ import { groundCommandLimiter } from '../middleware/rateLimiter';
 import { logActivity } from '../utils/logActivity';
 import { getGroundStatus, sendGroundCommand } from '../controllers/groundMonitoringController';
 import { createGroundSite, deleteGroundSite, listGroundSites, updateGroundSite } from '../controllers/groundSiteController';
-import { canCalibrateGroundSites, canManageGroundSites } from '../services/groundSiteAccess';
+import { canCalibrateGroundSites, canManageGroundSites, GROUND_CALIBRATION_FORBIDDEN_MESSAGE, GROUND_CALIBRATION_MODULE } from '../services/groundSiteAccess';
 
 /**
  * /api/ground-monitoring — live data and firmware calibration commands (docs/ground-monitoring-broker-migration.md).
  *   GET  /status    any role with the SCADA page and the Ground Monitoring module
- *   POST /command   + operator / engineer / admin / super_admin (GROUND_CALIBRATION_ROLES) on a site the
+ *   POST /command   + Ground Monitoring Calibration permission (canCalibrateGroundSites) on a site the
  *                   caller can access (owner or allowedUsers; admins: all), 20 per 10 minutes per user, audited
  *   GET    /sites       site registry, scoped to the caller's sites (admins: all)
  *   POST   /sites       + engineer / admin / super_admin, audited
@@ -23,20 +23,21 @@ import { canCalibrateGroundSites, canManageGroundSites } from '../services/groun
 const router = Router();
 const access = [auth, requirePage(API_PAGE_ACCESS.groundMonitoring), requireModule('scada.ground_monitoring')];
 
-/** Calibration commands follow the calibration roles (services/groundSiteAccess.ts); the site scope is checked in the handler. */
+/** Calibration commands follow the Ground Monitoring Calibration permission; the site scope is checked in the handler. */
 export const canSendGroundCommand = canCalibrateGroundSites;
 
-const requireCommandRole = (req: Request, res: Response, next: NextFunction) => {
-  if (canSendGroundCommand(req.user)) return next();
+const requireCommandRole = async (req: Request, res: Response, next: NextFunction) => {
+  if (await canSendGroundCommand(req.user)) return next();
   if (req.user) {
     void logActivity(req.user, 'GROUND_COMMAND_DENIED', 'ground_monitoring', typeof req.body?.topic === 'string' ? req.body.topic.slice(0, 128) : undefined, undefined, {
-      command: typeof req.body?.command === 'string' ? req.body.command.slice(0, 24) : undefined, reason: 'role_not_permitted',
+      command: typeof req.body?.command === 'string' ? req.body.command.slice(0, 24) : undefined, reason: 'calibration_not_permitted',
     });
   }
   return res.status(403).json({
     error: 'Insufficient permissions',
-    message: 'Only operators, engineers and administrators can send calibration commands.',
+    message: GROUND_CALIBRATION_FORBIDDEN_MESSAGE,
     code: 'FORBIDDEN',
+    requiredModules: [GROUND_CALIBRATION_MODULE],
   });
 };
 

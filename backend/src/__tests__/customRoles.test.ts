@@ -1,7 +1,7 @@
 /**
  * Custom roles and the role permission matrix (Admin Panel › Roles):
- *   - matrix catalogue: the six module rows (4G Controllers, Projects & Sites, Fleet Provisioning,
- *     Ground Monitoring, 4G Controller Reports, Groundwater Monitoring Reports) under their SCADA / Reports rows; sanitising (unknown
+ *   - matrix catalogue: the seven module rows (4G Controllers, Projects & Sites, Fleet Provisioning,
+ *     Ground Monitoring, Ground Monitoring Calibration, 4G Controller Reports, Groundwater Monitoring Reports) under their SCADA / Reports rows; sanitising (unknown
  *     rows / actions dropped, a module's View turns its page row on); storage without '.' in keys;
  *   - applyRoleMatrix: custom roles decide every module row, built-in roles only the rows they set,
  *     pages without a row (console) are kept;
@@ -40,7 +40,7 @@ import { signAccessToken } from '../utils/tokens';
 import { controllerService } from '../services/controllerService';
 import { memoryCollection, installStubs, seed } from './helpers/memoryModel';
 
-const NEW_MODULES = ['scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring', 'reports.controllers', 'reports.ground_monitoring'];
+const NEW_MODULES = ['scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring', 'scada.ground_calibration', 'reports.controllers', 'reports.ground_monitoring'];
 const RBAC = { adminAccessMode: 'rbac', systemMode: 'team' };
 
 const users = memoryCollection();
@@ -137,7 +137,7 @@ beforeEach(() => resetModuleDenialAudit());
 // ─── Matrix catalogue and resolver ─────────────────────────────────────────────
 
 describe('role matrix (models/modulePermissions.ts, models/Role.ts)', () => {
-  test('the six module rows sit under their SCADA / Reports rows; Role.ALL_MODULES is the same list', () => {
+  test('the seven module rows sit under their SCADA / Reports rows; Role.ALL_MODULES is the same list', () => {
     assert.deepEqual([...ROLE_MATRIX_SUBPAGES], NEW_MODULES);
     assert.deepEqual([...ALL_MODULES], [...ROLE_MATRIX_KEYS]);
     for (const k of ROLE_MATRIX_SUBPAGES) assert.ok(parentPageOf(k) in ROLE_ROW_PAGES, `${k} has a parent row`);

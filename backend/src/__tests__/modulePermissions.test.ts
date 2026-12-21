@@ -54,7 +54,9 @@ import { joinProvisioningInbox } from '../sockets/provisioningSocket';
 import { memoryCollection, installStubs, seed } from './helpers/memoryModel';
 
 const PASSWORD = 'Str0ngPassw0rd';
-const SCADA = ['scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring'];
+const SCADA = ['scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring', 'scada.ground_calibration'];
+/** SCADA modules with a screen of their own (scada.ground_calibration is an action inside Ground Monitoring). */
+const SCADA_SCREENS = SCADA.filter((k) => k !== 'scada.ground_calibration');
 
 const users = memoryCollection();
 const devices = memoryCollection([['controller.controllerId']]);
@@ -160,7 +162,7 @@ beforeEach(() => resetModuleDenialAudit());
 // ─── Resolver ──────────────────────────────────────────────────────────────────
 
 describe('resolver (models/modulePermissions.ts)', () => {
-  test('catalogue: the four SCADA modules use the reports.controllers naming style', () => {
+  test('catalogue: the five SCADA modules use the reports.controllers naming style', () => {
     assert.deepEqual([...SUBPAGE_DEFINITIONS.scada], SCADA);
     assert.ok(SUBPAGE_DEFINITIONS.reports.includes('reports.controllers'));
     for (const k of ALL_SUBPAGES) assert.match(k, /^[a-z_]+\.[a-z_0-9]+$/);
@@ -176,11 +178,12 @@ describe('resolver (models/modulePermissions.ts)', () => {
 
   test('legacy documents: per page, the stored keys of that page or else every module (SCADA users keep every SCADA screen)', () => {
     const legacy = { role: 'ews', permissions: ['dashboard', 'devices', 'scada', 'reports'], subpagePermissions: ['reports.pump'] };
-    for (const k of SCADA) assert.equal(canAccessSubpage(legacy, k), true, k);
+    for (const k of SCADA_SCREENS) assert.equal(canAccessSubpage(legacy, k), true, k);
+    assert.equal(canAccessSubpage(legacy, 'scada.ground_calibration'), false, 'a module added later follows the role default (ews: off)');
     assert.equal(canAccessSubpage(legacy, 'reports.pump'), true);
     assert.equal(canAccessSubpage(legacy, 'reports.controllers'), false, 'reports were restricted explicitly');
     assert.equal(canAccessSubpage(legacy, 'devices.gsm'), true, 'no device keys → all device tabs');
-    assert.deepEqual(effectiveSubpages({ subpagePermissions: [] }), [...ALL_SUBPAGES]);
+    assert.deepEqual(effectiveSubpages({ subpagePermissions: [] }), ALL_SUBPAGES.filter((k) => k !== 'scada.ground_calibration'), 'no role: no default for the newer module');
     // empty / ['dashboard']-only page lists fall back to the role preset (as before)
     assert.equal(canAccessSubpage({ role: 'engineer' }, 'scada.provisioning'), true);
     assert.equal(canAccessSubpage({ role: 'operator' }, 'scada.controllers'), false, 'operator preset has no SCADA page');
@@ -200,10 +203,11 @@ describe('resolver (models/modulePermissions.ts)', () => {
     assert.equal(canAccessSubpage(nothing, 'scada.controllers', { systemMode: 'single' }), true);
   });
 
-  test('role presets for new users: admins and engineers get every SCADA module, everyone else 4G Controllers + Ground Monitoring', () => {
+  test('role presets for new users: admins and engineers get every SCADA module, operators view + calibration, everyone else 4G Controllers + Ground Monitoring', () => {
     const scadaOf = (role: string) => defaultSubpagesForRole(role).filter((k) => k.startsWith('scada.'));
     for (const role of ['super_admin', 'admin', 'engineer']) assert.deepEqual(scadaOf(role), SCADA, role);
-    for (const role of ['ews', 'ows', 'supervisor', 'operator', 'wua', 'quality_assurance', 'unknown-role']) {
+    assert.deepEqual(scadaOf('operator'), ['scada.controllers', 'scada.ground_monitoring', 'scada.ground_calibration']);
+    for (const role of ['ews', 'ows', 'supervisor', 'wua', 'survey', 'quality_assurance', 'executive_civil', 'unknown-role']) {
       assert.deepEqual(scadaOf(role), ['scada.controllers', 'scada.ground_monitoring'], role);
     }
     // non-SCADA modules stay all-on for new users (as when the list was empty), except the

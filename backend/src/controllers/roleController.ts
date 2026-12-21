@@ -3,7 +3,7 @@ import { Role, DEFAULT_ROLES, roleMatrixFromStored as fromStored, roleMatrixToSt
 import { User, SCHEMA_ROLES, UserRole } from '../models/User';
 import { logActivity } from '../utils/logActivity';
 import {
-  ROLE_ACTIONS, ROLE_MATRIX_KEYS, RoleMatrix, applyRoleMatrix, sanitizeRoleMatrix, type PermissionSubject,
+  ROLE_ACTIONS, ROLE_MATRIX_KEYS, RoleMatrix, applyRoleMatrix, sanitizeRoleMatrix, SUBPAGE_CATALOGUE_VERSION, type PermissionSubject,
 } from '../models/modulePermissions';
 
 /**
@@ -65,10 +65,14 @@ export async function syncRoleFollowers(role: { slug: string; isSystem?: boolean
   for (const u of await roleFollowers(role)) {
     const subject: PermissionSubject = {
       role: u.role, permissions: u.permissions, subpagePermissions: u.subpagePermissions, subpagePermissionsExplicit: u.subpagePermissionsExplicit,
+      subpagePermissionsVersion: u.subpagePermissionsVersion,
     };
     const next = applyRoleMatrix(subject, matrix, role.isSystem ? 'keep' : 'off');
-    if (u.subpagePermissionsExplicit === true && sameList(u.permissions, next.pages) && sameList(u.subpagePermissions, next.subpages)) continue;
-    await User.updateOne({ _id: u._id }, { $set: { permissions: next.pages, subpagePermissions: next.subpages, subpagePermissionsExplicit: true } });
+    if (u.subpagePermissionsExplicit === true && u.subpagePermissionsVersion === SUBPAGE_CATALOGUE_VERSION
+      && sameList(u.permissions, next.pages) && sameList(u.subpagePermissions, next.subpages)) continue;
+    await User.updateOne({ _id: u._id }, { $set: {
+      permissions: next.pages, subpagePermissions: next.subpages, subpagePermissionsExplicit: true, subpagePermissionsVersion: SUBPAGE_CATALOGUE_VERSION,
+    } });
     changed.push(String(u._id));
   }
   return changed;

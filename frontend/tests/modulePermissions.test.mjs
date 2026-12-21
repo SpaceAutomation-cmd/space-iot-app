@@ -11,7 +11,9 @@ import * as fe from '../src/lib/modulePermissions.ts';
 import * as be from '../../backend/src/models/modulePermissions.ts';
 
 const src = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-const SCADA = ['scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring'];
+const SCADA = ['scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring', 'scada.ground_calibration'];
+/** SCADA modules with a screen (route); scada.ground_calibration is a permission inside Ground Monitoring. */
+const SCADA_SCREENS = SCADA.filter((k) => !(k in fe.ACTION_MODULES));
 const RBAC = { adminAccessMode: 'rbac', systemMode: 'team' };
 const SUPER = { adminAccessMode: 'super', systemMode: 'team' };
 const can = (user, key, ctx = RBAC) => fe.canAccessSubpage(user, key, ctx);
@@ -71,7 +73,34 @@ describe('module catalogue', () => {
     assert.equal(fe.SUBPAGE_LABELS['scada.hierarchy'], 'Projects & Sites');
     assert.equal(fe.SUBPAGE_LABELS['scada.provisioning'], 'Fleet Provisioning');
     assert.equal(fe.SUBPAGE_LABELS['scada.ground_monitoring'], 'Ground Monitoring');
+    assert.equal(fe.SUBPAGE_LABELS['scada.ground_calibration'], 'Ground Monitoring Calibration');
+    assert.equal(fe.MODULE_DESCRIPTIONS['scada.ground_calibration'], 'Allow Air Calibration, Wire/Casing/Correction updates, and Factory Reset on assigned Groundwater sites.');
+    assert.deepEqual({ ...fe.ACTION_MODULES }, { 'scada.ground_calibration': 'scada.ground_monitoring' }, 'an action inside Ground Monitoring, not a screen');
     assert.equal(fe.SUBPAGE_LABELS['reports.controllers'], '4G Controller Reports');
+  });
+
+  test('Ground Monitoring Calibration defaults: admins, engineers and operators on; every other role off', () => {
+    const scadaOf = (role) => fe.defaultSubpagesForRole(role).filter((k) => k.startsWith('scada.'));
+    for (const role of ['super_admin', 'admin', 'engineer', 'operator']) assert.ok(scadaOf(role).includes('scada.ground_calibration'), role);
+    for (const role of ['ows', 'ews', 'wua', 'survey', 'supervisor', 'quality_assurance', 'executive_civil', 'viewer']) {
+      assert.equal(scadaOf(role).includes('scada.ground_calibration'), false, role);
+    }
+  });
+
+  test('a module added after an account was saved follows the role default until it is saved again; then the saved choice wins', () => {
+    assert.equal(fe.SUBPAGE_CATALOGUE_VERSION, 2);
+    assert.equal(fe.SUBPAGE_ADDED_IN['scada.ground_calibration'], 2);
+    const old = { permissions: ['dashboard', 'scada'], subpagePermissions: ['scada.controllers', 'scada.ground_monitoring'], subpagePermissionsExplicit: true };
+    assert.equal(can({ ...old, role: 'operator' }, 'scada.ground_calibration'), true, 'operator: default on');
+    assert.equal(can({ ...old, role: 'engineer' }, 'scada.ground_calibration'), true, 'engineer: default on');
+    assert.equal(can({ ...old, role: 'ows' }, 'scada.ground_calibration'), false, 'ows: default off');
+    assert.equal(can({ role: 'ows', permissions: ['dashboard', 'scada'] }, 'scada.ground_calibration'), false, 'legacy ows: not "every module"');
+    assert.equal(can({ role: 'engineer', permissions: ['dashboard', 'scada'] }, 'scada.ground_calibration'), true, 'legacy engineer');
+    const saved = { ...old, subpagePermissionsVersion: 2 };
+    assert.equal(can({ ...saved, role: 'operator' }, 'scada.ground_calibration'), false, 'saved OFF is obeyed');
+    assert.equal(can({ ...saved, role: 'ows', subpagePermissions: [...old.subpagePermissions, 'scada.ground_calibration'] }, 'scada.ground_calibration'), true, 'saved ON is obeyed');
+    assert.equal(can({ ...old, role: 'ows', subpagePermissions: [...old.subpagePermissions, 'scada.ground_calibration'] }, 'scada.ground_calibration'), false,
+      'a key stored without the version stamp does not count');
   });
 
   test('every page and module has a label and a description', () => {
@@ -111,10 +140,11 @@ describe('role defaults and access rules', () => {
     for (const k of [...SCADA, 'reports.controllers']) assert.equal(can(engineer, k), true, k);
   });
 
-  test('operator / viewer: 4G Controllers and Ground Monitoring only', () => {
+  test('operator / viewer: 4G Controllers and Ground Monitoring (operators also Ground Monitoring Calibration)', () => {
     for (const role of ['operator', 'viewer']) {
       const d = fe.defaultSubpagesForRole(role);
-      assert.deepEqual(d.filter((k) => k.startsWith('scada.')), ['scada.controllers', 'scada.ground_monitoring'], role);
+      assert.deepEqual(d.filter((k) => k.startsWith('scada.')), role === 'operator'
+        ? ['scada.controllers', 'scada.ground_monitoring', 'scada.ground_calibration'] : ['scada.controllers', 'scada.ground_monitoring'], role);
       const user = { role, permissions: ['dashboard', 'scada', 'reports'], subpagePermissions: d, subpagePermissionsExplicit: true };
       assert.equal(can(user, 'scada.controllers'), true);
       assert.equal(can(user, 'scada.ground_monitoring'), true);
@@ -179,7 +209,8 @@ describe('Admin Panel grid helpers', () => {
   test('switching a page on fills its modules from the role preset; off clears them', () => {
     const on = fe.togglePageSelection(empty, 'scada', 'operator');
     assert.deepEqual(on.pages, ['dashboard', 'scada']);
-    assert.deepEqual(on.subpages, ['scada.controllers', 'scada.ground_monitoring']);
+    assert.deepEqual(on.subpages, ['scada.controllers', 'scada.ground_monitoring', 'scada.ground_calibration']);
+    assert.deepEqual(fe.togglePageSelection(empty, 'scada', 'ows').subpages, ['scada.controllers', 'scada.ground_monitoring']);
     const eng = fe.togglePageSelection(empty, 'scada', 'engineer');
     assert.deepEqual(eng.subpages, SCADA);
     const off = fe.togglePageSelection({ pages: ['dashboard', 'scada', 'reports'], subpages: ['scada.hierarchy', 'reports.pump'] }, 'scada', 'engineer');
@@ -198,7 +229,7 @@ describe('Admin Panel grid helpers', () => {
     assert.deepEqual(sel.subpages, ['scada.controllers', 'scada.ground_monitoring'], 'catalogue order');
     sel = fe.toggleModuleSelection(sel, 'scada.controllers');
     assert.deepEqual(sel.subpages, ['scada.ground_monitoring']);
-    assert.deepEqual(fe.setPageModules({ pages: ['scada'], subpages: ['reports.pump'] }, 'scada', true).subpages, ['scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring', 'reports.pump']);
+    assert.deepEqual(fe.setPageModules({ pages: ['scada'], subpages: ['reports.pump'] }, 'scada', true).subpages, ['scada.controllers', 'scada.hierarchy', 'scada.provisioning', 'scada.ground_monitoring', 'scada.ground_calibration', 'reports.pump']);
     assert.deepEqual(fe.setPageModules({ pages: ['scada'], subpages: [...SCADA, 'reports.pump'] }, 'scada', false).subpages, ['reports.pump']);
     const preset = fe.roleDefaultSelection('engineer');
     assert.deepEqual(preset.pages, [...fe.ROLE_DEFAULT_PAGES.engineer]);
@@ -226,7 +257,7 @@ describe('every SCADA screen is behind its module', () => {
   });
 
   test('module routes cover exactly the SCADA modules; nested paths resolve to their module', () => {
-    assert.deepEqual(fe.SCADA_MODULE_ROUTES.map((r) => r.module).sort(), [...SCADA].sort());
+    assert.deepEqual(fe.SCADA_MODULE_ROUTES.map((r) => r.module).sort(), [...SCADA_SCREENS].sort(), 'every module with a screen; action modules have none');
     assert.equal(fe.moduleForPath('/scada/controllers/abc'), 'scada.controllers');
     assert.equal(fe.moduleForPath('/scada/controllersX'), null);
     assert.equal(fe.moduleForPath('/scada'), null);
