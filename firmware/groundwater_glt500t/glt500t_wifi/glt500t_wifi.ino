@@ -69,7 +69,7 @@
 static constexpr char MQTT_ROOT_CA[] = "REPLACE_WITH_BROKER_ROOT_CA_PEM";
 #endif
 
-#define FW_VERSION              "2.2.0-wifi"
+#define FW_VERSION              "2.3.0-wifi"
 #define PUBLISH_INTERVAL_S      60
 #define SAMPLE_INTERVAL_MS      1000
 
@@ -136,17 +136,22 @@ char clientId[48];
 // ---------------------------------------------------------------- NVS -----------------------
 // Calibration lives in glt500t_calibration.h (namespace "glt500t"); the change counter stays in "gwctl".
 // A controller upgraded from the WIRE/CORRECTION-only sketch keeps its old wire and correction once.
+// glt500t::load never wipes a stored value (CRC-sealed primary + backup, field-by-field reading of
+// older records); defaults are written ONLY when NVS holds no calibration at all.
 void loadSettings() {
   prefs.begin("gwctl", false);
   calCount = prefs.getUInt("cal_count", 0);
   float oldWire = prefs.getFloat("wire", NAN);
   float oldCorr = prefs.getFloat("corr", NAN);
   prefs.end();
-  if (!glt500t::load(cal)) {
+  glt500t::LoadStatus st = glt500t::LOAD_BLANK;
+  glt500t::load(cal, &st);
+  if (st == glt500t::LOAD_BLANK) {                  // first-ever boot (or the old sketch's keys only)
     if (glt500t::validWire(oldWire)) cal.wireLengthM = oldWire;
     if (glt500t::validCorrection(oldCorr)) cal.correctionM = oldCorr;
     glt500t::save(cal);
   }
+  Serial.printf("NVS calibration: %s\n", glt500t::loadStatusName(st));
 }
 
 void bumpCalCount() {

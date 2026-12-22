@@ -7,6 +7,7 @@ import { groundSiteViewerFilter, seesAllGroundSites } from '../services/groundSi
 import { enforceGroundSiteAccess } from '../sockets/groundMonitoringSocket';
 import { getGroundMonitoringService } from './groundMonitoringController';
 import { logActivity } from '../utils/logActivity';
+import { adoptSiteCalibration } from '../services/groundCalibrationStore';
 
 /**
  * Admin Panel › Ground Site Access: who may view each Groundwater (Ground Monitoring) site.
@@ -115,9 +116,11 @@ export async function setGroundSiteAllowedUsers(req: Request, res: Response) {
       { $set: { allowedUsers: plan.allowedUsers.map((v) => new mongoose.Types.ObjectId(v)), ...(plan.ownerChanged ? { owner: new mongoose.Types.ObjectId(plan.owner) } : {}) } },
       { returnDocument: 'after' },
     ) as unknown as SiteDoc | null;
+    // The saved calibration follows the site to its new owner (services/groundCalibrationStore.ts).
+    const calibration = plan.ownerChanged ? await adoptSiteCalibration(site.siteTopic, plan.owner) : null;
     void logActivity(req.user!, 'GROUND_SITE_ACCESS_UPDATED', 'ground_monitoring', site.siteTopic, id, {
       via: 'site', granted: plan.granted, revoked: plan.revoked,
-      ...(plan.ownerChanged ? { ownerReassigned: { from: String(site.owner), to: plan.owner } } : {}),
+      ...(plan.ownerChanged ? { ownerReassigned: { from: String(site.owner), to: plan.owner }, calibrationMoved: calibration?.moved ?? false } : {}),
     });
     await enforceGroundSiteAccess(plan.revoked);
     const doc = updated ?? { ...site, owner: plan.owner, allowedUsers: plan.allowedUsers };
@@ -179,6 +182,7 @@ export async function setUserGroundSites(req: Request, res: Response) {
       const set: Record<string, unknown> = {};
       if (String(site.owner) === userId) { set.owner = req.user!._id; ownerReassigned++; }
       await GroundSite.updateOne({ _id: site._id }, { $pull: { allowedUsers: user._id }, ...(Object.keys(set).length ? { $set: set } : {}) });
+      if (set.owner) await adoptSiteCalibration(site.siteTopic, req.user!._id);   // the calibration follows the site
       revoked.push(site.siteTopic);
     }
     if (granted.length || revoked.length) {

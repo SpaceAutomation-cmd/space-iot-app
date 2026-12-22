@@ -17,9 +17,15 @@
 // The head is not clamped. A level voltage outside 0.35-2.6 V (sensor unplugged, floating ADC pin)
 // is under_range / over_range, and an ADC that does not answer is adc_error: no level from either.
 //
-// NVS (Preferences namespace "glt500t"): air_zero_v, wire_length_m, casing_height_m, correction_m,
-// dens (water density), air_cal (1 = air zero captured in the field). Factory constants live in
-// flash and are never written.
+// NVS (Preferences namespace "glt500t", key names unchanged since v2.0 so a firmware update keeps
+// the stored calibration): air_zero_v, wire_length_m, casing_height_m, correction_m, dens (water
+// density), air_cal (1 = air zero captured in the field) = the PRIMARY record, sealed by cal_crc
+// (CRC-32). cal_bak = BACKUP copy (one blob, CRC-32), written BEFORE the primary keys. Brownout-safe:
+// a power cut part-way through a save leaves either the old primary (valid CRC) or a valid backup.
+// load() never wipes a stored value: a record without cal_crc (older firmware) or with missing keys
+// is read field by field, each missing / invalid field defaulted on its own; a corrupt primary is
+// restored from the backup. Factory defaults are written only when NVS holds no calibration at all.
+// Factory constants live in flash and are never written.
 //
 // Commands on {prefix}/{siteId}/calibration/cmd (glt500t::applyCommand):
 //   AIR_CAL            capture the current (averaged) level voltage as air_zero_v
@@ -33,6 +39,7 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -319,39 +326,216 @@ class AirCalRoutine {
 
 // ---- NVS (Preferences) ----------------------------------------------------------------------------
 static constexpr const char* NVS_NAMESPACE = "glt500t";
+// Primary record: the v2.0 keys (never renamed; NVS keys are at most 15 characters).
+static constexpr const char* KEY_AIR_ZERO = "air_zero_v";
+static constexpr const char* KEY_WIRE = "wire_length_m";
+static constexpr const char* KEY_CASING = "casing_height_m";
+static constexpr const char* KEY_CORRECTION = "correction_m";
+static constexpr const char* KEY_DENSITY = "dens";
+static constexpr const char* KEY_AIR_CAL = "air_cal";
+static constexpr const char* KEY_CRC = "cal_crc";       // CRC-32 of the primary record (v2.3+)
+static constexpr const char* KEY_BACKUP = "cal_bak";    // BackupRecord blob (v2.3+)
+static constexpr uint32_t BACKUP_MAGIC = 0x4C543543UL;  // "C5TL"
+static constexpr uint16_t BACKUP_VERSION = 1;
 
-// Loads the stored calibration; keeps factory defaults (and returns false) if none or invalid.
-// A record from before the density key reads as 1000 kg/m3.
-inline bool load(Calibration& out) {
-  Preferences p;
-  Calibration c;
-  if (!p.begin(NVS_NAMESPACE, true)) { out = c; return false; }
-  bool present = p.isKey("wire_length_m");
-  if (present) {
-    c.airZeroV = p.getFloat("air_zero_v", GLT500T_FACTORY_ZERO_V);
-    c.wireLengthM = p.getFloat("wire_length_m", GLT500T_DEFAULT_WIRE_LENGTH_M);
-    c.casingHeightM = p.getFloat("casing_height_m", GLT500T_DEFAULT_CASING_HEIGHT_M);
-    c.correctionM = p.getFloat("correction_m", GLT500T_DEFAULT_CORRECTION_M);
-    c.waterDensityKgM3 = p.getFloat("dens", GLT500T_DEFAULT_WATER_DENSITY_KG_M3);
-    c.airCalibrated = p.getBool("air_cal", false);
+// How load() found the stored calibration.
+enum LoadStatus : uint8_t {
+  LOAD_OK = 0,             // primary record intact (CRC matches)
+  LOAD_RECOVERED_BACKUP,   // primary corrupt / incomplete: restored from the backup, primary rewritten
+  LOAD_MIGRATED,           // record from older firmware (no CRC) or with missing keys: kept field by field
+  LOAD_SALVAGED,           // primary corrupt and no valid backup: every valid field kept
+  LOAD_BLANK,              // NVS holds no calibration at all (first-ever boot): defaults, nothing stored
+  LOAD_NVS_ERROR           // NVS could not be opened: defaults in RAM only, nothing written
+};
+
+inline const char* loadStatusName(LoadStatus s) {
+  switch (s) {
+    case LOAD_OK: return "ok";
+    case LOAD_RECOVERED_BACKUP: return "recovered_from_backup";
+    case LOAD_MIGRATED: return "migrated";
+    case LOAD_SALVAGED: return "salvaged";
+    case LOAD_BLANK: return "blank";
+    default: return "nvs_error";
   }
-  p.end();
-  if (!present || !validate(c)) { out = Calibration(); return false; }
+}
+
+// CRC-32 (IEEE 802.3, reflected, init / xorout 0xFFFFFFFF): "123456789" -> 0xCBF43926.
+inline uint32_t crc32(const uint8_t* data, size_t len, uint32_t crc = 0) {
+  crc = ~crc;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= data[i];
+    for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320UL & (0UL - (crc & 1UL)));
+  }
+  return ~crc;
+}
+
+// CRC of the primary record's values (the same bytes on every ESP32 and on the host simulation).
+inline uint32_t recordCrc(const Calibration& c) {
+  uint8_t buf[5 * sizeof(float) + 1];
+  memcpy(buf, &c.airZeroV, sizeof(float));
+  memcpy(buf + 4, &c.wireLengthM, sizeof(float));
+  memcpy(buf + 8, &c.casingHeightM, sizeof(float));
+  memcpy(buf + 12, &c.correctionM, sizeof(float));
+  memcpy(buf + 16, &c.waterDensityKgM3, sizeof(float));
+  buf[20] = c.airCalibrated ? 1 : 0;
+  return crc32(buf, sizeof buf);
+}
+
+struct BackupRecord {
+  uint32_t magic = BACKUP_MAGIC;
+  uint16_t version = BACKUP_VERSION;
+  uint16_t size = sizeof(BackupRecord);
+  float airZeroV = 0, wireLengthM = 0, casingHeightM = 0, correctionM = 0, waterDensityKgM3 = 0;
+  uint8_t airCalibrated = 0;
+  uint8_t reserved[3] = {0, 0, 0};
+  uint32_t crc = 0;        // CRC-32 of every byte above
+};
+
+inline BackupRecord toBackup(const Calibration& c) {
+  BackupRecord b;
+  b.airZeroV = c.airZeroV; b.wireLengthM = c.wireLengthM; b.casingHeightM = c.casingHeightM;
+  b.correctionM = c.correctionM; b.waterDensityKgM3 = c.waterDensityKgM3; b.airCalibrated = c.airCalibrated ? 1 : 0;
+  b.crc = crc32(reinterpret_cast<const uint8_t*>(&b), offsetof(BackupRecord, crc));
+  return b;
+}
+
+// The backup in NVS, when present, intact (magic, version, size, CRC) and valid.
+inline bool readBackup(Preferences& p, Calibration& out) {
+  if (!p.isKey(KEY_BACKUP) || p.getBytesLength(KEY_BACKUP) != sizeof(BackupRecord)) return false;
+  BackupRecord b;
+  if (p.getBytes(KEY_BACKUP, &b, sizeof b) != sizeof b) return false;
+  if (b.magic != BACKUP_MAGIC || b.version != BACKUP_VERSION || b.size != sizeof(BackupRecord)) return false;
+  if (b.crc != crc32(reinterpret_cast<const uint8_t*>(&b), offsetof(BackupRecord, crc))) return false;
+  Calibration c;
+  c.airZeroV = b.airZeroV; c.wireLengthM = b.wireLengthM; c.casingHeightM = b.casingHeightM;
+  c.correctionM = b.correctionM; c.waterDensityKgM3 = b.waterDensityKgM3; c.airCalibrated = b.airCalibrated != 0;
+  if (!validate(c)) return false;
   out = c;
   return true;
 }
 
-// Stores a calibration that passes validate(); returns false (nothing written) otherwise.
+inline bool sameCalibration(const Calibration& a, const Calibration& b) {
+  return a.airZeroV == b.airZeroV && a.wireLengthM == b.wireLengthM && a.casingHeightM == b.casingHeightM &&
+         a.correctionM == b.correctionM && a.waterDensityKgM3 == b.waterDensityKgM3 && a.airCalibrated == b.airCalibrated;
+}
+
+// Write order: backup blob first, then the primary keys, then the primary CRC last. A power cut at any
+// point leaves the old primary with its valid CRC, or a valid backup holding the new values.
+inline bool writeRecord(Preferences& p, const Calibration& c) {
+  BackupRecord b = toBackup(c);
+  bool ok = p.putBytes(KEY_BACKUP, &b, sizeof b) == sizeof b;
+  ok = ok && p.putFloat(KEY_AIR_ZERO, c.airZeroV) == sizeof(float);
+  ok = ok && p.putFloat(KEY_WIRE, c.wireLengthM) == sizeof(float);
+  ok = ok && p.putFloat(KEY_CASING, c.casingHeightM) == sizeof(float);
+  ok = ok && p.putFloat(KEY_CORRECTION, c.correctionM) == sizeof(float);
+  ok = ok && p.putFloat(KEY_DENSITY, c.waterDensityKgM3) == sizeof(float);
+  ok = ok && p.putBool(KEY_AIR_CAL, c.airCalibrated) > 0;
+  ok = ok && p.putUInt(KEY_CRC, recordCrc(c)) == sizeof(uint32_t);
+  return ok;
+}
+
+// One float key: true and `out` set when present and accepted by `valid`; `out` untouched otherwise.
+inline bool readField(Preferences& p, const char* key, bool (*valid)(float), float& out) {
+  if (!p.isKey(key)) return false;
+  float v = p.getFloat(key, NAN);
+  if (!valid(v)) return false;
+  out = v;
+  return true;
+}
+
+// Field-by-field read of the primary keys: every present, valid field is kept; a missing / invalid
+// one keeps the value already in `c` (the caller's default). Returns how many fields were kept.
+inline int readFields(Preferences& p, Calibration& c, bool& complete) {
+  int kept = 0;
+  bool air = readField(p, KEY_AIR_ZERO, validAirZero, c.airZeroV);
+  kept += air;
+  kept += readField(p, KEY_WIRE, validWire, c.wireLengthM);
+  kept += readField(p, KEY_CASING, validCasing, c.casingHeightM);
+  kept += readField(p, KEY_CORRECTION, validCorrection, c.correctionM);
+  kept += readField(p, KEY_DENSITY, validDensity, c.waterDensityKgM3);
+  bool airKey = p.isKey(KEY_AIR_CAL);
+  // Before the air_cal key existed, a stored air zero other than the factory 0.500 V was a field value.
+  c.airCalibrated = airKey ? p.getBool(KEY_AIR_CAL, false) : (air && fabsf(c.airZeroV - GLT500T_FACTORY_ZERO_V) > 0.00005f);
+  complete = kept == 5 && airKey;
+  // The probe must hang below the casing top: a casing that no longer fits the wire is reset, never the wire.
+  if (!(c.wireLengthM - c.casingHeightM > 0)) c.casingHeightM = GLT500T_DEFAULT_CASING_HEIGHT_M;
+  return kept;
+}
+
+inline bool anyPrimaryKey(Preferences& p) {
+  return p.isKey(KEY_AIR_ZERO) || p.isKey(KEY_WIRE) || p.isKey(KEY_CASING) || p.isKey(KEY_CORRECTION) ||
+         p.isKey(KEY_DENSITY) || p.isKey(KEY_AIR_CAL) || p.isKey(KEY_CRC);
+}
+
+// Loads the stored calibration into `out`. Values in `out` on entry are the defaults for any field
+// NVS does not hold (the sketch may set its own first-boot wire length before calling). Never erases
+// a stored value: the primary record is used when its CRC matches; otherwise the backup; otherwise
+// (older firmware, missing keys, no backup) every valid stored field is kept and only the missing
+// ones take the default. Any repair or migration is written back at once (backup first).
+// Returns false for LOAD_BLANK (first-ever boot: the caller stores the defaults) and LOAD_NVS_ERROR
+// (NVS not usable: the caller must NOT write).
+inline bool load(Calibration& out, LoadStatus* status = nullptr) {
+  LoadStatus st;
+  Preferences p;
+  if (!p.begin(NVS_NAMESPACE, false)) {
+    if (status) *status = LOAD_NVS_ERROR;
+    return false;
+  }
+  Calibration defaults = out;
+  if (!validate(defaults)) defaults = Calibration();
+  Calibration backup;
+  bool haveBackup = readBackup(p, backup);
+  bool havePrimary = anyPrimaryKey(p);
+
+  if (!havePrimary && !haveBackup) {
+    p.end();
+    out = defaults;
+    if (status) *status = LOAD_BLANK;
+    return false;
+  }
+
+  Calibration primary = defaults;
+  bool complete = false;
+  if (havePrimary) readFields(p, primary, complete);
+  bool hasCrc = p.isKey(KEY_CRC);
+  bool crcOk = complete && hasCrc && p.getUInt(KEY_CRC, 0) == recordCrc(primary) && validate(primary);
+
+  Calibration result;
+  bool rewrite = false;
+  if (crcOk) {
+    result = primary;
+    st = LOAD_OK;
+    rewrite = !haveBackup || !sameCalibration(backup, primary);     // keep the backup in step
+  } else if (haveBackup) {
+    // The primary does not match its CRC (a save cut short) or is incomplete: the backup holds the
+    // record that save was writing.
+    result = backup;
+    st = LOAD_RECOVERED_BACKUP;
+    rewrite = true;
+  } else if (!hasCrc) {
+    result = primary;                                               // older firmware: keep every stored field
+    st = LOAD_MIGRATED;
+    rewrite = true;
+  } else {
+    result = primary;                                               // corrupt, no usable backup
+    st = LOAD_SALVAGED;
+    rewrite = true;
+  }
+  if (!validate(result)) { result = defaults; st = LOAD_SALVAGED; }
+  if (rewrite) writeRecord(p, result);
+  p.end();
+  out = result;
+  if (status) *status = st;
+  return true;
+}
+
+// Stores a calibration that passes validate() (backup first, then the CRC-sealed primary); returns
+// false (nothing written) otherwise.
 inline bool save(const Calibration& c) {
   if (!validate(c)) return false;
   Preferences p;
   if (!p.begin(NVS_NAMESPACE, false)) return false;
-  bool ok = p.putFloat("air_zero_v", c.airZeroV) == sizeof(float);
-  ok = ok && p.putFloat("wire_length_m", c.wireLengthM) == sizeof(float);
-  ok = ok && p.putFloat("casing_height_m", c.casingHeightM) == sizeof(float);
-  ok = ok && p.putFloat("correction_m", c.correctionM) == sizeof(float);
-  ok = ok && p.putFloat("dens", c.waterDensityKgM3) == sizeof(float);
-  ok = ok && p.putBool("air_cal", c.airCalibrated) > 0;
+  bool ok = writeRecord(p, c);
   p.end();
   return ok;
 }

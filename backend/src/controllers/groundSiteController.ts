@@ -11,6 +11,7 @@ import { groundSiteViewerFilter, seesAllGroundSites, syncGroundSiteRegistry } fr
 import { canSeeProject } from '../services/hierarchyScope';
 import { getGroundMonitoringService } from './groundMonitoringController';
 import { logActivity } from '../utils/logActivity';
+import { adoptSiteCalibration } from '../services/groundCalibrationStore';
 
 /**
  * /api/ground-monitoring/sites — the per-customer Ground Monitoring site registry (models/GroundSite.ts).
@@ -240,12 +241,15 @@ export async function updateGroundSite(req: Request, res: Response) {
     if (Object.keys(set).length) update.$set = set;
     if (clearCoordinates) update.$unset = { coordinates: 1 };
     const updated = await GroundSite.findOneAndUpdate({ _id: doc._id }, update, { returnDocument: 'after' });
+    // A transferred site keeps its saved calibration (services/groundCalibrationStore.ts).
+    const calibration = set.owner ? await adoptSiteCalibration(doc.siteTopic, set.owner as mongoose.Types.ObjectId | string) : null;
     await syncGroundSiteRegistry(getGroundMonitoringService());
     void logActivity(req.user!, 'GROUND_SITE_UPDATED', 'ground_monitoring', doc.siteTopic, String(doc._id), {
       changes: {
         ...Object.fromEntries(Object.entries(set).map(([k, v]) => [k, v === null ? null : k === 'coordinates' ? v : String(v)])),
         ...(clearCoordinates ? { coordinates: null } : {}),
       },
+      ...(calibration ? { calibrationMoved: calibration.moved } : {}),
     });
     return res.json({ site: view(updated ?? { ...doc.toObject?.() ?? doc, ...set }) });
   } catch (error) {

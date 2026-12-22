@@ -101,7 +101,17 @@ The same protocol, telemetry and calibration commands as the Wi-Fi sketch, over 
    ```
    `CELL_APN_USER` / `CELL_APN_PASS` can go there too. The sketch does not compile while any `YOUR_*` / `replace-with-*` value is left. Never put real values in the `.ino` itself.
 4. Check `TEMP_V_LOW` / `TEMP_C_LOW` / `TEMP_V_HIGH` / `TEMP_C_HIGH` against your sensor's temperature output. The default line is 0.5–2.5 V = 0–60 °C.
-5. Tools › Board: **ESP32 Dev Module**, select the port, Upload. Serial Monitor at 115200 shows the stored calibration and the connection steps (`LOG_AT 1` echoes the AT traffic with the MQTT password masked).
+5. Tools › Board: **ESP32 Dev Module**, select the port, Upload. Serial Monitor at 115200 shows the stored calibration, `NVS calibration: <status>` (below) and the connection steps (`LOG_AT 1` echoes the AT traffic with the MQTT password masked).
+
+**Upload settings that keep the calibration** (both sketches). The calibration lives in the NVS partition, and these settings decide whether an upload keeps it:
+
+| Tools menu | Setting | Why |
+|---|---|---|
+| Erase All Flash Before Sketch Upload | **Disabled** | Enabled wipes NVS: the controller boots blank and runs on factory values until SCADA restores it |
+| Partition Scheme | **Default 4MB with spiffs** (keep it unchanged) | A different scheme can move or resize the `nvs` partition, which loses the stored record |
+| ESP32 core (Boards Manager) | do not downgrade | The core erases NVS at start-up when it finds a newer NVS format or no free pages (`initArduino`) |
+
+If NVS is lost anyway, the backend pushes the calibration saved in SCADA back to the controller as soon as it reports (auto-restore, below).
 
 ### Behaviour
 
@@ -113,13 +123,13 @@ The same protocol, telemetry and calibration commands as the Wi-Fi sketch, over 
 | Reconnect | `+QMTSTAT`, a failed `+QMTPING`, a PDP deactivation or 3 failed publishes mark the link down; reconnect with a 5 s … 2 min backoff; the modem is restarted (`AT+CFUN=1,1`) after 5 failed attempts. Every AT wait has a timeout |
 | Level signal | ADS1115 A0 every 20 ms into a 64-sample ring; `level_voltage_v` is its trimmed mean (lowest and highest 8 dropped), `noise_mv` its standard deviation. `Wire.setTimeOut(50)`: a hung I2C bus never stalls the loop; 5 failed reads in a row → `level_status` / `field_status` `adc_error` |
 | Temperature | 0.5–2.5 V = 0–60 °C; 32-sample block averages (every 50 ms), smoothed with an EMA (α 0.15) |
-| Telemetry | every `PUBLISH_INTERVAL_MS` (5 s): `water_level_bgl_m`, `depth_m`, `head_m`, `dtw_m` (only while the level is in range), `temperature_c` (only while `temperature_status` is `ok`), `level_voltage_v`, `noise_mv`, `temperature_voltage_v`, `wire_length_m`, `casing_height_m`, `air_zero_v`, `correction_m`, `water_density_kg_m3`, `uptime_s`, `level_status` (`ok`, `under_range`, `over_range`, `adc_error`), `temperature_status`, `field_status`, `cal_count`, `seq`, `signal_csq`, `fw` (`2.2.0-4g`) |
+| Telemetry | every `PUBLISH_INTERVAL_MS` (5 s): `water_level_bgl_m`, `depth_m`, `head_m`, `dtw_m` (only while the level is in range), `temperature_c` (only while `temperature_status` is `ok`), `level_voltage_v`, `noise_mv`, `temperature_voltage_v`, `wire_length_m`, `casing_height_m`, `air_zero_v`, `correction_m`, `water_density_kg_m3`, `uptime_s`, `level_status` (`ok`, `under_range`, `over_range`, `adc_error`), `temperature_status`, `field_status`, `cal_count`, `seq`, `signal_csq`, `fw` (`2.3.0-4g`) |
 | `AIR_CAL=START` | the 30-second Air Calibration, non-blocking (telemetry and MQTT keep running): 2 s settle, then 28 s of 1-second averages. Accepted when ≥ 150 samples were collected, the average is 0.70–0.88 V and the spread of the 1-second averages is ≤ 3 mV: saved to NVS, `cal_count` + 1, ACK `applied` with the average (4 dp). Otherwise ACK `rejected` with reason `out_of_air_window`, `not_steady`, `insufficient_samples` or `sensor_fault`, and nothing is stored. A second AIR_CAL while one runs → `busy` |
-| AIR_CAL | refused (`"result":"rejected"`; reason `sensor_fault` for `START`, else `sensor <status>: connect sensor in open air`) while the level is `under_range`, `over_range` or `adc_error`; nothing is stored |
-| NVS | namespace `glt500t`: `air_zero_v` (default 0.500), `wire_length_m` (**30.000 on first boot**; the SCADA and API factory default is 50 m, and SCADA Step 2 overwrites it), `casing_height_m` (0), `correction_m` (0), `dens` (water density, 1000 when missing), `air_cal`, `cal_count` |
+| AIR_CAL | a live capture (`AIR_CAL=START` or bare `AIR_CAL`) is refused (`"result":"rejected"`; reason `sensor_fault` for `START`, else `sensor <status>: connect sensor in open air`) while the level is `under_range`, `over_range` or `adc_error`; nothing is stored. A stored value (`AIR_CAL=<V>`, the JSON `air_zero_v`: SCADA's restore and Reset to Factory) is applied whatever the probe reads |
+| NVS | namespace `glt500t` (see [What is stored](#what-is-stored)); defaults (`wire_length_m` **30.000**, the SCADA and API factory default being 50 m) are written only on a blank first boot, never over a stored record; `cal_count` |
 | Unknown keys | `KEY=value` with any other key is acknowledged as rejected with reason `unknown_key` |
 
-**Compile status:** not compiled for the ESP32: there is no Arduino toolchain on the machine it was written on, and none in CI. The sketch and the header were host-compiled with GCC (`-Wall -Wextra`, no warnings from them) against stub Arduino / ESP32 headers. A scripted EC200U simulation exercised bring-up, the TLS options in both modes, every calibration command and ACK, the 30-second Air Calibration (success and each rejection), the I2C failure path, the temperature filter, the sensor-fault refusals, telemetry and both reconnect paths. Compile it once in the Arduino IDE (or `arduino-cli compile --fqbn esp32:esp32:esp32`) before deploying.
+**Compile status:** both sketches (2.3.0) compile with `arduino-cli compile --fqbn esp32:esp32:esp32 --warnings all` (arduino-cli 1.6.0, ESP32 core 3.1.3, Adafruit ADS1X15 2.6.2), with no warnings from the calibration header. This ran on a developer machine, not in CI. The NVS storage is also tested on the host (`host_tests/`, below). Earlier, a scripted EC200U simulation exercised bring-up, the TLS options in both modes, every calibration command and ACK, the 30-second Air Calibration (success and each rejection), the I2C failure path, the temperature filter, the sensor-fault refusals, telemetry and both reconnect paths.
 
 ## Sensor
 
@@ -141,8 +151,24 @@ The same protocol, telemetry and calibration commands as the Wi-Fi sketch, over 
 | `correction_m` | signed correction factor | `CORRECTION=<±m>` (−60 to +60) |
 | `dens` | water density, kg/m³ (1000 when missing) | `DENSITY=<kg/m³>` (900–1300) |
 | `air_cal` | 1 once an Air Calibration was captured | |
+| `cal_crc` | CRC-32 of the five values and `air_cal`, written last | |
+| `cal_bak` | backup copy of the whole record (36-byte blob: magic, version, values, CRC), written first | |
 
-`load()` and `save()` refuse a record that fails `validate()` (every value in range and the casing below the wire length), so a corrupted NVS record falls back to the factory defaults and never produces a wrong level. The factory constants are `constexpr` in flash and are never written.
+**Brownout- and upgrade-safe storage** (header 2.3.0; namespace and key names unchanged, so older records load as they are):
+
+- `save()` writes the `cal_bak` backup first, then the five values and `air_cal`, then `cal_crc`. Each NVS write is atomic, so power lost at any point leaves either a complete primary record (CRC matches) or a complete backup.
+- `load(cal, &status)` reads each field on its own. A missing or out-of-range field keeps the caller's default; it no longer throws away the whole record. A casing at or above the wire length resets only the casing. The status is reported on the serial port:
+  - `ok`: the CRC matches (the backup is refreshed if it differs);
+  - `recovered_from_backup`: the primary was damaged mid-save, and the backup is copied back;
+  - `migrated`: a record from firmware older than 2.3.0 (no CRC); valid fields are kept, and the CRC and backup are added;
+  - `salvaged`: both slots were damaged; every field still valid is kept;
+  - `blank`: nothing is stored; only now do the sketches write the defaults;
+  - `nvs_error`: NVS could not be opened; nothing is written.
+- Downgrading to firmware older than 2.3.0 still reads the same keys. Its saves leave `cal_crc` and `cal_bak` stale, so after upgrading again the newer backup is taken. Re-send the calibration from SCADA after a downgrade and an upgrade, or let the auto-restore do it.
+
+The factory constants are `constexpr` in flash and are never written.
+
+**SCADA is the source of truth.** The backend compares the calibration in telemetry (`air_zero_v`, `wire_length_m`, `casing_height_m`, `correction_m`, `water_density_kg_m3`) with the record saved in SCADA (MongoDB). When a registered controller comes online, reboots (`uptime_s` goes down) or reports different values, the backend sends the saved values back as `AIR_CAL=<V>` / `WIRE` / `CASING` / `CORRECTION` / `DENSITY`. Each restore is audited as `GROUND_CALIBRATION_AUTO_RESTORED`. The values the controller reports are never written into SCADA. See `backend/src/services/groundMonitoringMqttService.ts`.
 
 ## Commands and ACKs
 
@@ -185,8 +211,18 @@ The same rules live in:
 
 - `backend/src/services/glt500tCalibration.ts` (canonical);
 - `frontend/public/ground-monitoring/glt500t-calibration.js` (dashboard);
-- this header (plus a byte-identical copy in `glt500t_ec200u/`, which the Arduino IDE needs in the sketch folder).
+- this header (plus byte-identical copies in `glt500t_ec200u/` and `glt500t_wifi/`, which the Arduino IDE needs in each sketch folder).
 
-`backend/src/__tests__/groundCalibration.test.ts` checks that every `GLT500T_*` constant here equals the backend spec, that this header calls no pin, ADC or relay functions, and that the `glt500t_ec200u/` copy is identical. Change a rule in all three places, then copy the header into `glt500t_ec200u/`.
+`backend/src/__tests__/groundCalibration.test.ts` checks that every `GLT500T_*` constant here equals the backend spec, that this header calls no pin, ADC or relay functions, and that the `glt500t_ec200u/` copy is identical. Change a rule in all three places, then copy the header into `glt500t_ec200u/` and `glt500t_wifi/`.
 
-This header, `glt500t_wifi.ino` and `glt500t_ec200u.ino` have not been compiled in CI: no Arduino toolchain runs in this repository. Build them once (ESP32 Arduino core 2.x or 3.x) before deploying.
+`host_tests/run_tests.sh` (needs `g++`) checks that the three header copies are identical. It then builds the header against an in-memory NVS (`host_tests/stubs/`) and covers:
+
+- normal restarts;
+- power lost after every single write of a save;
+- a corrupted or deleted primary field, and a corrupted backup;
+- migration of full, partial and invalid records from older firmware;
+- an NVS open failure.
+
+`backend/src/__tests__/groundCalibrationAutoRestore.test.ts` runs it when `g++` is installed.
+
+No Arduino toolchain runs in CI. Build both sketches (ESP32 Arduino core 2.x or 3.x) before deploying.

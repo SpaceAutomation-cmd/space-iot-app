@@ -3,11 +3,16 @@
  * permanent historian (models/GroundTelemetry.ts), one site per report.
  *
  * - Period: at most GROUND_REPORT_MAX_DAYS (31) days; default the last 24 hours.
- * - Times are shown in an IANA time zone (default Asia/Kolkata).
- * - Summary statistics always cover EVERY stored reading in the period. Rows are capped like the
- *   4G controller exports (CSV / Excel 20,000, PDF 2,000, JSON preview 100). A period with more
- *   readings than an export's cap is DOWNSAMPLED evenly (every k-th reading, the last one always
- *   kept), and the report says so in its notes; the JSON preview shows the first 100 rows.
+ * - Times are shown as DD/MM/YYYY HH.MM.SS (24-hour) in an IANA time zone (default Asia/Kolkata):
+ *   table rows, Period, Generated and First / last reading, in the JSON preview and every file.
+ * - Summary statistics always cover EVERY stored reading in the period.
+ * - JSON preview: server-side pages (page, pageSize <= 500, default 100) over EVERY reading in the
+ *   period, oldest first, with totalRows / totalPages.
+ * - CSV / Excel list every reading of the period (up to GROUND_EXPORT_MAX_ROWS, which a 31-day
+ *   period at the normal once-a-minute history rate stays well under). PDF lists up to
+ *   GROUND_PDF_MAX_ROWS (rendering is ~0.15 ms and ~8 KB of heap per row). A period with more
+ *   readings than a file's cap is DOWNSAMPLED evenly (every k-th reading, the last one always
+ *   kept), and the file says so in its notes.
  * - A period holding more than GROUND_MAX_SCAN readings is refused (choose a shorter period).
  * - Memory stays bounded (audit M8): the summary is ONE MongoDB $match + $group aggregation plus an
  *   index-backed fault count, and rows are read with a field projection + lean(), either a capped
@@ -15,15 +20,20 @@
  *   loaded into an array.
  */
 import { GroundTelemetry, IGroundTelemetry } from '../../models/GroundTelemetry';
-import { MAX_PDF_ROWS, MAX_ROWS } from './controllerReports';
 import { Cell, ReportColumn, ReportTable, utcOffsetLabel } from './reportTable';
 
 export const GROUND_REPORT_MAX_DAYS = 31;
 export const GROUND_REPORT_DEFAULT_MS = 24 * 3_600_000;
 export const GROUND_MAX_SCAN = 250_000;
+/** Default preview page size; a page holds at most GROUND_PREVIEW_MAX_PAGE_SIZE readings. */
 export const GROUND_PREVIEW_ROWS = 100;
+export const GROUND_PREVIEW_MAX_PAGE_SIZE = 500;
+/** CSV / Excel: every reading of a 31-day period (31 × 1,440 = 44,640 at one a minute, plus event saves). */
+export const GROUND_EXPORT_MAX_ROWS = 100_000;
+/** PDF: about 350 A4 pages; covers Today and Last 7 Days at the normal history rate. */
+export const GROUND_PDF_MAX_ROWS = 12_000;
 export const DEFAULT_REPORT_TZ = 'Asia/Kolkata';
-export const GROUND_ROW_LIMITS = { csv: MAX_ROWS, xlsx: MAX_ROWS, pdf: MAX_PDF_ROWS, json: GROUND_PREVIEW_ROWS } as const;
+export const GROUND_ROW_LIMITS = { csv: GROUND_EXPORT_MAX_ROWS, xlsx: GROUND_EXPORT_MAX_ROWS, pdf: GROUND_PDF_MAX_ROWS, json: GROUND_PREVIEW_ROWS } as const;
 export type GroundReportFormat = keyof typeof GROUND_ROW_LIMITS;
 export const GROUND_REPORT_FORMATS = Object.keys(GROUND_ROW_LIMITS) as GroundReportFormat[];
 
@@ -90,19 +100,31 @@ function zonedParts(d: Date, tz: string) {
   return p;
 }
 
-/** "2026-12-05 13:30:00" in the zone; '' for a missing / invalid date. */
+/** ICU can print midnight as "24" in some builds; a 24-hour report clock reads 00. */
+const hour24 = (h: string) => (h === '24' ? '00' : h);
+
+/**
+ * Report time: "22/12/2026 08.56.00" (DD/MM/YYYY HH.MM.SS, 24-hour) in the zone; '' for a missing
+ * / invalid date.
+ */
 export function zonedTime(value: unknown, tz: string): string {
   if (value === null || value === undefined || value === '') return '';
   const d = new Date(value as string);
   if (!Number.isFinite(d.getTime())) return '';
   const p = zonedParts(d, tz);
-  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+  return `${p.day}/${p.month}/${p.year} ${hour24(p.hour)}.${p.minute}.${p.second}`;
+}
+
+/** File name stamp "20261222_0856" (sortable; independent of the display format). */
+export function zonedFileStamp(value: Date, tz: string): string {
+  const p = zonedParts(value, tz);
+  return `${p.year}${p.month}${p.day}_${hour24(p.hour)}${p.minute}`;
 }
 
 /** "UTC+05:30": the zone's offset at that instant. */
 export function zoneOffsetLabel(d: Date, tz: string): string {
   const p = zonedParts(d, tz);
-  const asUtc = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));
+  const asUtc = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(hour24(p.hour)), Number(p.minute), Number(p.second));
   return utcOffsetLabel(Math.round((asUtc - Math.floor(d.getTime() / 1000) * 1000) / 60_000));
 }
 
@@ -189,7 +211,19 @@ export interface GroundReportRequest {
   to: Date;
   tz: string;
   format: GroundReportFormat;
+  /** JSON preview only: 1-based page (clamped to the last page) and rows per page (1..500, default 100). */
+  page?: number;
+  pageSize?: number;
   now?: Date;
+}
+
+export interface GroundPagination {
+  page: number;
+  pageSize: number;
+  /** Every reading in the period (the same set the summary covers). */
+  totalRows: number;
+  /** At least 1 (an empty period is one empty page). */
+  totalPages: number;
 }
 
 export interface GroundReport {
@@ -199,6 +233,16 @@ export interface GroundReport {
   total: number;
   /** Every k-th reading is listed (1 = all, up to the row limit). */
   stride: number;
+  /** JSON preview only. */
+  pagination?: GroundPagination;
+}
+
+/** Page numbers for `total` readings: page clamped to 1..totalPages, pageSize to 1..500. */
+export function groundPagination(total: number, page: unknown, pageSize: unknown): GroundPagination {
+  const int = (v: unknown, dflt: number) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 ? v : dflt);
+  const size = Math.min(GROUND_PREVIEW_MAX_PAGE_SIZE, int(pageSize, GROUND_PREVIEW_ROWS));
+  const totalPages = Math.max(1, Math.ceil(total / size));
+  return { page: Math.min(int(page, 1), totalPages), pageSize: size, totalRows: total, totalPages };
 }
 
 const fixed = (v: number | null, digits: number, unit = '') => (v === null ? '—' : `${v.toFixed(digits)}${unit}`);
@@ -299,10 +343,17 @@ export async function buildGroundReport(r: GroundReportRequest): Promise<GroundR
   }
   const summary = await aggregateGroundSummary(filter);
   const limit = GROUND_ROW_LIMITS[r.format];
+  // Oldest first. The index { siteTopic, timestamp } orders equal timestamps the same way on every
+  // query, so consecutive preview pages neither repeat nor skip a reading.
   const rowsQuery = () => GroundTelemetry.find(filter).sort({ timestamp: 1 }).select(GROUND_ROW_PROJECTION).lean();
-  // The JSON preview lists the first rows; files are downsampled across the whole period.
+  // The JSON preview pages through EVERY reading; files are downsampled only above their cap.
   let listed: { items: IGroundTelemetry[]; stride: number };
-  if (r.format === 'json' || total <= limit) {
+  let pagination: GroundPagination | undefined;
+  if (r.format === 'json') {
+    pagination = groundPagination(total, r.page, r.pageSize);
+    const skip = (pagination.page - 1) * pagination.pageSize;
+    listed = { items: await rowsQuery().skip(skip).limit(pagination.pageSize) as unknown as IGroundTelemetry[], stride: 1 };
+  } else if (total <= limit) {
     listed = { items: await rowsQuery().limit(limit) as unknown as IGroundTelemetry[], stride: 1 };
   } else {
     const cursor = rowsQuery().cursor({ batchSize: 1000 }) as unknown as AsyncIterable<IGroundTelemetry>;
@@ -336,7 +387,7 @@ export async function buildGroundReport(r: GroundReportRequest): Promise<GroundR
   notes.push('History is stored about once per minute per site, and at once on a sensor status change, a calibration change (cal_count) or a water-level move of 0.05 m or more.');
   notes.push('A fault reading has a level or temperature status other than OK / VALID / NORMAL / GOOD. Times are when the server received the reading.');
 
-  const stamp = zonedTime(now, r.tz).replace(/[-:]/g, '').replace(' ', '_').slice(0, 13);
+  const stamp = zonedFileStamp(now, r.tz);
   return {
     table: {
       title: 'Groundwater Monitoring Report',
@@ -349,6 +400,7 @@ export async function buildGroundReport(r: GroundReportRequest): Promise<GroundR
     summary,
     total,
     stride: listed.stride,
+    ...(pagination ? { pagination } : {}),
   };
 }
 

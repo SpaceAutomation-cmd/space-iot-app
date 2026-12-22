@@ -56,6 +56,7 @@ import controllerRoutes from './routes/controllerRoutes';
 import groundCalibrationRoutes from './routes/groundCalibrationRoutes';
 import groundMonitoringRoutes from './routes/groundMonitoringRoutes';
 import { groundMonitoringService, persistGroundTelemetry } from './services/groundMonitoringMqttService';
+import { loadSavedDeviceCalibration } from './services/groundCalibrationStore';
 import { registerGroundMonitoringSocketHandlers } from './sockets/groundMonitoringSocket';
 import { syncGroundSiteRegistry } from './services/groundSiteAccess';
 import { closeRedis, initRedis, sweepLeader, type RedisClient } from './services/redis';
@@ -923,6 +924,8 @@ console.log('[GSM] Separate MQTT service initialized');
     audit: logActivity,
     // Permanent historian for Reports › Groundwater Monitoring (throttled; never blocks live data).
     persist: persistGroundTelemetry,
+    // Saved calibration pushed back to controllers that rebooted or lost it (MongoDB is the source of truth).
+    loadCalibration: loadSavedDeviceCalibration,
   });
 
   // Initialize TTN MQTT connections for all active apps with stored API keys

@@ -28,7 +28,8 @@ import {
   statusSaveDebounceMs, DEFAULT_STATUS_SAVE_DEBOUNCE_MS,
 } from '../services/groundMonitoringMqttService';
 import {
-  GROUND_MAX_SCAN, downsample, isFaultStatus, parseReportTopic, summarizeGround, validTimeZone, zoneOffsetLabel, zonedTime,
+  GROUND_EXPORT_MAX_ROWS, GROUND_MAX_SCAN, GROUND_PDF_MAX_ROWS, downsample, groundPagination, isFaultStatus, parseReportTopic, summarizeGround,
+  validTimeZone, zoneOffsetLabel, zonedFileStamp, zonedTime,
 } from '../services/reports/groundReports';
 import { GroundTelemetry } from '../models/GroundTelemetry';
 import { User } from '../models/User';
@@ -225,11 +226,33 @@ describe('Groundwater report helpers', () => {
     assert.equal(validTimeZone('Asia/Kolkata'), 'Asia/Kolkata');
     assert.equal(validTimeZone('UTC'), 'UTC');
     for (const bad of ['Mars/Olympus', '../etc', 'Asia/Kolkata; rm', '', 5, 'A'.repeat(80)]) assert.equal(validTimeZone(bad), null, String(bad));
-    assert.equal(zonedTime(new Date(T0), 'Asia/Kolkata'), '2026-12-13 11:30:00');
-    assert.equal(zonedTime(new Date(T0), 'UTC'), '2026-12-13 06:00:00');
+    assert.equal(zonedTime(new Date(T0), 'Asia/Kolkata'), '13/12/2026 11.30.00');
+    assert.equal(zonedTime(new Date(T0), 'UTC'), '13/12/2026 06.00.00');
     assert.equal(zonedTime(null, 'UTC'), '');
+    assert.equal(zonedTime('not a date', 'UTC'), '');
     assert.equal(zoneOffsetLabel(new Date(T0), 'Asia/Kolkata'), 'UTC+05:30');
     assert.equal(zoneOffsetLabel(new Date(T0), 'America/New_York'), 'UTC-05:00');
+  });
+
+  test('report time format: exactly DD/MM/YYYY HH.MM.SS, 24-hour, zero-padded, in the report zone', () => {
+    const FORMAT = /^\d{2}\/\d{2}\/\d{4} \d{2}\.\d{2}\.\d{2}$/;
+    // The client's example: 22/12/2026 08.56.00 IST = 03:26:00 UTC.
+    assert.equal(zonedTime(new Date(Date.UTC(2026, 11, 22, 3, 26, 0)), 'Asia/Kolkata'), '22/12/2026 08.56.00');
+    assert.equal(zonedTime(new Date(Date.UTC(2026, 0, 4, 18, 30, 0)), 'Asia/Kolkata'), '05/01/2026 00.00.00', 'midnight is 00, not 24; day and month padded');
+    assert.equal(zonedTime(new Date(Date.UTC(2026, 11, 31, 18, 29, 59, 999)), 'Asia/Kolkata'), '31/12/2026 23.59.59', 'end of day, ms dropped');
+    assert.equal(zonedTime(new Date(Date.UTC(2026, 5, 1, 13, 5, 9)), 'Asia/Kolkata'), '01/06/2026 18.35.09', '24-hour clock');
+    assert.equal(zonedTime('2026-12-22T03:26:00.000Z', 'Asia/Kolkata'), '22/12/2026 08.56.00', 'ISO strings too');
+    for (let h = 0; h < 24; h++) assert.match(zonedTime(new Date(Date.UTC(2026, 11, 22, h, 7, 3)), 'Asia/Kolkata'), FORMAT);
+    assert.equal(zonedFileStamp(new Date(Date.UTC(2026, 11, 22, 3, 26, 0)), 'Asia/Kolkata'), '20261222_0856', 'file names stay sortable');
+  });
+
+  test('preview pagination numbers: clamped page, page size 1..500 (default 100), at least one page', () => {
+    assert.deepEqual(groundPagination(1_441, 1, 500), { page: 1, pageSize: 500, totalRows: 1_441, totalPages: 3 });
+    assert.deepEqual(groundPagination(1_441, 99, 500), { page: 3, pageSize: 500, totalRows: 1_441, totalPages: 3 }, 'past the end: last page');
+    assert.deepEqual(groundPagination(1_441, undefined, undefined), { page: 1, pageSize: 100, totalRows: 1_441, totalPages: 15 });
+    assert.deepEqual(groundPagination(0, 4, 250), { page: 1, pageSize: 250, totalRows: 0, totalPages: 1 });
+    assert.deepEqual(groundPagination(10, 0, 9_999), { page: 1, pageSize: 500, totalRows: 10, totalPages: 1 });
+    assert.deepEqual(groundPagination(500, 2, 500), { page: 1, pageSize: 500, totalRows: 500, totalPages: 1 }, 'exactly one full page');
   });
 
   test('site topics: stored topics of 2..6 safe segments; no wildcards or traversal', () => {
@@ -393,13 +416,20 @@ describe('/api/reports/ground-monitoring', () => {
       'Timestamp', 'Site ID', 'Water Level (m BGL)', 'Water Column Depth (m)', 'Temperature (°C)', 'Level Voltage (V)', 'Temp Voltage (V)',
       'Wire Length (m)', 'Correction (m)', 'Signal (CSQ)', 'Level Status', 'Temp Status', 'Firmware',
     ]);
-    assert.deepEqual(r.json.rows[0], ['2026-12-13 11:30:00', 'bw3', 12, 30, 25, 1.2, 0.8, 42, 0.25, 20, 'OK', 'OK', '2.0.1']);
+    assert.deepEqual(r.json.rows[0], ['13/12/2026 11.30.00', 'bw3', 12, 30, 25, 1.2, 0.8, 42, 0.25, 20, 'OK', 'OK', '2.0.1']);
+    assert.deepEqual(r.json.rows.map((x: any[]) => x[0]), ['13/12/2026 11.30.00', '13/12/2026 11.31.00', '13/12/2026 11.32.00']);
     assert.equal(r.json.rows.length, 3);
     assert.equal(r.json.previewLimit, 100);
-    assert.ok(r.json.meta.some(([k, v]: string[]) => k === 'Time zone' && v === 'Asia/Kolkata (UTC+05:30)'));
+    assert.deepEqual(r.json.pagination, { page: 1, pageSize: 100, totalRows: 3, totalPages: 1 });
+    assert.deepEqual(r.json.exportLimits, { csv: GROUND_EXPORT_MAX_ROWS, xlsx: GROUND_EXPORT_MAX_ROWS, pdf: GROUND_PDF_MAX_ROWS });
+    const meta = Object.fromEntries(r.json.meta);
+    assert.equal(meta['Time zone'], 'Asia/Kolkata (UTC+05:30)');
+    assert.equal(meta.Period, '13/12/2026 11.29.00 to 13/12/2026 12.30.00');
+    assert.equal(meta['First / last reading'], '13/12/2026 11.30.00 / 13/12/2026 11.32.00');
+    assert.match(meta.Generated, /^\d{2}\/\d{2}\/\d{4} \d{2}\.\d{2}\.\d{2}$/);
     // siteTopic alias, another zone, and the old site under a former prefix.
     const utc = await call(`/telemetry?siteTopic=${SITE}&tz=UTC&${range(T0 - 60_000, T0 + 3_600_000)}`, engineer);
-    assert.equal(utc.json.rows[0][0], '2026-12-13 06:00:00');
+    assert.equal(utc.json.rows[0][0], '13/12/2026 06.00.00');
     const empty = await call(`/telemetry?topic=${SITE}&${range(T0 + 3_600_000, T0 + 7_200_000)}`, engineer);
     assert.equal(empty.json.summary.count, 0);
     assert.match(empty.json.notes[0], /No readings/);
@@ -417,6 +447,7 @@ describe('/api/reports/ground-monitoring', () => {
     assert.equal(lines[0], 'Timestamp,Site ID,Water Level (m BGL),Water Column Depth (m),Temperature (°C),Level Voltage (V),Temp Voltage (V),Wire Length (m),Correction (m),Signal (CSQ),Level Status,Temp Status,Firmware');
     assert.equal(lines.length, 4);
     assert.ok(lines[2].endsWith(`,OPEN,OK,"'=HYPERLINK(""http://x"")"`), `formula neutralised: ${lines[2]}`);
+    assert.deepEqual(lines.slice(1).map((l) => l.split(',')[0]), ['13/12/2026 11.30.00', '13/12/2026 11.31.00', '13/12/2026 11.32.00'], 'DD/MM/YYYY HH.MM.SS');
     const log = exported().pop();
     assert.equal(log.module, 'reports');
     assert.equal(log.details.report, 'ground_monitoring');
@@ -439,11 +470,18 @@ describe('/api/reports/ground-monitoring', () => {
     assert.equal(rows[0][0], 'Groundwater Monitoring Report');
     const meta = Object.fromEntries(rows.filter((x) => x.length === 2).map(([k, v]) => [k, v]));
     assert.equal(meta.Site, 'bw3');
-    assert.match(meta.Period, /^2026-12-13 11:29:00 to 2026-12-13 12:30:00$/);
+    assert.equal(meta.Period, '13/12/2026 11.29.00 to 13/12/2026 12.30.00');
+    assert.equal(meta['First / last reading'], '13/12/2026 11.30.00 / 13/12/2026 11.32.00');
+    assert.match(meta.Generated, /^\d{2}\/\d{2}\/\d{4} \d{2}\.\d{2}\.\d{2}$/);
     assert.equal(meta['Water level min / max / avg'], '12.000 / 13.000 / 12.500 m BGL');
     assert.equal(meta['Fault readings'], '1');
     const header = rows.findIndex((x) => x[0] === 'Timestamp') + 1;
     assert.ok(header > 5);
+    assert.deepEqual([1, 2, 3].map((i) => ws.getCell(header + i, 1).value), ['13/12/2026 11.30.00', '13/12/2026 11.31.00', '13/12/2026 11.32.00']);
+    assert.equal(ws.getCell(header + 1, 1).type, ExcelJS.ValueType.String, 'shown exactly as written, not re-formatted by Excel');
+    const info: any[][] = [];
+    wb.getWorksheet('Info')!.eachRow((row) => { info.push((row.values as any[]).slice(1)); });
+    assert.ok(info.some(([k, v]) => k === 'Period' && v === '13/12/2026 11.29.00 to 13/12/2026 12.30.00'), 'Info sheet');
     assert.equal(ws.getCell(header + 1, 3).type, ExcelJS.ValueType.Number);
     assert.equal(ws.getCell(header + 1, 3).value, 12);
     const fw = ws.getCell(header + 2, 13);
@@ -467,26 +505,170 @@ describe('/api/reports/ground-monitoring', () => {
     assert.match(text, /\(Groundwater Monitoring Report\)/);
     assert.match(text, /\(bw3\)/);
     assert.match(text, /12\.000 \/ 13\.000 \/ 12\.500 m BGL/);
-    assert.match(text, /\(2026-12-13 11:31:00/);
+    assert.ok(text.includes('(13/12/2026 11.30.00)') && text.includes('(13/12/2026 11.31.00)') && text.includes('(13/12/2026 11.32.00)'), 'Timestamp cells');
+    assert.ok(text.includes('(13/12/2026 11.29.00 to 13/12/2026 12.30.00)'), 'summary card Period');
+    assert.ok(text.includes('(13/12/2026 11.30.00 / 13/12/2026 11.32.00)'), 'summary card First / last reading');
+    assert.match(text, /\(Generated \d{2}\/\d{2}\/\d{4} \d{2}\.\d{2}\.\d{2} Asia\/Kolkata\)/, 'header Generated');
+    assert.ok(!/\(\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(text), 'no old YYYY-MM-DD HH:MM times left');
     assert.equal(exported().pop().details.format, 'pdf');
   });
 
-  test('large periods are downsampled evenly for files (summary still over every reading)', async () => {
-    const topic = `${P}/dense`;
-    const start = T0 - 10 * 86_400_000;
-    for (let i = 0; i < 2_500; i++) await seed(history, { siteTopic: topic, siteId: 'dense', timestamp: new Date(start + i * 60_000), waterLevelBglM: 10 + (i % 10) / 100, levelStatus: 'OK' });
-    const r = await call(`/telemetry?topic=${topic}&format=pdf&${range(start - 1, start + 3 * 86_400_000)}`, engineer);
-    assert.equal(r.status, 200);
-    const rows = Number(r.headers.get('x-report-rows'));
-    assert.ok(rows <= 2_000 && rows >= 1_200, `PDF rows ${rows}`);
+  // ── Filter coverage + pagination (site "dense"): one reading every 2 minutes from 20/11/2026 05.30.00
+  // IST up to "now" = 22/12/2026 08.56.00 IST, plus one at 21/12/2026 23.59.59.500 IST. Ranges are
+  // the ones the Reports page sends (frontend lib/groundReports.ts, Asia/Kolkata).
+  const DENSE = `${P}/dense`;
+  const NOW = Date.UTC(2026, 11, 22, 3, 26, 0);                   // 22/12/2026 08.56.00 IST
+  const istMidnight = (y: number, m: number, d: number) => Date.UTC(y, m - 1, d) - 330 * 60_000;
+  const EDGE = istMidnight(2026, 12, 22) - 500;                   // 21/12/2026 23.59.59.500 IST
+  const denseTimes: number[] = [];
+  for (let t = Date.UTC(2026, 10, 20); t <= NOW; t += 120_000) denseTimes.push(t);
+  denseTimes.push(EDGE);
+  denseTimes.sort((a, b) => a - b);
+  const RANGES = {
+    last7: { from: istMidnight(2026, 12, 16), to: NOW },          // 16/12 00.00.00 → now (7 calendar days incl. today)
+    last30: { from: istMidnight(2026, 11, 23), to: NOW },         // 23/11 00.00.00 → now
+    custom: { from: istMidnight(2026, 12, 20), to: istMidnight(2026, 12, 22) - 1 },   // 20/12 – 21/12, to 23.59.59.999
+  };
+  const inRange = (r: { from: number; to: number }) => denseTimes.filter((t) => t >= r.from && t <= r.to);
+  const ist = (t: number) => zonedTime(new Date(t), 'Asia/Kolkata');
+  const denseQuery = (r: { from: number; to: number }, extra = '') => `/telemetry?topic=${encodeURIComponent(DENSE)}&tz=Asia%2FKolkata&${range(r.from, r.to)}${extra}`;
+  let seeded = false;
+  const seedDense = async () => {
+    if (seeded) return;
+    seeded = true;
+    for (const t of denseTimes) await seed(history, { siteTopic: DENSE, siteId: 'dense', timestamp: new Date(t), waterLevelBglM: 10 + ((t / 120_000) % 10) / 100, temperatureC: 25, signalCsq: 20, levelStatus: 'OK', temperatureStatus: 'OK' });
+  };
+
+  test('Custom range: the whole end date (to 23.59.59.999) is included; every page together lists every reading once', async () => {
+    await seedDense();
+    const expected = inRange(RANGES.custom);
+    assert.equal(expected.length, 2 * 720 + 1, '2 days at one reading per 2 min, plus the 23.59.59.500 reading');
+    assert.ok(expected.includes(EDGE), 'the last half-second of the end date');
+    assert.ok(!expected.includes(istMidnight(2026, 12, 22)), 'the next day starts outside');
+    const pages: any[] = [];
+    for (let page = 1; ; page++) {
+      const r = await call(denseQuery(RANGES.custom, `&page=${page}&pageSize=500`), engineer);
+      assert.equal(r.status, 200, `page ${page}`);
+      pages.push(r.json);
+      if (page >= r.json.pagination.totalPages) break;
+    }
+    assert.equal(pages.length, 3);
+    assert.deepEqual(pages.map((p) => p.pagination), [1, 2, 3].map((page) => ({ page, pageSize: 500, totalRows: 1_441, totalPages: 3 })));
+    assert.deepEqual(pages.map((p) => p.rows.length), [500, 500, 441]);
+    const listed = pages.flatMap((p) => p.rows.map((row: any[]) => row[0]));
+    assert.deepEqual(listed, expected.map(ist), 'every reading, oldest first, no repeats or gaps');
+    assert.equal(listed.at(-1), '21/12/2026 23.59.59');
+    assert.equal(listed[0], '20/12/2026 00.00.00');
+    for (const p of pages) {
+      assert.equal(p.summary.count, 1_441, 'summary covers the whole period on every page');
+      assert.equal(p.summary.firstTimestamp, new Date(expected[0]).toISOString());
+      assert.equal(p.summary.lastTimestamp, new Date(EDGE).toISOString());
+      assert.deepEqual(p.summary, pages[0].summary);
+      assert.equal(Object.fromEntries(p.meta).Period, '20/12/2026 00.00.00 to 21/12/2026 23.59.59');
+    }
+    // A page past the end answers the last page; the default page size is 100.
+    const past = await call(denseQuery(RANGES.custom, '&page=999&pageSize=500'), engineer);
+    assert.deepEqual(past.json.pagination, { page: 3, pageSize: 500, totalRows: 1_441, totalPages: 3 });
+    const dflt = await call(denseQuery(RANGES.custom), engineer);
+    assert.deepEqual(dflt.json.pagination, { page: 1, pageSize: 100, totalRows: 1_441, totalPages: 15 });
+    assert.equal(dflt.json.rows.length, 100);
+    assert.equal(exported().length, 0, 'previews are not audited');
+  });
+
+  test('Last 7 Days: totalRows is every reading since 16/12 00.00.00; all pages together list them all', async () => {
+    await seedDense();
+    const expected = inRange(RANGES.last7);
+    const first = await call(denseQuery(RANGES.last7, '&pageSize=500'), engineer);
+    assert.equal(first.json.pagination.totalRows, expected.length);
+    assert.equal(first.json.summary.count, expected.length);
+    assert.equal(first.json.pagination.totalPages, Math.ceil(expected.length / 500));
+    assert.ok(first.json.pagination.totalPages > 1);
+    const listed: string[] = first.json.rows.map((row: any[]) => row[0]);
+    for (let page = 2; page <= first.json.pagination.totalPages; page++) {
+      const r = await call(denseQuery(RANGES.last7, `&page=${page}&pageSize=500`), engineer);
+      listed.push(...r.json.rows.map((row: any[]) => row[0]));
+    }
+    assert.deepEqual(listed, expected.map(ist));
+    assert.equal(listed[0], '16/12/2026 00.00.00');
+    assert.equal(listed.at(-1), '22/12/2026 08.56.00', 'up to now');
+  });
+
+  test('Last 30 Days: totalRows / summary over all readings; first and last page reach both ends', async () => {
+    await seedDense();
+    const expected = inRange(RANGES.last30);
+    const first = await call(denseQuery(RANGES.last30, '&pageSize=250'), engineer);
+    const { totalRows, totalPages } = first.json.pagination;
+    assert.equal(totalRows, expected.length);
+    assert.ok(totalRows > 20_000, `${totalRows} readings`);
+    assert.equal(totalPages, Math.ceil(totalRows / 250));
+    assert.equal(first.json.summary.count, totalRows);
+    assert.equal(first.json.rows[0][0], '23/11/2026 00.00.00');
+    const last = await call(denseQuery(RANGES.last30, `&page=${totalPages}&pageSize=250`), engineer);
+    assert.equal(last.json.rows.length, totalRows - (totalPages - 1) * 250);
+    assert.deepEqual(last.json.rows.map((r: any[]) => r[0]), expected.slice((totalPages - 1) * 250).map(ist));
+    assert.equal(last.json.rows.at(-1)[0], '22/12/2026 08.56.00');
+    const mid = await call(denseQuery(RANGES.last30, '&page=40&pageSize=250'), engineer);
+    assert.deepEqual(mid.json.rows.map((r: any[]) => r[0]), expected.slice(39 * 250, 40 * 250).map(ist));
+  });
+
+  test('CSV / Excel list every reading of the same filter; PDF up to its cap, then downsampled with a note', async () => {
+    await seedDense();
+    // Custom range: every format lists all 1,441 readings, in the same order and format as the preview.
+    const expected = inRange(RANGES.custom).map(ist);
+    const csv = await call(denseQuery(RANGES.custom, '&format=csv'), engineer);
+    assert.equal(csv.headers.get('x-report-rows'), '1441');
+    assert.deepEqual(csv.buf.toString('utf8').slice(1).trim().split('\r\n').slice(1).map((l) => l.split(',')[0]), expected);
+    const xlsx = await call(denseQuery(RANGES.custom, '&format=xlsx'), engineer);
+    assert.equal(xlsx.headers.get('x-report-rows'), '1441');
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(xlsx.buf as any);
+    const col: any[] = [];
+    wb.worksheets[0].eachRow((row) => { col.push(row.getCell(1).value); });
+    const h = col.indexOf('Timestamp');
+    assert.deepEqual(col.slice(h + 1), expected);
+    const pdf = await call(denseQuery(RANGES.custom, '&format=pdf'), engineer);
+    assert.equal(pdf.headers.get('x-report-rows'), '1441');
+    assert.deepEqual(exported().map((l) => [l.details.format, l.details.rows, l.details.readings, l.details.downsampled]), [
+      ['csv', 1_441, 1_441, false], ['xlsx', 1_441, 1_441, false], ['pdf', 1_441, 1_441, false],
+    ]);
+
+    // Last 30 Days: CSV still lists every reading; PDF (cap 12,000) is downsampled and says so.
+    logs.docs.length = 0;
+    const all30 = inRange(RANGES.last30);
+    const csv30 = await call(denseQuery(RANGES.last30, '&format=csv'), engineer);
+    assert.equal(Number(csv30.headers.get('x-report-rows')), all30.length);
+    const csvTimes = csv30.buf.toString('utf8').slice(1).trim().split('\r\n').slice(1).map((l) => l.split(',')[0]);
+    assert.equal(csvTimes[0], ist(all30[0]));
+    assert.equal(csvTimes.at(-1), ist(all30.at(-1)!));
+    const pdf30 = await call(denseQuery(RANGES.last30, '&format=pdf'), engineer);
+    const rows = Number(pdf30.headers.get('x-report-rows'));
+    assert.ok(rows <= GROUND_PDF_MAX_ROWS && rows >= GROUND_PDF_MAX_ROWS / 2, `PDF rows ${rows}`);
+    const pdfText = [...pdf30.buf.toString('latin1').matchAll(/stream\n([\s\S]*?)\nendstream/g)]
+      .map((m) => { try { return zlib.inflateSync(Buffer.from(m[1], 'latin1')).toString('latin1'); } catch { return ''; } }).join('\n');
+    assert.match(pdfText, /Downsampled: 1 of every \d+ readings is listed/, 'the PDF says it is downsampled');
     const log = exported().pop();
-    assert.equal(log.details.readings, 2_500);
+    assert.equal(log.details.readings, all30.length);
     assert.equal(log.details.downsampled, true);
-    assert.equal(log.details.stride, 2);
-    const preview = await call(`/telemetry?topic=${topic}&${range(start - 1, start + 3 * 86_400_000)}`, engineer);
-    assert.equal(preview.json.summary.count, 2_500);
-    assert.equal(preview.json.rows.length, 100, 'JSON preview: 100 rows');
+    assert.equal(log.details.stride, Math.ceil(all30.length / GROUND_PDF_MAX_ROWS));
     assert.equal(GROUND_MAX_SCAN, 250_000);
+  });
+
+  test('preview paging parameters are validated (page >= 1, pageSize 1..500, whole numbers)', async () => {
+    for (const qs of ['&page=0', '&page=-1', '&page=1.5', '&page=abc', '&pageSize=0', '&pageSize=501', '&pageSize=10x', '&page=1&page=2']) {
+      const r = await call(`/telemetry?topic=${SITE}&${range(T0 - 60_000, T0 + 3_600_000)}${qs}`, engineer);
+      assert.equal(r.status, 400, qs);
+    }
+    const ok = await call(`/telemetry?topic=${SITE}&${range(T0 - 60_000, T0 + 3_600_000)}&page=1&pageSize=2`, engineer);
+    assert.deepEqual(ok.json.pagination, { page: 1, pageSize: 2, totalRows: 3, totalPages: 2 });
+    assert.equal(ok.json.rows.length, 2);
+    const p2 = await call(`/telemetry?topic=${SITE}&${range(T0 - 60_000, T0 + 3_600_000)}&page=2&pageSize=2`, engineer);
+    assert.deepEqual(p2.json.rows.map((r: any[]) => r[0]), ['13/12/2026 11.32.00']);
+  });
+
+  test('rate limits: preview pages and file exports are counted apart', () => {
+    const routes = readFileSync(path.join(ROOT, 'backend/src/routes/reportRoutes.ts'), 'utf8');
+    assert.match(routes, /format === undefined \|\| format === 'json' \? reportPreviewLimiter : reportLimiter/);
+    assert.match(routes, /'\/ground-monitoring\/telemetry', requireModule\('reports\.ground_monitoring'\), groundTelemetryLimiter, exportGroundReport/);
   });
 
   test('validation: topic, format, dates, 31-day limit, time zone, unknown parameters', async () => {

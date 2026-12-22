@@ -42,11 +42,11 @@ import {
 import { useRole } from '@/hooks/useRole';
 import { ControllerReportsPanel } from '@/components/reports/ControllerReportsPanel';
 import {
-  GROUND_FORMATS, GROUND_FORMAT_LABELS, GROUND_PERIODS, GROUND_REPORT_MAX_DAYS, GroundFormat, GroundPeriod, GroundPreview, GroundSite,
-  browserTimeZone, groundKpis, groundPeriodRange, groundSiteLabel, validateGroundRange,
+  GROUND_DEFAULT_PAGE_SIZE, GROUND_FORMATS, GROUND_FORMAT_LABELS, GROUND_PERIODS, GROUND_REPORT_MAX_DAYS, GroundFormat, GroundPeriod, GroundPreview, GroundSite,
+  browserTimeZone, formatGroundTime, groundCustomRange, groundExportCoverage, groundKpis, groundPeriodRange, groundSiteLabel, validateGroundRange, zonedDayInput,
 } from '@/lib/groundReports';
-import { fromLocalInput, toLocalInput } from '@/lib/reportExport';
 import { downloadGroundReport, fetchGroundSites, previewGroundReport } from '@/lib/reportDownload';
+import { GroundPreviewPager } from '@/components/reports/GroundPreviewPager';
 
 // ─── Types ───────────────────────────────────────────────────────────────
 
@@ -159,11 +159,16 @@ function GroundwaterReportsPanel() {
   const [sites, setSites] = useState<GroundSite[] | null>(null);
   const [topic, setTopic] = useState('');
   const [period, setPeriod] = useState<GroundPeriod>('today');
-  const [customFrom, setCustomFrom] = useState(() => toLocalInput(new Date(Date.now() - 86_400_000)));
-  const [customTo, setCustomTo] = useState(() => toLocalInput(new Date()));
+  // Custom: whole calendar days in the report time zone (From 00.00.00 → To 23.59.59.999).
+  const [customFrom, setCustomFrom] = useState(() => zonedDayInput(new Date(Date.now() - 86_400_000), tz));
+  const [customTo, setCustomTo] = useState(() => zonedDayInput(new Date(), tz));
+  const [pageSize, setPageSize] = useState<number>(GROUND_DEFAULT_PAGE_SIZE);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const [preview, setPreview] = useState<GroundPreview | null>(null);
+  // The exact period the preview was built for: page changes and downloads reuse it, so every page,
+  // the summary and the files cover the same readings (a preset's "now" is not recomputed).
+  const [previewReq, setPreviewReq] = useState<{ topic: string; from: Date; to: Date; tz: string } | null>(null);
 
   const loadSites = useCallback(async () => {
     setBusy('sites');
@@ -174,28 +179,35 @@ function GroundwaterReportsPanel() {
     setTopic((t) => (t && res.data.some((s) => s.siteTopic === t) ? t : res.data[0]?.siteTopic ?? ''));
   }, []);
   useEffect(() => { void loadSites(); }, [loadSites]);
-  useEffect(() => { setPreview(null); }, [topic, period, customFrom, customTo]);
+  useEffect(() => { setPreview(null); setPreviewReq(null); }, [topic, period, customFrom, customTo]);
 
   const request = () => {
     if (!topic) { setMessage({ tone: 'error', text: 'Choose a site.' }); return null; }
-    const { from, to } = period === 'custom'
-      ? { from: fromLocalInput(customFrom), to: fromLocalInput(customTo) }
-      : groundPeriodRange(period);
+    const { from, to } = period === 'custom' ? groundCustomRange(customFrom, customTo, tz) : groundPeriodRange(period, new Date(), tz);
     const err = validateGroundRange(from, to);
     if (err || !from || !to) { setMessage({ tone: 'error', text: err ?? 'Choose a period.' }); return null; }
     return { topic, from, to, tz };
   };
-  const runPreview = async () => {
-    const r = request();
-    if (!r) return;
+  const loadPage = async (r: { topic: string; from: Date; to: Date; tz: string }, page: number, size: number) => {
     setBusy('preview'); setMessage(null);
-    const res = await previewGroundReport(r);
+    const res = await previewGroundReport({ ...r, page, pageSize: size });
     setBusy(null);
     if (!res.ok) { setMessage({ tone: 'error', text: res.message }); return; }
     setPreview(res.data);
+    setPreviewReq(r);
+  };
+  const runPreview = async () => {
+    const r = request();
+    if (!r) return;
+    await loadPage(r, 1, pageSize);
+  };
+  const gotoPage = (page: number) => { if (previewReq) void loadPage(previewReq, page, pageSize); };
+  const changePageSize = (size: number) => {
+    setPageSize(size);
+    if (previewReq) void loadPage(previewReq, 1, size);
   };
   const runDownload = async (format: GroundFormat) => {
-    const r = request();
+    const r = preview && previewReq ? previewReq : request();
     if (!r) return;
     setBusy(format); setMessage(null);
     const res = await downloadGroundReport({ ...r, format });
@@ -204,6 +216,7 @@ function GroundwaterReportsPanel() {
       ? { tone: 'ok', text: `Downloaded ${res.data.filename}${res.data.rows !== null ? ` (${res.data.rows.toLocaleString()} rows)` : ''}.` }
       : { tone: 'error', text: res.message });
   };
+  const firstRow = preview ? (preview.pagination.page - 1) * preview.pagination.pageSize : 0;
 
   return (
     <div className="space-y-5">
@@ -218,7 +231,7 @@ function GroundwaterReportsPanel() {
             <select value={topic} onChange={(e) => setTopic(e.target.value)} disabled={sites === null || sites.length === 0} className={`${gwControl} max-w-[20rem]`}>
               {sites === null && <option value="">Loading sites…</option>}
               {sites !== null && sites.length === 0 && <option value="">No sites with data yet</option>}
-              {(sites ?? []).map((s) => <option key={s.siteTopic} value={s.siteTopic}>{groundSiteLabel(s)}</option>)}
+              {(sites ?? []).map((s) => <option key={s.siteTopic} value={s.siteTopic}>{groundSiteLabel(s, (iso) => formatGroundTime(iso, tz))}</option>)}
             </select>
           </label>
           <button type="button" onClick={() => void loadSites()} disabled={!!busy} aria-label="Reload sites" className="h-9 px-2.5 rounded-lg border border-border/60 hover:bg-muted/40 disabled:opacity-50">
@@ -233,16 +246,18 @@ function GroundwaterReportsPanel() {
           {period === 'custom' && (
             <>
               <label className="flex flex-col gap-1">
-                <span className="text-xs text-muted-foreground">From</span>
-                <input type="datetime-local" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className={gwControl} />
+                <span className="text-xs text-muted-foreground">From date</span>
+                <input type="date" value={customFrom} max={customTo || undefined} onChange={(e) => setCustomFrom(e.target.value)} className={gwControl} />
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-xs text-muted-foreground">To</span>
-                <input type="datetime-local" value={customTo} onChange={(e) => setCustomTo(e.target.value)} className={gwControl} />
+                <span className="text-xs text-muted-foreground">To date</span>
+                <input type="date" value={customTo} min={customFrom || undefined} onChange={(e) => setCustomTo(e.target.value)} className={gwControl} />
               </label>
             </>
           )}
-          <p className="text-[11px] text-muted-foreground pb-2">Up to {GROUND_REPORT_MAX_DAYS} days. Times in {tz}.</p>
+          <p className="text-[11px] text-muted-foreground pb-2">
+            Up to {GROUND_REPORT_MAX_DAYS} days. Times in {tz} as DD/MM/YYYY HH.MM.SS.{period === 'custom' ? ' Both dates are included in full (00.00.00 to 23.59.59).' : ''}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={runPreview} disabled={!!busy || !topic} className="inline-flex items-center gap-1.5 px-3 py-2 text-sm rounded-xl border border-border/60 hover:bg-muted/40 disabled:opacity-50">
@@ -278,21 +293,29 @@ function GroundwaterReportsPanel() {
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h3 className="text-sm font-semibold">{preview.title}</h3>
               <p className="text-xs text-muted-foreground">
-                {preview.rows.length === 0 ? 'No readings' : `Showing ${preview.rows.length} of ${preview.summary.count.toLocaleString()} reading${preview.summary.count === 1 ? '' : 's'}${preview.summary.count > preview.rows.length ? ' (preview; the download contains the full period)' : ''}`}
+                Summary, every page and the downloads cover all {preview.pagination.totalRows.toLocaleString('en-US')} reading{preview.pagination.totalRows === 1 ? '' : 's'} of this period.
               </p>
             </div>
             <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
               {preview.meta.map(([k, v]) => <div key={k}><dt className="inline text-muted-foreground">{k}: </dt><dd className="inline">{v}</dd></div>)}
             </dl>
+            <p className="text-[11px] text-muted-foreground" data-testid="gw-export-coverage">
+              Downloads: {groundExportCoverage(preview.pagination.totalRows, preview.exportLimits).map((c) => c.text).join(' · ')}
+            </p>
+            <GroundPreviewPager pagination={preview.pagination} rowsOnPage={preview.rows.length} busy={!!busy} onPage={gotoPage} onPageSize={changePageSize} />
             {preview.rows.length > 0 && (
               <div className="overflow-x-auto max-h-[420px] rounded-lg border border-border/40">
                 <table className="min-w-full text-xs">
                   <thead className="sticky top-0 bg-muted/80 backdrop-blur">
-                    <tr>{preview.columns.map((c) => <th key={c.label} scope="col" className="px-2 py-1.5 text-left font-semibold whitespace-nowrap">{c.label}</th>)}</tr>
+                    <tr>
+                      <th scope="col" className="px-2 py-1.5 text-right font-semibold whitespace-nowrap">#</th>
+                      {preview.columns.map((c) => <th key={c.label} scope="col" className="px-2 py-1.5 text-left font-semibold whitespace-nowrap">{c.label}</th>)}
+                    </tr>
                   </thead>
                   <tbody>
                     {preview.rows.map((r, i) => (
-                      <tr key={i} className="odd:bg-muted/20">
+                      <tr key={firstRow + i} className="odd:bg-muted/20">
+                        <td className="px-2 py-1 whitespace-nowrap text-right tabular-nums text-muted-foreground">{(firstRow + i + 1).toLocaleString('en-US')}</td>
                         {r.map((v, j) => <td key={j} className={`px-2 py-1 whitespace-nowrap ${preview.columns[j]?.kind === 'number' ? 'text-right tabular-nums' : ''}`}>{v === null ? '' : String(v)}</td>)}
                       </tr>
                     ))}

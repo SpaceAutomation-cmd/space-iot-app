@@ -142,7 +142,18 @@ Records saved by the earlier two-point wizard are read in the new model: a saved
 
 ## Controller (firmware)
 
-`firmware/groundwater_glt500t/` stores `air_zero_v`, `wire_length_m`, `casing_height_m`, `correction_m` and the water density in NVS, computes the same BGL and field status, and accepts `AIR_CAL[=V]`, `AIR_CAL=START` (4G sketch: the 30-second routine), `WIRE=`, `CASING=`, `CORRECTION=`, `DENSITY=` and a combined JSON object on `{site}/calibration/cmd`, acknowledging each on `{site}/calibration/ack`. Telemetry also carries `head_m`, `dtw_m`, `noise_mv`, `water_density_kg_m3` and `field_status`. See its [README](../firmware/groundwater_glt500t/README.md).
+`firmware/groundwater_glt500t/` stores `air_zero_v`, `wire_length_m`, `casing_height_m`, `correction_m` and the water density in NVS, computes the same BGL and field status, and accepts `AIR_CAL[=V]`, `AIR_CAL=START` (4G sketch: the 30-second routine), `WIRE=`, `CASING=`, `CORRECTION=`, `DENSITY=` and a combined JSON object on `{site}/calibration/cmd`, acknowledging each on `{site}/calibration/ack`. Telemetry also carries `head_m`, `dtw_m`, `noise_mv`, `water_density_kg_m3` and `field_status`. See its [README](../firmware/groundwater_glt500t/README.md). That README also covers:
+
+- the brownout-safe NVS storage (CRC and a backup slot; defaults written only on a blank first boot);
+- the upload settings that keep NVS ("Erase All Flash Before Sketch Upload: Disabled", Partition Scheme "Default 4MB with spiffs").
+
+The saved record is the source of truth. The backend pushes it back to a registered controller when the controller:
+
+- comes online;
+- reboots;
+- reports other values.
+
+Each restore is audited as `GROUND_CALIBRATION_AUTO_RESTORED`. The record follows the site through every owner change.
 
 ## Testing procedure
 

@@ -447,7 +447,7 @@ describe('H7: GLT500T Wi-Fi reference sketch', () => {
     assert.match(ino, /analogReadMilliVolts\(34\)/);
     assert.match(ino, /readADC_SingleEnded\(1\)/);
     assert.match(ino, /#include <Preferences\.h>/);
-    assert.match(ino, /glt500t::load\(cal\)/);
+    assert.match(ino, /glt500t::load\(cal, &st\)/);
     assert.match(ino, /glt500t::save\(cal\)/);
     assert.match(ino, /mqtt\.connect\(clientId, MQTT_USERNAME, MQTT_PASSWORD, TOPIC_STATUS, 1, true, "offline", true\)/);
     assert.match(ino, /mqtt\.publish\(TOPIC_STATUS, "online", true\)/);

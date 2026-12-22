@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { GroundTelemetry as GroundTelemetryModel, IGroundTelemetry } from '../models/GroundTelemetry';
 import { requireRegisteredGroundSites } from './groundSiteAccess';
 import { DEVICE_COMMANDS } from './glt500tCalibration';
+import type { DeviceCalibration, RestoreKey } from './groundCalibrationStore';
 
 /**
  * Ground Monitoring (GLT500T groundwater controllers, firmware v2.0.1) on the private HiveMQ Cloud
@@ -14,7 +15,7 @@ import { DEVICE_COMMANDS } from './glt500tCalibration';
  *   {prefix}/{siteId}                   telemetry JSON (TELEMETRY_NUMBER_FIELDS / TELEMETRY_TEXT_FIELDS)
  *   {prefix}/{siteId}/status            LWT 'online' / 'offline'
  *   {prefix}/{siteId}/calibration/ack   { key, value, result, reason?, cal_count? }
- *   {prefix}/{siteId}/calibration/cmd   AIR_CAL=<V> / WIRE=<m> / CASING=<m> / CORRECTION=<±m>, published here
+ *   {prefix}/{siteId}/calibration/cmd   AIR_CAL=<V> / WIRE=<m> / CASING=<m> / CORRECTION=<±m> / DENSITY=<kg/m³>, published here
  *                                       (QoS 1, not retained; limits in services/glt500tCalibration.ts DEVICE_COMMANDS)
  *
  * Socket.IO (rooms from groundSiteRoom / GROUND_BROKER_ROOM, joined in sockets/groundMonitoringSocket.ts):
@@ -30,6 +31,17 @@ import { DEVICE_COMMANDS } from './glt500tCalibration';
  *
  * Credentials come only from the environment and are never logged or sent to a client.
  * Single backend instance (like the 4G controllers): the cache and pending commands live in memory.
+ *
+ * Calibration auto-restore (MongoDB GroundSensorCalibration is the source of truth): when a
+ * registered site's controller comes online (live "online"), reboots (uptime_s went down) or reports
+ * calibration fields (air_zero_v, wire_length_m, casing_height_m, correction_m, water_density_kg_m3)
+ * that differ from the saved record by more than CALIBRATION_MATCH_TOLERANCE, the saved values are
+ * pushed back as AIR_CAL=<V> / WIRE / CASING / CORRECTION / DENSITY commands and audited as
+ * GROUND_CALIBRATION_AUTO_RESTORED. Controller values never flow back into MongoDB. Throttled per
+ * site (GROUND_CALIBRATION_RESTORE_COOLDOWN_MS, at most RESTORE_MAX_ATTEMPTS an hour); skipped while
+ * a user command is pending and for GROUND_CALIBRATION_RESTORE_GRACE_MS after any user calibration
+ * command or ack (so a fresh Air Calibration is not undone before the dashboard saves it); a key the
+ * controller rejects as unknown is not sent again. GROUND_CALIBRATION_AUTO_RESTORE=false turns it off.
  *
  * Site registry (models/GroundSite.ts, loaded by services/groundSiteAccess.ts syncGroundSiteRegistry):
  * with GROUND_REQUIRE_REGISTERED_SITES=true (production default) messages from a site topic that is
@@ -342,7 +354,65 @@ interface SiteRecord extends SiteSnapshot {
 
 export interface CommandActor { _id?: any; name?: string; email?: string; role?: string }
 
-interface PendingCommand { commandId: string; key: GroundCommandKey; value: number | string; sentAt: number; actor: CommandActor }
+interface PendingCommand { commandId: string; key: GroundCommandKey; value: number | string; sentAt: number; actor: CommandActor; auto?: boolean }
+
+/** Saved and reported values within this (after rounding to the device's decimals) match. */
+export const CALIBRATION_MATCH_TOLERANCE = 0.001;
+export const DEFAULT_RESTORE_COOLDOWN_MS = 5 * 60_000;
+export const DEFAULT_RESTORE_GRACE_MS = 10 * 60_000;
+/** Auto-restore attempts per site per RESTORE_WINDOW_MS before it gives up until the window rolls on. */
+export const RESTORE_MAX_ATTEMPTS = 3;
+export const RESTORE_WINDOW_MS = 60 * 60_000;
+/** How long a loaded saved calibration is reused (calibrationChanged() drops it at once). */
+export const RESTORE_CACHE_MS = 60_000;
+/** The actor recorded for automatic restores. */
+export const AUTO_RESTORE_ACTOR: CommandActor = Object.freeze({ name: 'SpaceIoT (auto-restore)', email: 'system', role: 'system' });
+
+export type RestoreTrigger = 'online' | 'reboot' | 'mismatch';
+
+/** Telemetry field and decimals per restorable command (from DEVICE_COMMANDS), in send order. */
+const RESTORE_ORDER: readonly RestoreKey[] = ['WIRE', 'CASING', 'CORRECTION', 'DENSITY', 'AIR_CAL'];
+
+function envMs(raw: unknown, fallback: number): number {
+  const n = Number(String(raw ?? '').trim());
+  return String(raw ?? '').trim() !== '' && Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+/**
+ * Saved keys whose reported value differs from the saved one, in a safe send order (CASING before
+ * WIRE when the new wire would not exceed the controller's current casing). Fields the telemetry
+ * does not report are not compared.
+ */
+export function calibrationMismatches(saved: DeviceCalibration, t: GroundTelemetry, skip: ReadonlySet<string> = new Set()): RestoreKey[] {
+  const out: RestoreKey[] = [];
+  for (const key of RESTORE_ORDER) {
+    const want = saved[key];
+    const spec = DEVICE_COMMANDS[key];
+    const have = t[spec.field as keyof GroundTelemetry];
+    if (skip.has(key) || typeof want !== 'number' || typeof have !== 'number' || !Number.isFinite(have)) continue;
+    const f = 10 ** spec.decimals;
+    if (Math.abs(Math.round(have * f) / f - want) > CALIBRATION_MATCH_TOLERANCE + 1e-9) out.push(key);
+  }
+  const w = out.indexOf('WIRE'), c = out.indexOf('CASING');
+  if (w >= 0 && c > w && typeof t.casing_height_m === 'number' && (saved.WIRE as number) <= t.casing_height_m) {
+    out.splice(c, 1);
+    out.splice(w, 0, 'CASING');
+  }
+  return out;
+}
+
+interface RestoreState {
+  lastUptime?: number;
+  /** Compare the next fresh telemetry even inside the cooldown (live "online" or a reboot seen). */
+  verify: RestoreTrigger | null;
+  lastAttemptAt?: number;
+  attempts: number[];
+  gaveUpAt?: number;
+  userActivityAt?: number;
+  unsupported: Set<RestoreKey>;
+  cache?: { at: number; value: DeviceCalibration | null };
+  busy: boolean;
+}
 
 export interface GroundServiceDeps {
   /** io.to(room).emit(event, data) */
@@ -351,6 +421,8 @@ export interface GroundServiceDeps {
   audit?: (actor: CommandActor, action: string, module: string, target?: string, targetId?: string, details?: Record<string, unknown>) => unknown;
   /** Historian writer (persistGroundTelemetry in production). Absent = no history is stored. */
   persist?: (doc: IGroundTelemetry) => Promise<unknown> | unknown;
+  /** The site's saved calibration (loadSavedDeviceCalibration in production). Absent = no auto-restore. */
+  loadCalibration?: (siteTopic: string) => Promise<DeviceCalibration | null>;
   now?: () => number;
 }
 
@@ -390,6 +462,12 @@ export class GroundMonitoringService {
   private readonly droppedSeen = new Map<string, { siteId: string; at: number }>();
   /** Messages dropped because their site is not registered (since start-up). */
   droppedUnregistered = 0;
+  /** GROUND_CALIBRATION_AUTO_RESTORE (default on). */
+  readonly autoRestore: boolean;
+  readonly restoreCooldownMs: number;
+  readonly restoreGraceMs: number;
+  private readonly restore = new Map<string, RestoreState>();
+  private readonly restoreJobs = new Set<Promise<void>>();
 
   constructor(private readonly env: NodeJS.ProcessEnv = process.env, private readonly factory: ClientFactory = mqtt.connect) {
     this.prefix = groundTopicPrefix(env);
@@ -397,6 +475,9 @@ export class GroundMonitoringService {
     this.statusDebounceMs = statusSaveDebounceMs(env);
     this.requireRegistered = requireRegisteredGroundSites(env);
     this.staleTimeoutMs = groundStaleTimeoutMs(env);
+    this.autoRestore = String(env.GROUND_CALIBRATION_AUTO_RESTORE ?? '').trim().toLowerCase() !== 'false';
+    this.restoreCooldownMs = envMs(env.GROUND_CALIBRATION_RESTORE_COOLDOWN_MS, DEFAULT_RESTORE_COOLDOWN_MS);
+    this.restoreGraceMs = envMs(env.GROUND_CALIBRATION_RESTORE_GRACE_MS, DEFAULT_RESTORE_GRACE_MS);
   }
 
   /** Replace the registry (enabled GroundSite topics). */
@@ -407,6 +488,7 @@ export class GroundMonitoringService {
       // A site removed from the registry stops streaming at once; its cached state goes too.
       for (const k of [...this.sites.keys()]) if (!this.registry.has(k)) { this.sites.delete(k); this.history.delete(k); }
     }
+    for (const k of [...this.restore.keys()]) if (!this.registry.has(k)) this.restore.delete(k);
   }
 
   isRegistered(siteTopic: string): boolean {
@@ -587,6 +669,7 @@ export class GroundMonitoringService {
         // Fresh telemetry is the controller talking now: back online (announced when it was offline).
         if (s.status !== 'online') this.setStatus(s, 'online', 'telemetry', false, s.status === 'offline');
         this.recordHistory(siteTopic, siteId, telemetry);
+        this.checkCalibration(siteTopic, telemetry);
       }
       return 'telemetry';
     }
@@ -599,6 +682,8 @@ export class GroundMonitoringService {
       } else if (!retained) {
         s.aliveAt = this.now();
         this.setStatus(s, 'online', 'status', false);
+        // The controller (re)connected: compare its calibration with the saved one on its next reading.
+        if (this.isRegistered(siteTopic)) this.restoreState(siteTopic).verify = 'online';
       } else if (s.aliveAt !== undefined && this.now() - s.aliveAt <= this.staleTimeoutMs) {
         this.setStatus(s, 'online', 'status', true);
       } else {
@@ -616,8 +701,21 @@ export class GroundMonitoringService {
     const s = this.site(siteTopic, siteId);
     s.lastAck = { ...ack, receivedAt, commandId };
     this.deps.emit(room, 'groundAck', { siteTopic, siteId, receivedAt, ack, commandId });
+    if (!retained) {
+      if (pending?.auto) {
+        // Older firmware that does not know a key says so; never send that key to this controller again.
+        if (!ack.accepted && /unknown|unsupported/i.test(`${ack.reason ?? ''} ${ack.result}`)) {
+          this.restoreState(siteTopic).unsupported.add(pending.key as RestoreKey);
+        }
+      } else {
+        // A user's calibration (or one made at the controller): leave it alone for the grace window.
+        this.restoreState(siteTopic).userActivityAt = this.now();
+      }
+    }
     if (pending && this.deps.audit) {
-      void this.deps.audit(pending.actor, ack.accepted ? 'GROUND_COMMAND_ACKED' : 'GROUND_COMMAND_REJECTED', 'ground_monitoring', siteTopic, undefined, {
+      void this.deps.audit(pending.actor, pending.auto
+        ? (ack.accepted ? 'GROUND_CALIBRATION_AUTO_RESTORE_ACKED' : 'GROUND_CALIBRATION_AUTO_RESTORE_REJECTED')
+        : (ack.accepted ? 'GROUND_COMMAND_ACKED' : 'GROUND_COMMAND_REJECTED'), 'ground_monitoring', siteTopic, undefined, {
         commandId, key: ack.key, sentValue: pending.value, ackValue: ack.value, result: ack.result,
         ...(ack.reason ? { reason: ack.reason } : {}), ...(ack.cal_count !== undefined ? { cal_count: ack.cal_count } : {}),
         latencyMs: this.now() - pending.sentAt,
@@ -653,6 +751,107 @@ export class GroundMonitoringService {
     } catch (err) {
       fail(err);
     }
+  }
+
+  // ─── Calibration auto-restore ──────────────────────────────────────────────
+
+  private restoreState(siteTopic: string): RestoreState {
+    let r = this.restore.get(siteTopic);
+    if (!r) { r = { verify: null, attempts: [], unsupported: new Set(), busy: false }; this.restore.set(siteTopic, r); }
+    return r;
+  }
+
+  /** The saved calibration of a site changed (calibration controller): reload it before the next comparison. */
+  calibrationChanged(siteTopic: string): void {
+    const r = this.restore.get(siteTopic);
+    if (r) r.cache = undefined;
+  }
+
+  /** Resolves once every auto-restore check started so far has finished (tests, shutdown). */
+  async restoreSettled(): Promise<void> {
+    while (this.restoreJobs.size) await Promise.allSettled([...this.restoreJobs]);
+  }
+
+  private brokerReady(): boolean {
+    return !!this.client && this.state === 'connected' && !!this.client.connected;
+  }
+
+  /** Fresh telemetry from a site: note reboots and start a non-blocking comparison. Never throws. */
+  private checkCalibration(siteTopic: string, t: GroundTelemetry): void {
+    if (!this.autoRestore || !this.deps.loadCalibration || !this.isRegistered(siteTopic)) return;
+    const r = this.restoreState(siteTopic);
+    if (typeof t.uptime_s === 'number') {
+      if (r.lastUptime !== undefined && t.uptime_s < r.lastUptime) r.verify = 'reboot';
+      r.lastUptime = t.uptime_s;
+    }
+    if (r.busy) return;
+    const job = this.runRestore(siteTopic, t, r)
+      .catch((err) => { console.error('[Ground MQTT] Calibration auto-restore failed:', (err as Error)?.message ?? err); })
+      .finally(() => { r.busy = false; this.restoreJobs.delete(job); });
+    r.busy = true;
+    this.restoreJobs.add(job);
+  }
+
+  private userCommandPending(siteTopic: string, now: number): boolean {
+    for (const [id, p] of this.pending) {
+      if (!p.auto && id.startsWith(`${siteTopic}|`) && now - p.sentAt <= PENDING_TTL_MS) return true;
+    }
+    return false;
+  }
+
+  private async runRestore(siteTopic: string, t: GroundTelemetry, r: RestoreState): Promise<void> {
+    const now = this.now();
+    if (!this.brokerReady()) return;
+    if (r.userActivityAt !== undefined && now - r.userActivityAt < this.restoreGraceMs) return;
+    if (this.userCommandPending(siteTopic, now)) return;
+    const forced = r.verify;
+    if (!forced && r.lastAttemptAt !== undefined && now - r.lastAttemptAt < this.restoreCooldownMs) return;
+
+    if (forced || !r.cache || now - r.cache.at > RESTORE_CACHE_MS) {
+      r.cache = { at: now, value: await this.deps.loadCalibration!(siteTopic) };
+    }
+    const saved = r.cache.value;
+    r.verify = null;
+    if (!saved) return;                       // nothing saved: the controller's values stand
+    const keys = calibrationMismatches(saved, t, r.unsupported);
+    if (!keys.length) return;
+
+    r.attempts = r.attempts.filter((at) => now - at < RESTORE_WINDOW_MS);
+    if (r.attempts.length >= RESTORE_MAX_ATTEMPTS) {
+      if (r.gaveUpAt === undefined || now - r.gaveUpAt >= RESTORE_WINDOW_MS) {
+        r.gaveUpAt = now;
+        console.warn(`[Ground MQTT] ${siteTopic}: calibration still differs after ${RESTORE_MAX_ATTEMPTS} auto-restores this hour (${keys.join(', ')}); pausing`);
+        void this.deps.audit?.(AUTO_RESTORE_ACTOR, 'GROUND_CALIBRATION_AUTO_RESTORE_PAUSED', 'ground_monitoring', siteTopic, undefined, { siteTopic, keys, attempts: r.attempts.length });
+      }
+      return;
+    }
+    // The controller may have answered a user in the meantime.
+    if (!this.brokerReady() || (r.userActivityAt !== undefined && this.now() - r.userActivityAt < this.restoreGraceMs) || this.userCommandPending(siteTopic, this.now())) return;
+
+    r.attempts.push(now);
+    r.lastAttemptAt = now;
+    const sent: Array<{ key: RestoreKey; value: number; payload: string; commandId: string }> = [];
+    for (const key of keys) {
+      const v = validateGroundCommand(key, saved[key]);
+      if (!v.ok) continue;
+      try {
+        const res = await this.publishCommand(siteTopic, { key: v.key, value: v.value, payload: v.payload }, AUTO_RESTORE_ACTOR, true);
+        sent.push({ key, value: v.value as number, payload: v.payload, commandId: res.commandId });
+      } catch (err) {
+        console.error(`[Ground MQTT] ${siteTopic}: auto-restore publish of ${key} failed:`, (err as Error)?.message ?? err);
+        break;
+      }
+    }
+    if (!sent.length) return;
+    const controllerValues: Record<string, number | undefined> = {};
+    for (const { key } of sent) controllerValues[key] = t[DEVICE_COMMANDS[key].field as keyof GroundTelemetry] as number | undefined;
+    console.log(`[Ground MQTT] ${siteTopic}: restored saved calibration (${forced ?? 'mismatch'}): ${sent.map((c) => c.payload).join(' ')}`);
+    void this.deps.audit?.(AUTO_RESTORE_ACTOR, 'GROUND_CALIBRATION_AUTO_RESTORED', 'ground_monitoring', siteTopic, undefined, {
+      siteTopic, trigger: forced ?? 'mismatch', keys: sent.map((c) => c.key),
+      values: Object.fromEntries(sent.map((c) => [c.key, c.value])), controllerValues,
+      commands: sent.map((c) => c.payload), commandIds: sent.map((c) => c.commandId),
+      ...(typeof t.uptime_s === 'number' ? { uptimeS: t.uptime_s } : {}), ...(t.fw ? { fw: t.fw } : {}),
+    });
   }
 
   private takePending(siteTopic: string, key: string): PendingCommand | undefined {
@@ -696,6 +895,13 @@ export class GroundMonitoringService {
 
   /** Publish a validated command (QoS 1, not retained) to {siteTopic}/calibration/cmd. */
   async sendCommand(siteTopic: string, cmd: { key: GroundCommandKey; value: number | string; payload: string }, actor: CommandActor) {
+    const res = await this.publishCommand(siteTopic, cmd, actor, false);
+    // A user is calibrating: no auto-restore for this site during the grace window.
+    this.restoreState(siteTopic).userActivityAt = this.now();
+    return res;
+  }
+
+  private async publishCommand(siteTopic: string, cmd: { key: GroundCommandKey; value: number | string; payload: string }, actor: CommandActor, auto: boolean) {
     const client = this.client;
     if (!client || this.state !== 'connected' || !client.connected) {
       throw new GroundCommandError('BROKER_UNAVAILABLE', 'The Ground Monitoring broker is not connected.');
@@ -706,7 +912,7 @@ export class GroundMonitoringService {
     });
     const commandId = crypto.randomUUID();
     const sentAt = this.now();
-    this.pending.set(`${siteTopic}|${cmd.key}`, { commandId, key: cmd.key, value: cmd.value, sentAt, actor });
+    this.pending.set(`${siteTopic}|${cmd.key}`, { commandId, key: cmd.key, value: cmd.value, sentAt, actor, ...(auto ? { auto: true } : {}) });
     return { commandId, topic, payload: cmd.payload, sentAt: new Date(sentAt).toISOString() };
   }
 }

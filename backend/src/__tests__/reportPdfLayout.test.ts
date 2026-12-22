@@ -27,15 +27,17 @@ const pdfText = (pdf: Buffer) => [...pdf.toString('latin1').matchAll(/stream\n([
   .map((m) => zlib.inflateSync(Buffer.from(m[1], 'latin1')).toString('latin1')).join('\n');
 
 const LONG_SITE = 'replace-with-unique-site-id';
-const groundRow = (i: number) => ['2026-12-13 11:31:00', i % 2 ? LONG_SITE : 'bw3', 12.345 + i, 33.25, 27.5, 1.234, 0.987, 45, -0.125, 21, i % 3 ? 'ok' : 'under_range', 'ok', 'glt500t-2.4.1'];
+const groundRow = (i: number) => [`${String(1 + (i % 28)).padStart(2, '0')}/12/2026 ${String(i % 24).padStart(2, '0')}.56.00`, i % 2 ? LONG_SITE : 'bw3', 12.345 + i, 33.25, 27.5, 1.234, 0.987, 45, -0.125, 21, i % 3 ? 'ok' : 'under_range', 'ok', 'glt500t-2.4.1'];
 const groundTable = (rows: ReturnType<typeof groundRow>[], site = LONG_SITE): ReportTable => ({
   title: 'Groundwater Monitoring Report',
   filename: 'ground.pdf',
   columns: GROUND_COLUMNS,
   rows,
   meta: [
-    ['Site', site], ['Period', '2026-12-01 00:00:00 → 2026-12-13 23:59:59 Asia/Kolkata'], ['Rows', `${rows.length}`],
-    ['Water level min / max / avg', '12.000 / 13.000 / 12.500 m BGL'], ['Temperature min / max / avg', '26.1 / 28.0 / 27.2 °C'], ['Time zone', 'Asia/Kolkata'],
+    ['Site', site], ['Site topic', `capuf/glt500t/${site}`], ['Period', '01/12/2026 00.00.00 to 22/12/2026 23.59.59'], ['Time zone', 'Asia/Kolkata (UTC+05:30)'],
+    ['Generated', '22/12/2026 08.56.00'], ['Readings', `${rows.length}`],
+    ['Water level min / max / avg', '12.000 / 13.000 / 12.500 m BGL'], ['Temperature min / max / avg', '26.1 / 28.0 / 27.2 °C'],
+    ['Average signal (CSQ)', '21.0'], ['Fault readings', '0'], ['First / last reading', '01/12/2026 00.00.00 / 22/12/2026 08.56.00'],
   ],
   notes: ['Water level is metres below ground level (BGL).'],
 });
@@ -47,7 +49,7 @@ describe('PDF branding', () => {
     const logo = loadLogo();
     assert.ok(logo, 'logo loads from backend/assets');
     assert.ok(logo!.height <= 160 && logo!.width > 0);
-    const pdf = toPdf(groundTable([groundRow(0)]), '2026-12-15 09:30:00 Asia/Kolkata');
+    const pdf = toPdf(groundTable([groundRow(0)]), '15/12/2026 09.30.00 Asia/Kolkata');
     const raw2 = pdf.toString('latin1');
     assert.match(raw2, /\/Subtype \/Image \/Width \d+ \/Height \d+ \/ColorSpace \/DeviceRGB \/BitsPerComponent 8 \/SMask \d+ 0 R/);
     assert.match(raw2, /\/ColorSpace \/DeviceGray/);
@@ -57,8 +59,8 @@ describe('PDF branding', () => {
     assert.ok(text.includes(`(${BRAND.company})`));
     assert.ok(text.includes('(SpaceIoT Industrial SCADA)'));
     assert.ok(text.includes('(Groundwater Monitoring Report)'));
-    assert.ok(text.includes('(Generated 2026-12-15 09:30:00 Asia/Kolkata)'));
-    assert.ok(text.includes(`(${pdfString('Space Automation • SpaceIoT SCADA — Generated 2026-12-15 09:30:00 Asia/Kolkata')})`));
+    assert.ok(text.includes('(Generated 15/12/2026 09.30.00 Asia/Kolkata)'));
+    assert.ok(text.includes(`(${pdfString('Space Automation • SpaceIoT SCADA — Generated 15/12/2026 09.30.00 Asia/Kolkata')})`));
     assert.ok(text.includes('(Page 1 of 1)'));
     // Dark header row (#0F172A) and the sky accent (#0EA5E9).
     assert.ok(text.includes('0.06 0.09 0.16 rg'));
@@ -181,5 +183,60 @@ describe('PDF table: 13 columns within bounds', () => {
     const columns = Array.from({ length: 18 }, (_, i) => ({ label: `Column number ${i} (unit)`, kind: (i % 2 ? 'number' : 'text') as 'number' | 'text' }));
     const rows = Array.from({ length: 5 }, (_, r) => columns.map((_, i) => (i % 2 ? r * 1000 + i : `value-${r}-${i}-with-text`)));
     assertFits({ title: 'Controller Health Report', filename: 'h.pdf', columns, rows, meta: [], notes: [] });
+  });
+});
+
+describe('PDF: DD/MM/YYYY HH.MM.SS report times fit without overlap or clipping', () => {
+  const TS = /^\d{2}\/\d{2}\/\d{4} \d{2}\.\d{2}\.\d{2}$/;
+  // The widest digits Helvetica has are all 556 units, so any time is as wide as this one.
+  const widest = '28/12/2026 23.58.58';
+
+  test('Timestamp column: every time is drawn in full on one line, inside its column, left of the next', () => {
+    const rows = Array.from({ length: 60 }, (_, i) => groundRow(i));
+    const t = groundTable(rows);
+    const L = layoutTable(t);
+    const inner = L.widths[0] - 2 * CELL_PAD;
+    assert.ok(measure(widest, 'F1', L.fontSize) <= inner + EPS, `time ${measure(widest, 'F1', L.fontSize)} > column ${inner}`);
+    for (const r of rows) {
+      assert.match(String(r[0]), TS);
+      assert.equal(cellDisplay(r[0], L.widths[0], L.fontSize), r[0], 'never truncated with "…"');
+    }
+    assert.ok(L.x[0] + CELL_PAD + measure(widest, 'F1', L.fontSize) <= L.x[1] + EPS, 'ends before the Site ID column starts');
+    assert.deepEqual(L.headerLines[0], ['Timestamp']);
+    // Also with the pathological site ids that squeeze the other columns.
+    const squeezed = groundTable(rows.map((r) => r.map((v, c) => (c === 1 || c === 12 ? `${LONG_SITE}-${'x'.repeat(200)}` : v))));
+    const S = layoutTable(squeezed);
+    assert.equal(cellDisplay(widest, S.widths[0], S.fontSize), widest, 'still in full when other columns are squeezed');
+    // The drawn PDF holds every time as one text run.
+    const text = pdfText(toPdf(t, '22/12/2026 08.56.00 Asia/Kolkata', { logo: null }));
+    for (const r of rows) assert.ok(text.includes(`(${r[0]}) Tj`), String(r[0]));
+  });
+
+  test('summary card: Period, Generated and First / last reading are single, unclipped lines that stay in their column', () => {
+    const t = groundTable([groundRow(0)]);
+    const M = layoutMeta(t.meta);
+    for (const [label, value] of [
+      ['Period:', '01/12/2026 00.00.00 to 22/12/2026 23.59.59'],
+      ['Generated:', '22/12/2026 08.56.00'],
+      ['First / last reading:', '01/12/2026 00.00.00 / 22/12/2026 08.56.00'],
+    ]) {
+      const it = M.items.find((i) => i.label === label);
+      assert.ok(it, `${label} drawn in full`);
+      assert.deepEqual(it!.lines, [value], `${label} one line, no wrap or "…"`);
+      assert.ok(it!.labelX + measure(label, 'F2', 7.5) + 4 <= it!.valueX, `${label} label ends before its value`);
+      assert.ok(measure(value, 'F1', 7.5) <= it!.valueW + EPS, `${label} value fits`);
+    }
+    const cols = [...new Set(M.items.map((i) => i.labelX))].sort((a, b) => a - b);
+    for (const it of M.items.filter((i) => i.labelX === cols[0])) assert.ok(it.valueX + it.valueW < cols[1], `${it.label} stays left of the second column`);
+    for (const it of M.items) assert.ok(it.valueX + it.valueW <= PAGE_W - MARGIN + EPS);
+    // Rows of one column never overlap vertically.
+    for (const col of cols) {
+      const items = M.items.filter((i) => i.labelX === col).sort((a, b) => a.y - b.y);
+      for (let i = 1; i < items.length; i++) assert.ok(items[i].y >= items[i - 1].y + items[i - 1].lines.length * 10.5, `${items[i].label} below ${items[i - 1].label}`);
+    }
+    const text = pdfText(toPdf(t, '22/12/2026 08.56.00 Asia/Kolkata', { logo: null }));
+    assert.ok(text.includes('(01/12/2026 00.00.00 to 22/12/2026 23.59.59) Tj'));
+    assert.ok(text.includes('(01/12/2026 00.00.00 / 22/12/2026 08.56.00) Tj'));
+    assert.ok(text.includes('(Generated 22/12/2026 08.56.00 Asia/Kolkata) Tj'), 'header');
   });
 });

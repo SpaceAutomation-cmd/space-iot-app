@@ -8,7 +8,10 @@
  *   GET /api/reports/ground-monitoring/telemetry
  *       topic (or siteTopic), from, to (ISO; default the last 24 h; at most 31 days),
  *       format = json | csv | xlsx | pdf (default json), tz = IANA zone (default Asia/Kolkata).
- *       json = on-screen preview: summary over the whole period + the first 100 rows (not audited).
+ *       json = on-screen preview (not audited): summary over the whole period + one page of rows,
+ *       oldest first: page (1-based, clamped to the last page), pageSize (1..500, default 100);
+ *       answers { pagination: { page, pageSize, totalRows, totalPages }, exportLimits } as well.
+ *       Times are DD/MM/YYYY HH.MM.SS in tz everywhere (rows, Period, Generated, First / last).
  *
  * Authenticated, module-gated and rate limited in routes/reportRoutes.ts. File exports are audited
  * as REPORT_EXPORTED. Sites are scoped per customer (services/groundSiteAccess.ts): admin /
@@ -18,7 +21,7 @@
 import { Request, Response } from 'express';
 import { z } from 'zod';
 import {
-  DEFAULT_REPORT_TZ, GROUND_REPORT_DEFAULT_MS, GROUND_REPORT_FORMATS, GROUND_REPORT_MAX_DAYS, GROUND_PREVIEW_ROWS, GroundReportError,
+  DEFAULT_REPORT_TZ, GROUND_PREVIEW_MAX_PAGE_SIZE, GROUND_REPORT_DEFAULT_MS, GROUND_REPORT_FORMATS, GROUND_REPORT_MAX_DAYS, GROUND_ROW_LIMITS, GroundReportError,
   buildGroundReport, historianSites, parseReportTopic, validTimeZone, zonedTime,
 } from '../services/reports/groundReports';
 import { toCsv, toXlsx } from '../services/reports/reportTable';
@@ -41,6 +44,9 @@ const query = z.object({
   from: z.string().max(40).optional(),
   to: z.string().max(40).optional(),
   tz: z.string().max(64).optional(),
+  page: z.string().regex(/^\d{1,7}$/, 'must be a positive whole number').transform(Number).refine((n) => n >= 1, 'must be 1 or more').optional(),
+  pageSize: z.string().regex(/^\d{1,4}$/, 'must be a positive whole number').transform(Number)
+    .refine((n) => n >= 1 && n <= GROUND_PREVIEW_MAX_PAGE_SIZE, `must be 1 to ${GROUND_PREVIEW_MAX_PAGE_SIZE}`).optional(),
 }).strict();
 
 const bad = (res: Response, message: string, code = 'VALIDATION_ERROR') => res.status(400).json({ error: 'Invalid request', message, code });
@@ -103,18 +109,24 @@ export async function exportGroundReport(req: Request, res: Response) {
     }
 
     const format = q.format as keyof typeof CONTENT_TYPES | 'json';
-    const report = await buildGroundReport({ ...site, from, to, tz, format });
+    const now = new Date();
+    const report = await buildGroundReport({ ...site, from, to, tz, format, page: q.page, pageSize: q.pageSize, now });
     const { table, summary } = report;
 
     if (format === 'json') {
+      const pagination = report.pagination!;
       res.set('Cache-Control', 'no-store');
       return res.json({
         title: table.title, site, from: from.toISOString(), to: to.toISOString(), tz,
-        summary, meta: table.meta, columns: table.columns, rows: table.rows, notes: table.notes, previewLimit: GROUND_PREVIEW_ROWS,
+        summary, meta: table.meta, columns: table.columns, rows: table.rows, notes: table.notes,
+        pagination,
+        // Rows each download lists before it is downsampled (the summary always covers every reading).
+        exportLimits: { csv: GROUND_ROW_LIMITS.csv, xlsx: GROUND_ROW_LIMITS.xlsx, pdf: GROUND_ROW_LIMITS.pdf },
+        previewLimit: pagination.pageSize,
       });
     }
 
-    const body = format === 'csv' ? toCsv(table) : format === 'xlsx' ? await toXlsx(table, { headerBlock: true }) : toPdf(table, `${zonedTime(new Date(), tz)} ${tz}`);
+    const body = format === 'csv' ? toCsv(table) : format === 'xlsx' ? await toXlsx(table, { headerBlock: true }) : toPdf(table, `${zonedTime(now, tz)} ${tz}`);
     void logActivity(req.user, 'REPORT_EXPORTED', 'reports', table.title, undefined, {
       report: 'ground_monitoring', format, rows: table.rows.length, readings: report.total,
       downsampled: report.stride > 1, ...(report.stride > 1 ? { stride: report.stride } : {}),

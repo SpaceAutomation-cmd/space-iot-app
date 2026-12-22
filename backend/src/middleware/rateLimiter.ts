@@ -339,3 +339,21 @@ export const valveCommandLimiter = rateLimit({
   // Skip failed requests (only count successful commands)
   skipFailedRequests: true,
 });
+
+/**
+ * Groundwater report PREVIEW pages (GET /api/reports/ground-monitoring/telemetry?format=json):
+ * 600 per hour per user, counted apart from reportLimiter so paging through a long period does
+ * not use up the file exports. Defined last so the store prefixes of the limiters above keep
+ * their numbers.
+ */
+export const reportPreviewLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 600,
+  keyGenerator: perUserKey,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    if (req.user) void logActivity(req.user, 'REPORT_RATE_LIMITED', 'reports', undefined, undefined, { path: req.path, preview: true });
+    res.status(429).json({ error: 'Too many requests', message: 'Too many report preview requests. Try again later.', code: 'RATE_LIMITED' });
+  },
+});

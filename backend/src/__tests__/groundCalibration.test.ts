@@ -398,7 +398,10 @@ describe('ESP32 + EC200U-CN 4G sketch (firmware/groundwater_glt500t/glt500t_ec20
     assert.equal(applied?.value, 0.81);
     const rejected = parseAck('{"key":"AIR_CAL","value":null,"result":"rejected","reason":"sensor under_range: connect sensor in open air","cal_count":1}');
     assert.equal(rejected?.accepted, false);
-    assert.match(ino, /isAirCalCommand\(msg\) && strcmp\(lastLevelStatus, "ok"\) != 0/);
+    // Only a LIVE capture (AIR_CAL=START / bare AIR_CAL) needs a healthy probe; restoring a stored zero
+    // (AIR_CAL=<V>, e.g. the backend's auto-restore or Reset to Factory) works with the probe out of range.
+    assert.match(ino, /isLiveAirCapture\(msg\) && strcmp\(lastLevelStatus, "ok"\) != 0/);
+    assert.doesNotMatch(ino, /isAirCalCommand\(msg\) && strcmp\(lastLevelStatus/);
     for (const key of Object.keys(G.DEVICE_COMMANDS)) assert.match(readFileSync(path.join(dir, 'glt500t_calibration.h'), 'utf8'), new RegExp(`"${key}`), key);
   });
 });

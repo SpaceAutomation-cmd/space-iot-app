@@ -116,7 +116,7 @@ static const char MQTT_ROOT_CA_PEM[] = MQTT_ROOT_CA;
 #define PUBLISH_INTERVAL_MS 5000UL
 #define LEVEL_SAMPLE_MS     20UL        // ADS1115 level sample every 20 ms (64-sample ring = 1.28 s)
 #define TEMP_SAMPLE_MS      50UL        // temperature sample every 50 ms (32-sample blocks)
-#define FW_VERSION          "2.2.0-4g"
+#define FW_VERSION          "2.3.0-4g"
 
 // EC200U-CN on Serial2
 #define MODEM_RX_PIN        16          // ESP32 RX2  <- EC200U TXD
@@ -722,12 +722,16 @@ void serviceSensors() {
 }
 
 // ---------------------------------------------------------------- NVS -----------------------
+// The stored calibration survives reboots, brownouts and firmware updates (glt500t::load: CRC-sealed
+// primary + backup, field-by-field reading of older records). Defaults are written ONLY when NVS holds
+// no calibration at all; a field NVS lacks takes its default without touching the stored ones.
 void loadSettings() {
-  if (!glt500t::load(cal)) {                        // first boot (or an invalid record): defaults
-    cal = glt500t::Calibration();
-    cal.wireLengthM = DEFAULT_WIRE_LENGTH_M;
-    glt500t::save(cal);
-  }
+  cal = glt500t::Calibration();
+  cal.wireLengthM = DEFAULT_WIRE_LENGTH_M;          // default for a wire length NVS does not hold
+  glt500t::LoadStatus st = glt500t::LOAD_BLANK;
+  glt500t::load(cal, &st);
+  if (st == glt500t::LOAD_BLANK) glt500t::save(cal); // first-ever boot only
+  Serial.printf("NVS calibration: %s\n", glt500t::loadStatusName(st));
   Preferences p;
   if (p.begin(glt500t::NVS_NAMESPACE, true)) {
     calCount = p.getUInt("cal_count", 0);
@@ -774,6 +778,15 @@ bool isAirCalStart(const char* m) {
   return strncasecmp(m, "AIR_CAL=START", 13) == 0 && m[13] == '\0';
 }
 
+// AIR_CAL and AIR_CAL=START measure the probe now, so they need it in range. AIR_CAL=<V> and the JSON
+// form store a value SCADA already holds (e.g. the backend restoring the saved calibration after a
+// reboot): accepted whatever the probe reads.
+bool isLiveAirCapture(const char* m) {
+  while (*m == ' ') ++m;
+  if (isAirCalStart(m)) return true;
+  return isAirCalCommand(m) && *m != '{' && m[7] == '\0';
+}
+
 void logCalibration() {
   Serial.printf("Calibration: air zero %.4f V, wire %.3f m, casing %.3f m, correction %.3f m, density %.1f kg/m3\n",
                 cal.airZeroV, cal.wireLengthM, cal.casingHeightM, cal.correctionM, cal.waterDensityKgM3);
@@ -788,7 +801,7 @@ void handleCommand(const char* msg) {
     publishAck("AIR_CAL", NAN, false, "busy");      // one Air Calibration at a time
     return;
   }
-  if (isAirCalCommand(msg) && strcmp(lastLevelStatus, "ok") != 0) {
+  if (isLiveAirCapture(msg) && strcmp(lastLevelStatus, "ok") != 0) {
     char reason[72];
     if (isAirCalStart(msg)) snprintf(reason, sizeof reason, "sensor_fault");
     else snprintf(reason, sizeof reason, "sensor %s: connect sensor in open air", lastLevelStatus);

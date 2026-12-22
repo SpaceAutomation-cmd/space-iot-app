@@ -7,6 +7,7 @@ import {
   AIR_WINDOW_REASONS, DIP_MATCH_TOO_LARGE_MESSAGE, dipMeterCorrection, evaluateLevel,
 } from '../services/glt500tCalibration';
 import { canCalibrateGroundSites, groundCalibrationScope } from '../services/groundSiteAccess';
+import { findSiteCalibration } from '../services/groundCalibrationStore';
 import { logActivity } from '../utils/logActivity';
 import { getGroundMonitoringService } from './groundMonitoringController';
 
@@ -27,8 +28,10 @@ import { getGroundMonitoringService } from './groundMonitoringController';
  * `siteKey` is the site's MQTT topic root (e.g. capuf/glt500t/bw3), URL-encoded as one path segment.
  * Site scope (services/groundSiteAccess.ts): a site the caller cannot access (not its owner, not in its
  * allowedUsers, not an administrator) answers 404 SITE_NOT_FOUND, like an unknown one. A registered site
- * has ONE record, kept under its GroundSite owner, so the owner, every user it is shared with and the
- * administrators all read and update the same active calibration; the history entry and the
+ * has ONE record, found by its topic root (services/groundCalibrationStore.ts findSiteCalibration:
+ * the most recently calibrated record of the topic, whoever it is filed under) and filed under its
+ * current GroundSite owner, so a change of owner never detaches it. The owner, every user it is
+ * shared with and the administrators all read and update the same active calibration; the history entry and the
  * ActivityLog record name who made each change. Writes need the Ground Monitoring Calibration
  * permission (services/groundSiteAccess.ts canCalibrateGroundSites), checked by the router. The API is called only by the authenticated
  * SCADA wrapper (app/scada/ground-monitoring/page.tsx), never by the sandboxed dashboard, which has no
@@ -72,12 +75,12 @@ function historyEntry(action: ICalibrationHistoryEntry['action'], user: any, cal
 type Scope = { owner: Types.ObjectId | string; registered: boolean };
 
 /**
- * The site's record: the one under the scope owner; until that exists, a record the caller kept under
- * their own id before calibrations became per site (it is copied to the site's record on the next write).
+ * The site's record. Registered site: the topic's canonical record, whoever it is filed under (the
+ * current owner, a previous owner, or a caller's pre-per-site record), so it survives a change of
+ * owner. Unregistered topic (administrators only): the caller's own record, as before.
  */
 async function loadRecord(scope: Scope, user: any, siteKey: string) {
-  const doc = await GroundSensorCalibration.findOne({ owner: scope.owner, siteTopic: siteKey });
-  if (doc || String(scope.owner) === String(user._id)) return doc;
+  if (scope.registered) return findSiteCalibration(siteKey);
   return GroundSensorCalibration.findOne({ owner: user._id, siteTopic: siteKey });
 }
 
@@ -109,12 +112,20 @@ async function persist(user: any, scope: Scope, siteKey: string, existing: IGrou
     notes: next.notes,
     history,
   };
-  if (existing && String(existing.owner) === String(scope.owner)) {
-    await GroundSensorCalibration.updateOne({ _id: existing._id }, { $set: fields });
-    return GroundSensorCalibration.findOne({ _id: existing._id });
+  let saved;
+  if (existing) {
+    // Updated in place. A record filed under someone else (a previous owner, a pre-per-site record) is
+    // moved to the site's owner, unless that owner already holds another record of the topic.
+    const move = String(existing.owner) !== String(scope.owner)
+      && !(await GroundSensorCalibration.findOne({ owner: scope.owner, siteTopic: siteKey }));
+    await GroundSensorCalibration.updateOne({ _id: existing._id }, { $set: { ...fields, ...(move ? { owner: scope.owner } : {}) } });
+    saved = await GroundSensorCalibration.findOne({ _id: existing._id });
+  } else {
+    saved = await GroundSensorCalibration.create({ owner: scope.owner, siteTopic: siteKey, deviceKey: siteKey, ...fields });
   }
-  // New, or carried over from the caller's own pre-per-site record (left in place, no longer read once this exists).
-  return GroundSensorCalibration.create({ owner: scope.owner, siteTopic: siteKey, deviceKey: siteKey, ...fields });
+  // The controller-restore cache (services/groundMonitoringMqttService.ts) must see the new values at once.
+  try { getGroundMonitoringService().calibrationChanged(siteKey); } catch { /* no live service (tests, tools) */ }
+  return saved;
 }
 
 function siteKeyOr400(req: Request, res: Response): string | null {
