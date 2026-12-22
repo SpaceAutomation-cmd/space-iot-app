@@ -7,6 +7,7 @@ docs/EXISTING_SYSTEM_AUDIT.md section 3).
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Iterable, Mapping
 
 from pymongo import ASCENDING, DESCENDING
@@ -22,6 +23,9 @@ SCADA_OWNED_COLLECTIONS: frozenset[str] = frozenset({
     "scada_history",
     "scada_plc_devices",   # Phase 1A: standalone PLC registry (not Core's device registry)
     "scada_plc_tags",
+    "scada_alarm_rules",   # Phase 2A: alarm rules
+    "scada_alarm_events",  # Phase 2A: alarm journal (RAISED / ACKNOWLEDGED / CLEARED); scada_alarms holds instances
+    "scada_gateways",      # Phase 2A hardening: per-gateway, project-bound credentials (token hash only)
 })
 
 # Core-owned collections the engine may READ. Anything else (refresh tokens live inside users,
@@ -42,11 +46,21 @@ CORE_READABLE_COLLECTIONS: frozenset[str] = frozenset({
 # users fields the engine may ever see. Passwords, refresh tokens, 2FA secrets, reset tokens
 # and similar are never requested.
 USER_SAFE_FIELDS: tuple[str, ...] = (
-    "name", "role", "isActive", "permissions", "subpagePermissions", "subpagePermissionsExplicit",
+    "name", "role", "isActive", "permissions", "subpagePermissions", "subpagePermissionsExplicit", "subpagePermissionsVersion",
     "authProvider", "isEmailVerified", "roleAssignedBy", "createdAt",
 )
 
 _WRITE_STAGES = ("$out", "$merge")
+log = logging.getLogger("scada_engine.db")
+DAY_SECONDS = 86400
+# Batch 2 (P1-5) retention: (collection, TTL field, index name, partial filter). Archived alarms only:
+# an open alarm (ACTIVE_UNACK, ACTIVE_ACK, CLEARED_UNACK) is never removed by TTL.
+TTL_INDEXES = {
+    "history": ("scada_history", "ts", "ttl_ts", None),
+    "alarmEvents": ("scada_alarm_events", "ts", "ttl_ts", None),
+    "archivedAlarms": ("scada_alarms", "clearedAt", "ttl_cleared_archived", {"state": "CLEARED"}),
+}
+DEFAULT_RETENTION_DAYS = {"history": 90, "alarmEvents": 365, "archivedAlarms": 365}
 
 
 class CollectionOwnershipError(PermissionError):
@@ -102,8 +116,9 @@ class OwnedDatabase:
         self._db.client.admin.command("ping")
         return True
 
-    def ensure_indexes(self) -> list[str]:
-        """Create the engine's indexes (idempotent). Touches scada_* collections only."""
+    def ensure_indexes(self, retention_days: Mapping[str, int] | None = None) -> list[str]:
+        """Create the engine's indexes (idempotent). Touches scada_* collections only. `retention_days`
+        sets the TTL indexes (0 = no expiry: the TTL index is removed); default 90 / 365 / 365 days."""
         made = [
             self.scada("scada_projects").create_index([("owner", ASCENDING), ("updatedAt", DESCENDING)], name="owner_updated"),
             self.scada("scada_projects").create_index([("owner", ASCENDING), ("nameKey", ASCENDING)], name="owner_name_unique", unique=True),
@@ -118,8 +133,53 @@ class OwnedDatabase:
             self.scada("scada_plc_tags").create_index([("projectId", ASCENDING), ("tagId", ASCENDING)], name="project_tagid_unique", unique=True),
             self.scada("scada_plc_tags").create_index([("projectId", ASCENDING), ("alias", ASCENDING)], name="project_alias_unique", unique=True),
             self.scada("scada_plc_tags").create_index([("owner", ASCENDING), ("deviceId", ASCENDING), ("area", ASCENDING), ("address", ASCENDING)], name="owner_device_address"),
+            # Phase 2A alarms
+            self.scada("scada_alarm_rules").create_index([("owner", ASCENDING), ("projectId", ASCENDING), ("createdAt", ASCENDING)], name="owner_project_created"),
+            self.scada("scada_alarm_rules").create_index([("projectId", ASCENDING), ("ruleKey", ASCENDING)], name="project_rulekey_unique", unique=True,
+                                                         partialFilterExpression={"ruleKey": {"$type": "string"}}),
+            self.scada("scada_alarms").create_index([("owner", ASCENDING), ("projectId", ASCENDING), ("state", ASCENDING), ("raisedAt", DESCENDING)], name="owner_project_state_raised"),
+            self.scada("scada_alarm_events").create_index([("owner", ASCENDING), ("projectId", ASCENDING), ("ts", DESCENDING), ("seq", DESCENDING)], name="owner_project_ts"),
+            # Phase 2A hardening: the periodic COMM_LOSS sweep finds projects with enabled COMM_LOSS rules
+            self.scada("scada_alarm_rules").create_index([("type", ASCENDING), ("enabled", ASCENDING)], name="type_enabled"),
+            # Phase 2A hardening: per-gateway credentials
+            self.scada("scada_gateways").create_index([("owner", ASCENDING), ("projectId", ASCENDING), ("createdAt", ASCENDING)], name="owner_project_created"),
+            self.scada("scada_gateways").create_index([("tokenHash", ASCENDING)], name="token_hash_unique", unique=True),
+            # Batch 2: projects shared with a member (P1-7); journal sequence seeding at start-up (P2-7)
+            self.scada("scada_projects").create_index([("members.userId", ASCENDING)], name="members_user"),
+            self.scada("scada_alarm_events").create_index([("seq", DESCENDING)], name="seq_desc"),
         ]
+        days = {**DEFAULT_RETENTION_DAYS, **(retention_days or {})}
+        for kind, (coll, field, name, partial) in TTL_INDEXES.items():
+            ttl = self._ttl_index(coll, field, name, int(days[kind]), partial)
+            if ttl:
+                made.append(ttl)
         return made
+
+    def _ttl_index(self, coll: str, field: str, name: str, days: int, partial: dict[str, Any] | None) -> str | None:
+        """Create / update / remove one TTL index so it matches `days`."""
+        c = self.scada(coll)
+        existing = c.index_information().get(name)
+        if days <= 0:
+            if existing:
+                c.drop_index(name)
+                log.info("%s: retention disabled, TTL index %s removed", coll, name)
+            return None
+        seconds = days * DAY_SECONDS
+        if existing:
+            same_shape = existing.get("key") == [(field, ASCENDING)] and existing.get("partialFilterExpression") == partial
+            if same_shape and existing.get("expireAfterSeconds") == seconds:
+                return name
+            if same_shape:
+                try:   # change the expiry in place, without rebuilding the index
+                    self._db.command("collMod", coll, index={"name": name, "expireAfterSeconds": seconds})
+                    return name
+                except Exception:
+                    pass
+            c.drop_index(name)
+        opts: dict[str, Any] = {"name": name, "expireAfterSeconds": seconds}
+        if partial:
+            opts["partialFilterExpression"] = partial
+        return c.create_index([(field, ASCENDING)], **opts)
 
 
 def database_name(uri: str, explicit: str | None) -> str:

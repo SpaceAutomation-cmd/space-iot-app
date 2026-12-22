@@ -38,6 +38,13 @@ def test_filter_redacts_args_exceptions_and_configured_secrets(caplog):
     assert "***" in text
 
 
+def test_project_bound_gateway_token_redacted():
+    from scada_engine.gateways import new_token
+    token = new_token("a" * 24)
+    out = redact(f"push from {token} failed")
+    assert token not in out and "***" in out
+
+
 def test_gateway_token_header_redacted():
     from conftest import TEST_INGEST
     for line in (f"X-SpaceIoT-Service-Token: {TEST_INGEST}", f"headers={{'x-spaceiot-service-token': '{TEST_INGEST}'}}"):

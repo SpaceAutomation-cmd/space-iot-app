@@ -11,10 +11,22 @@
     If MongoDB is unavailable the points are dropped and counted; the live cache keeps working.
   * Config (devices + tags) is read from scada_plc_devices / scada_plc_tags and cached for
     CONFIG_TTL_SECONDS; every registry write invalidates it at once.
+  * Listeners (Phase 2A): after each applied batch, every function in `listeners` is called with
+    (key, evaluated entries). The alarm engine evaluates its rules there, so simulator values and
+    gateway ingest (/ingest/plc-tags and /projects/{id}/ingest) raise alarms the same way. A failing
+    listener is logged and never breaks ingestion.
+  * Hardening (Phase 2A): the runtime records when each PLC device last delivered anything
+    (`device_fresh_at`, read by the COMM_LOSS sweep) and when real gateway ingest last reached a
+    project (`external_ingest_at`, which keeps the simulator off a live project). A raw value that
+    is not JSON-safe (NaN / Infinity / too large) is never stored: such a point is BAD invalid_raw.
+  * Batch 2: a reading whose sourceTime is strictly older than the stored sourceTime of that tag is
+    ignored (a late or replayed batch never overwrites newer data; counted as outOfOrder). UNCERTAIN
+    (4-20 mA under_range / over_range) carries unclampedValue; bit tags are dataType bool.
 """
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -24,11 +36,24 @@ from bson import ObjectId
 from pymongo.errors import PyMongoError
 
 from .config import Settings
-from .plc import BAD, GOOD, STALE, deadband_for, evaluate
+from .contracts import FLOAT32_MAX
+from .plc import BAD, GOOD, STALE, UNCERTAIN, deadband_for, evaluate, value_kind
 
 log = logging.getLogger("scada_engine.live")
 CONFIG_TTL_SECONDS = 30.0
 Key = tuple[str, str]   # (ownerId, projectId), both 24-hex strings
+RAW_LIMIT = 4_294_967_296
+
+
+def safe_raw(raw: Any) -> Any:
+    """The raw value as stored and streamed: JSON-safe, or None."""
+    if raw is None or isinstance(raw, bool):
+        return raw
+    if isinstance(raw, int):
+        return raw if -RAW_LIMIT <= raw <= RAW_LIMIT else None
+    if isinstance(raw, float):
+        return raw if math.isfinite(raw) and -FLOAT32_MAX <= raw <= FLOAT32_MAX else None
+    return None
 
 
 def iso(dt: datetime | None) -> str | None:
@@ -57,8 +82,12 @@ class LiveRuntime:
         self._config: dict[Key, tuple[float, ProjectConfig]] = {}
         self._history_state: dict[tuple[str, str, str], tuple[datetime, Any, str, str | None]] = {}
         self._subscribers: dict[Key, int] = {}
+        self._device_fresh: dict[tuple[Key, str], datetime] = {}   # last delivery per PLC device
+        self._external_ingest: dict[Key, datetime] = {}           # last real (gateway) ingest per project
         self.history_written = 0
         self.history_dropped = 0
+        self.out_of_order = 0
+        self.listeners: list[Callable[[Key, list[dict[str, Any]]], None]] = []
 
     # ── config ──────────────────────────────────────────────────────────────
     def config(self, key: Key) -> ProjectConfig:
@@ -83,12 +112,15 @@ class LiveRuntime:
             for t in gone:
                 vals.pop(t, None)
                 self._history_state.pop((key[0], key[1], t), None)
+            if drop_device:
+                self._device_fresh.pop((key, drop_device), None)
             if gone:
                 self._versions[key] = self._versions.get(key, 0) + 1
 
     # ── ingestion ───────────────────────────────────────────────────────────
     def apply(self, key: Key, device_id: str, points: Iterable[tuple[str, int, Any, str | None]], *,
-              captured_at: datetime, simulation: bool, comm_error: bool = False) -> dict[str, Any]:
+              captured_at: datetime, simulation: bool, comm_error: bool = False, external: bool = False) -> dict[str, Any]:
+        """external=True: the batch came from a gateway (ingest routes), not from the simulator."""
         cfg = self.config(key)
         point_map = cfg.by_point.get(device_id, {})
         received = self.clock()
@@ -105,25 +137,44 @@ class LiveRuntime:
                 continue
             updates.append((tag, raw, error, None))
         history_docs: list[dict[str, Any]] = []
+        applied: list[dict[str, Any]] = []
+        late = 0
         with self._lock:
             vals = self._values.setdefault(key, {})
             for tag, raw, error, forced in updates:
+                prev = vals.get(tag["tagId"])
+                if prev is not None and captured_at < prev["sourceTime"]:
+                    late += 1   # P2-1: an out-of-order (older) reading never overwrites newer data
+                    continue
                 ev = evaluate(tag, raw, forced or error)
+                raw = safe_raw(raw)
                 entry = {
                     "tagId": tag["tagId"], "alias": tag["alias"], "deviceId": str(tag["deviceId"]),
                     "area": tag["area"], "address": int(tag["address"]),
-                    "dataType": "bool" if tag["area"] in ("di", "do") else "number",
+                    "dataType": value_kind(tag),
                     "value": ev.value, "raw": raw, "engineeringUnit": tag.get("engineeringUnit"),
-                    "quality": ev.quality, "qualityReason": ev.reason,
+                    "quality": ev.quality, "qualityReason": ev.reason, "unclampedValue": ev.unclamped,
                     "sourceTime": captured_at, "receivedAt": received, "freshAt": fresh_at, "simulation": simulation,
                 }
                 vals[tag["tagId"]] = entry
+                applied.append(entry)
                 doc = self._history_candidate(key, tag, entry)
                 if doc:
                     history_docs.append(doc)
             self._versions[key] = self._versions.get(key, 0) + 1
+            self.out_of_order += late
+            if device_id in cfg.devices:
+                prev = self._device_fresh.get((key, device_id))
+                self._device_fresh[(key, device_id)] = fresh_at if prev is None or fresh_at > prev else prev
+            if external:
+                self._external_ingest[key] = received
         self._write_history(history_docs)
-        return {"accepted": len(updates), "unmapped": unmapped, "historyPoints": len(history_docs)}
+        for listener in self.listeners:
+            try:
+                listener(key, applied)
+            except Exception as e:   # an alarm problem must never stop live values
+                log.warning("live listener failed: %s", type(e).__name__)
+        return {"accepted": len(updates) - late, "unmapped": unmapped, "historyPoints": len(history_docs), "outOfOrder": late}
 
     def _history_candidate(self, key: Key, tag: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any] | None:
         hkey = (key[0], key[1], tag["tagId"])
@@ -154,6 +205,20 @@ class LiveRuntime:
             log.warning("history write failed (%s): %d points dropped", type(e).__name__, len(docs))
 
     # ── reading ─────────────────────────────────────────────────────────────
+    def device_fresh_at(self, key: Key, device_id: str) -> datetime | None:
+        """When this PLC device last delivered a batch (values, point errors or comm_error), or None."""
+        with self._lock:
+            return self._device_fresh.get((key, device_id))
+
+    def note_external_ingest(self, key: Key) -> None:
+        """A gateway batch reached this project (even one that applied nothing)."""
+        with self._lock:
+            self._external_ingest[key] = self.clock()
+
+    def external_ingest_at(self, key: Key) -> datetime | None:
+        with self._lock:
+            return self._external_ingest.get(key)
+
     def version(self, key: Key) -> int:
         with self._lock:
             return self._versions.get(key, 0)
@@ -170,7 +235,7 @@ class LiveRuntime:
             e = vals.get(tid)
             if e is None:
                 out.append({"tagId": tid, "alias": tag["alias"], "deviceId": str(tag["deviceId"]), "area": tag["area"],
-                            "address": int(tag["address"]), "dataType": "bool" if tag["area"] in ("di", "do") else "number",
+                            "address": int(tag["address"]), "dataType": value_kind(tag),
                             "value": None, "raw": None, "engineeringUnit": tag.get("engineeringUnit"),
                             "quality": STALE, "qualityReason": "no_data", "sourceTime": None, "receivedAt": None,
                             "simulation": False})
@@ -204,7 +269,8 @@ class LiveRuntime:
         with self._lock:
             return {"projects": len(self._values), "tags": sum(len(v) for v in self._values.values()),
                     "subscribers": sum(self._subscribers.values()),
-                    "historyWritten": self.history_written, "historyDropped": self.history_dropped}
+                    "historyWritten": self.history_written, "historyDropped": self.history_dropped,
+                    "outOfOrder": self.out_of_order}
 
 
-__all__ = ["LiveRuntime", "ProjectConfig", "iso", "GOOD", "BAD", "STALE"]
+__all__ = ["LiveRuntime", "ProjectConfig", "iso", "GOOD", "UNCERTAIN", "BAD", "STALE"]

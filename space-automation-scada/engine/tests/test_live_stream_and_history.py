@@ -176,14 +176,14 @@ def test_ws_snapshot_updates_heartbeat_and_disconnect(pump, clock):
         # a pushed update arrives, containing only the changed tag
         ingest(c, pid, did, [{"area": "ai", "address": 30, "raw": 16000}], clock.now)
         msg = ws.receive_json()
-        while msg["type"] == "heartbeat":
+        while msg["type"] in ("heartbeat", "alarm_snapshot", "alarm_update"):   # Phase 2A alarm messages are interleaved
             msg = ws.receive_json()
         assert msg["type"] == "update" and [t["tagId"] for t in msg["tags"]] == [tid(did, "ai", 30)]
         assert msg["tags"][0]["value"] == 7.5
         # quality transitions are pushed too (GOOD -> STALE)
         clock.advance(91)
         msg = ws.receive_json()
-        while msg["type"] == "heartbeat":
+        while msg["type"] in ("heartbeat", "alarm_snapshot", "alarm_update"):   # Phase 2A alarm messages are interleaved
             msg = ws.receive_json()
         assert msg["type"] == "update" and msg["tags"][0]["quality"] == "STALE"
         # idle: heartbeat (0.3 s in the test settings)

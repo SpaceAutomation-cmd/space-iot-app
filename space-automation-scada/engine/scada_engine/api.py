@@ -21,7 +21,7 @@ from .health import SERVICE
 from .contracts import TagBinding
 from .models import (CONTROLLER_ID_PATTERN, PROJECT_FORMAT, SCHEMA_VERSION, TAG_PATTERN, ProjectCreate, ProjectFile,
                      ProjectOut, ValidationReport)
-from .scope import Forbidden, NotFound, TenantScope, channel_exists, effective_io
+from .scope import Forbidden, NotFound, TenantScope, channel_exists, effective_io, project_role
 
 API_PREFIX = "/api/v1/scada"
 
@@ -35,7 +35,8 @@ def _health_response(request: Request, full: bool) -> JSONResponse:
     code = 503 if rep["status"] == "unavailable" else 200
     if not full:
         rep = {"status": rep["status"], "service": rep["service"], "version": rep["version"],
-               "dependencies": {k: v["status"] for k, v in rep["dependencies"].items()}}
+               "dependencies": {k: v["status"] for k, v in rep["dependencies"].items()},
+               **{k: rep[k] for k in ("alarmWriteFailures", "alarmOutboxPending") if k in rep}}
     return JSONResponse(rep, status_code=code)
 
 
@@ -77,7 +78,13 @@ CAPABILITIES = {
     "plcDirectPoll": False,      # the engine never connects to a PLC; a local gateway pushes values
     "coreLiveValues": False,     # SpaceIoT Core device live values stay on Core's Socket.IO
     "screens": False,            # stored in the project format; screen storage API comes later
-    "scadaAlarms": False,
+    "scadaAlarms": True,         # Phase 2A: alarm rules, ISA-18.2 states, acknowledge, journal, stream
+    "gatewayCredentials": True,  # Phase 2A hardening: per-gateway, project-bound credentials (scada_gateways)
+    "commLossSweep": True,       # Phase 2A hardening: COMM_LOSS raised when a PLC goes silent (no incoming data)
+    "projectMembers": True,      # Batch 2: share a project with viewer / operator / engineer members
+    "modbusDataTypes": True,     # Batch 2: uint16 / int16 / uint32 / int32 / float32 / bit AI tags
+    "uncertainQuality": True,    # Batch 2: 4-20 mA under_range / over_range are UNCERTAIN (clamped)
+    "alarmOutbox": True,         # Batch 2: alarm state persisted in the background; acknowledgements only when stored
     "mqtt": False,               # the engine has no MQTT connection
 }
 
@@ -87,14 +94,27 @@ def capabilities(request: Request) -> dict[str, Any]:
     """What this engine build can do. Public so a client can check compatibility before sign-in."""
     s = request.app.state.settings
     return {
-        "service": SERVICE, "version": __version__, "apiVersion": "v1", "phase": "1A",
+        "service": SERVICE, "version": __version__, "apiVersion": "v1", "phase": "2A",
         "projectFormat": {"format": PROJECT_FORMAT, "schemaVersions": [SCHEMA_VERSION]},
         "auth": {"type": "spaceiot-access-token", "header": "Authorization: Bearer", "requiredPage": "scada"},
+        # configured / gatewayCredentialConfigured: the shared DEVELOPMENT credential is accepted (never in production).
         "ingest": {"format": "spaceiot-plc-tags-v1", "header": "X-SpaceIoT-Service-Token", "configured": s.ingest_auth_enabled},
         "projectIngest": {"format": "spaceiot-plc-readings-v1", "path": f"{API_PREFIX}/projects/{{id}}/ingest",
                           "header": "Authorization: Bearer", "gatewayCredentialConfigured": s.ingest_auth_enabled},
-        "stream": {"intervalMs": s.SCADA_STREAM_INTERVAL_MS, "auth": "Authorization header or first message {type: auth}"},
+        "gateways": {"path": f"{API_PREFIX}/projects/{{id}}/gateways", "projectBound": True,
+                     "sharedDevelopmentCredential": s.ingest_auth_enabled},
+        "stream": {"intervalMs": s.SCADA_STREAM_INTERVAL_MS, "heartbeatSeconds": s.SCADA_STREAM_HEARTBEAT_SECONDS, "auth": "Authorization header or first message {type: auth}"},
         "staleAfterSeconds": s.SCADA_TAG_STALE_SECONDS,
+        "alarms": {"ruleTypes": ["HIHI", "HI", "LO", "LOLO", "DIGITAL_TRUE", "DIGITAL_FALSE", "WIRE_BREAK", "COMM_LOSS"],
+                   "severities": ["CRITICAL", "HIGH", "MEDIUM", "LOW"], "states": ["ACTIVE_UNACK", "ACTIVE_ACK", "CLEARED_UNACK", "CLEARED"],
+                   # PROJECT roles since Batch 2 (P1-7): owner covers the project owner and admin / super_admin.
+                   "ruleManagerRoles": ["engineer", "owner"], "ackRoles": ["operator", "engineer", "owner"],
+                   "templates": ["pump-house"]},
+        "projectRoles": {"roles": ["viewer", "operator", "engineer", "owner"],
+                         "members": f"{API_PREFIX}/projects/{{id}}/members", "memberManagers": ["owner"]},
+        "quality": ["GOOD", "UNCERTAIN", "BAD", "STALE"],
+        "modbusDataTypes": ["uint16", "int16", "uint32", "int32", "float32", "bit"],
+        "wordOrders": ["ABCD", "CDAB", "BADC", "DCBA"],
         "features": CAPABILITIES,
     }
 
@@ -113,15 +133,24 @@ def info(request: Request, _: CurrentUser = Depends(scada_user)) -> dict[str, An
     }
 
 
-def _out(doc: dict[str, Any]) -> ProjectOut:
+def _out(doc: dict[str, Any], role: str = "owner", user_id: str | None = None) -> ProjectOut:
     return ProjectOut(id=str(doc["_id"]), name=doc["name"], description=doc.get("description"),
-                      schemaVersion=doc["schemaVersion"], createdAt=doc["createdAt"], updatedAt=doc["updatedAt"])
+                      schemaVersion=doc["schemaVersion"], createdAt=doc["createdAt"], updatedAt=doc["updatedAt"],
+                      role=role, shared=user_id is not None and str(doc.get("owner")) != user_id,
+                      memberCount=len(doc.get("members") or []))
 
 
 @api.get("/projects", response_model=list[ProjectOut])
 def list_projects(user: CurrentUser = Depends(scada_user), db: OwnedDatabase = Depends(get_db)) -> list[ProjectOut]:
-    cur = db.scada("scada_projects").find({"owner": ObjectId(user.id)}).sort("updatedAt", -1).limit(500)
-    return [_out(d) for d in cur]
+    """The caller's own projects and the projects shared with them (Batch 2, P1-7), with their role in each."""
+    uid = ObjectId(user.id)
+    cur = db.scada("scada_projects").find({"$or": [{"owner": uid}, {"members.userId": uid}]}).sort("updatedAt", -1).limit(500)
+    out = []
+    for d in cur:
+        role = project_role(user, d)
+        if role is not None:
+            out.append(_out(d, role, user.id))
+    return out
 
 
 @api.post("/projects", response_model=ProjectOut, status_code=201)
@@ -138,18 +167,16 @@ def create_project(body: ProjectCreate, user: CurrentUser = Depends(scada_user),
         doc["_id"] = coll.insert_one(doc).inserted_id
     except DuplicateKeyError:   # race with the unique index (owner, nameKey)
         raise HTTPException(status_code=409, detail={"code": "PROJECT_NAME_TAKEN", "message": "You already have a project with this name"})
-    return _out(doc)
+    return _out(doc, "owner", user.id)
 
 
 @api.get("/projects/{project_id}", response_model=ProjectOut)
 def get_project(project_id: str, user: CurrentUser = Depends(scada_user), db: OwnedDatabase = Depends(get_db)) -> ProjectOut:
-    not_found = HTTPException(status_code=404, detail={"code": "PROJECT_NOT_FOUND", "message": "Project not found"})
-    if not ObjectId.is_valid(project_id) or len(project_id) != 24:
-        raise not_found
-    doc = db.scada("scada_projects").find_one({"_id": ObjectId(project_id), "owner": ObjectId(user.id)})
-    if doc is None:   # another owner's project is indistinguishable from a missing one
-        raise not_found
-    return _out(doc)
+    try:   # a project neither owned nor shared is indistinguishable from a missing one
+        doc, role = TenantScope(user).load_accessible_project(db, project_id)
+    except NotFound as e:
+        raise HTTPException(status_code=404, detail={"code": e.code, "message": e.message})
+    return _out(doc, role, user.id)
 
 
 @api.post("/projects/validate", response_model=ValidationReport)

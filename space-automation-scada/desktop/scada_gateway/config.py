@@ -2,6 +2,10 @@
 
 The token is read ONLY from the environment (SCADA_GATEWAY_TOKEN), never from a command-line
 argument, so it does not show up in process lists or shell history.
+
+It must be a project-bound gateway token (sgw_..., created in the engine with
+POST /api/v1/scada/projects/{id}/gateways). A SpaceIoT user access token (a JWT) is refused at
+start-up: it expires after about 15 minutes, after which every push would fail.
 """
 from __future__ import annotations
 
@@ -12,6 +16,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 _GATEWAY_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_JWT = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$")
+GATEWAY_TOKEN_PREFIX = "sgw_"
+
+
+def looks_like_jwt(token: str) -> bool:
+    """Three dot-separated base64url segments: a (short-lived) user access token, not a gateway token."""
+    return bool(_JWT.match(token.strip()))
 
 
 def _default_gateway_id() -> str:
@@ -64,7 +75,16 @@ class GatewaySettings:
         if self.offline and not self.config_path:
             raise ValueError("offline mode needs SCADA_GATEWAY_CONFIG")
         if not self.token:
-            raise ValueError("SCADA_GATEWAY_TOKEN is not set (SpaceIoT access token or the engine's SCADA_INGEST_SERVICE_TOKEN)")
+            raise ValueError("SCADA_GATEWAY_TOKEN is not set: create a project-bound gateway token in the engine "
+                             "(POST /api/v1/scada/projects/{id}/gateways) and set it here")
+        if looks_like_jwt(self.token):
+            raise ValueError("SCADA_GATEWAY_TOKEN looks like a SpaceIoT user access token (a JWT). It expires after about "
+                             "15 minutes and the gateway would then stop delivering data: use a project-bound gateway "
+                             "token (sgw_..., POST /api/v1/scada/projects/{id}/gateways) instead")
+
+    @property
+    def uses_gateway_token(self) -> bool:
+        return self.token.startswith(GATEWAY_TOKEN_PREFIX)
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "GatewaySettings":

@@ -1,5 +1,6 @@
 // SpaceIoT Pump House process mimic: custom industrial SVG (no third-party symbols or logos).
 import type { KeyboardEvent } from 'react';
+import type { EquipmentAlarm } from '../lib/alarms';
 import { formatValue } from '../lib/format';
 import { tagByAlias, type LiveState } from '../lib/liveStore';
 import { A, SUMP_HIGH_PCT, SUMP_LOW_PCT, pumpState, sumpReading, valveState, type PumpState, type ValveState } from '../lib/pumpHouse';
@@ -10,18 +11,21 @@ interface Props {
   live: LiveState;
   registry: Record<string, PlcTag>; // by alias
   onSelect: (equipmentId: string) => void;
+  /** Equipment id -> worst open alarm (Phase 2A); equipment without an entry has no alarm. */
+  alarmed?: Record<string, EquipmentAlarm>;
 }
 
 const W = 1200;
 const H = 640;
 
-function clickable(id: string, onSelect: (id: string) => void) {
+function clickable(id: string, onSelect: (id: string) => void, alarm?: EquipmentAlarm) {
   return {
     role: 'button',
     tabIndex: 0,
     'data-testid': `equip-${id}`,
-    'aria-label': `Open ${id} details`,
-    className: 'equip',
+    'data-alarm': alarm ? alarm.severity : undefined,
+    'aria-label': alarm ? `Open ${id} details (${alarm.severity} alarm${alarm.unacked ? ', unacknowledged' : ''})` : `Open ${id} details`,
+    className: alarm ? `equip equip-in-alarm${alarm.unacked ? ' equip-alarm-unack' : ''}` : 'equip',
     onClick: () => onSelect(id),
     onKeyDown: (e: KeyboardEvent) => {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -34,10 +38,25 @@ function clickable(id: string, onSelect: (id: string) => void) {
 
 // ─── Symbols ─────────────────────────────────────────────────────────────────
 
-function Pump({ id, x, y, state, onSelect }: { id: string; x: number; y: number; state: PumpState; onSelect: (id: string) => void }) {
+/** Alarm marker: a triangle with "!" in the severity colour; flashes while unacknowledged. */
+function AlarmMarker({ id, x, y, alarm }: { id: string; x: number; y: number; alarm?: EquipmentAlarm }) {
+  if (!alarm) return null;
+  const cls = `alarm-ind sev-fill-${alarm.severity.toLowerCase()}${alarm.unacked ? ' alarm-ind-unack' : ''}${alarm.active ? '' : ' alarm-ind-cleared'}`;
   return (
-    <g {...clickable(id, onSelect)} transform={`translate(${x} ${y})`} data-state={state}>
+    <g transform={`translate(${x} ${y})`} className={cls} data-testid={`alarm-ind-${id}`} data-severity={alarm.severity}
+       data-unacked={alarm.unacked}>
+      <title>{`${alarm.count} open alarm${alarm.count > 1 ? 's' : ''} · ${alarm.severity}${alarm.unacked ? ' · unacknowledged' : ''}`}</title>
+      <path d="M 0 -11 L 11 9 L -11 9 Z" className="alarm-ind-shape" />
+      <text y={6} textAnchor="middle" className="alarm-ind-text">!</text>
+    </g>
+  );
+}
+
+function Pump({ id, x, y, state, onSelect, alarm }: { id: string; x: number; y: number; state: PumpState; onSelect: (id: string) => void; alarm?: EquipmentAlarm }) {
+  return (
+    <g {...clickable(id, onSelect, alarm)} transform={`translate(${x} ${y})`} data-state={state}>
       <rect x={-56} y={-62} width={112} height={142} rx={8} className="equip-hit" />
+      <AlarmMarker id={id} x={44} y={-50} alarm={alarm} />
       {/* motor */}
       <rect x={-20} y={-58} width={40} height={22} rx={3} className={`pump-motor pump-${state.toLowerCase()}`} />
       <line x1={0} y1={-36} x2={0} y2={-30} className="pump-shaft" />
@@ -57,11 +76,12 @@ function Pump({ id, x, y, state, onSelect }: { id: string; x: number; y: number;
   );
 }
 
-function Valve({ id, x, y, state, onSelect }: { id: string; x: number; y: number; state: ValveState; onSelect: (id: string) => void }) {
+function Valve({ id, x, y, state, onSelect, alarm }: { id: string; x: number; y: number; state: ValveState; onSelect: (id: string) => void; alarm?: EquipmentAlarm }) {
   const s = state.toLowerCase();
   return (
-    <g {...clickable(id, onSelect)} transform={`translate(${x} ${y})`} data-state={state}>
+    <g {...clickable(id, onSelect, alarm)} transform={`translate(${x} ${y})`} data-state={state}>
       <rect x={-46} y={-58} width={92} height={110} rx={8} className="equip-hit" />
+      <AlarmMarker id={id} x={34} y={-46} alarm={alarm} />
       {/* actuator */}
       <rect x={-14} y={-50} width={28} height={22} rx={3} className={`valve-act valve-${s}`} />
       <text y={-35} textAnchor="middle" className="valve-m">M</text>
@@ -75,13 +95,14 @@ function Valve({ id, x, y, state, onSelect }: { id: string; x: number; y: number
   );
 }
 
-function Plate({ id, x, y, title, tag, onSelect }: { id: string; x: number; y: number; title: string; tag?: LiveTag; onSelect: (id: string) => void }) {
+function Plate({ id, x, y, title, tag, onSelect, alarm }: { id: string; x: number; y: number; title: string; tag?: LiveTag; onSelect: (id: string) => void; alarm?: EquipmentAlarm }) {
   const q = tag?.quality ?? 'STALE';
-  const reason = tag ? (q === 'GOOD' ? null : reasonText(tag.qualityReason)) : 'NO DATA';
+  const reason = tag ? (q === 'GOOD' ? null : q === 'UNCERTAIN' ? tag.qualityReason : reasonText(tag.qualityReason)) : 'NO DATA';
   const value = tag && typeof tag.value === 'number' ? tag.value : null;
   return (
-    <g {...clickable(id, onSelect)} transform={`translate(${x} ${y})`} data-quality={q}>
-      <rect width={168} height={70} rx={6} className={`plate plate-${q.toLowerCase()}`} />
+    <g {...clickable(id, onSelect, alarm)} transform={`translate(${x} ${y})`} data-quality={q}>
+      <rect width={168} height={70} rx={6} className={`plate plate-${q.toLowerCase()}${alarm ? ` plate-alarm sev-stroke-${alarm.severity.toLowerCase()}` : ''}`} />
+      <AlarmMarker id={id} x={154} y={16} alarm={alarm} />
       <text x={10} y={18} className="plate-title">{id} · {title}</text>
       <text x={10} y={46} className="plate-value" data-testid={`value-${id}`}>
         {value === null ? '—' : formatValue(value)}
@@ -95,7 +116,7 @@ function Plate({ id, x, y, title, tag, onSelect }: { id: string; x: number; y: n
 
 // ─── Mimic ───────────────────────────────────────────────────────────────────
 
-export function PumpHouseMimic({ live, registry, onSelect }: Props) {
+export function PumpHouseMimic({ live, registry, onSelect, alarmed = {} }: Props) {
   const t = (alias: string) => tagByAlias(live, alias);
   const pumps: [string, PumpState, number][] = [
     ['P-01', pumpState(t(A.p1Run), t(A.p1Fault)), 440],
@@ -110,7 +131,7 @@ export function PumpHouseMimic({ live, registry, onSelect }: Props) {
   // Sump geometry
   const sx = 60, sy = 300, sw = 250, sh = 280;
   const fillH = sump.pct === null ? 0 : (sump.pct / 100) * (sh - 8);
-  const fillTone = sump.quality === 'GOOD' ? 'water' : sump.quality === 'BAD' ? 'water-bad' : 'water-stale';
+  const fillTone = sump.quality === 'GOOD' ? 'water' : sump.quality === 'UNCERTAIN' ? 'water-uncertain' : sump.quality === 'BAD' ? 'water-bad' : 'water-stale';
   const lowY = sy + sh - 4 - (SUMP_LOW_PCT / 100) * (sh - 8);
   const highY = sy + sh - 4 - (SUMP_HIGH_PCT / 100) * (sh - 8);
   const flowCls = (on: boolean) => (on ? 'pipe-flow flowing' : 'pipe-flow');
@@ -166,8 +187,9 @@ export function PumpHouseMimic({ live, registry, onSelect }: Props) {
         <text x={500} y={160} className="pipe-label">DISCHARGE HEADER</text>
 
         {/* ── Sump / wet well ── */}
-        <g {...clickable('SUMP-01', onSelect)} data-quality={sump.quality}>
+        <g {...clickable('SUMP-01', onSelect, alarmed['SUMP-01'])} data-quality={sump.quality}>
           <rect x={sx - 6} y={sy - 30} width={sw + 12} height={sh + 40} rx={8} className="equip-hit" />
+          <AlarmMarker id="SUMP-01" x={sx + sw - 14} y={sy - 14} alarm={alarmed['SUMP-01']} />
           <rect x={sx} y={sy} width={sw} height={sh} rx={4} className="tank" />
           <rect x={sx + 4} y={sy + sh - 4 - fillH} width={sw - 8} height={fillH} className={`tank-fill ${fillTone}`} data-testid="sump-fill" />
           <line x1={sx} x2={sx + sw} y1={highY} y2={highY} className="tank-mark" />
@@ -191,11 +213,11 @@ export function PumpHouseMimic({ live, registry, onSelect }: Props) {
         </g>
 
         {/* ── Pumps ── */}
-        {pumps.map(([id, state, px]) => <Pump key={id} id={id} x={px} y={430} state={state} onSelect={onSelect} />)}
+        {pumps.map(([id, state, px]) => <Pump key={id} id={id} x={px} y={430} state={state} onSelect={onSelect} alarm={alarmed[id]} />)}
 
         {/* ── Valves ── */}
-        <Valve id="MBFV-01" x={1010} y={170} state={v1} onSelect={onSelect} />
-        <Valve id="MBFV-02" x={1000} y={300} state={v2} onSelect={onSelect} />
+        <Valve id="MBFV-01" x={1010} y={170} state={v1} onSelect={onSelect} alarm={alarmed['MBFV-01']} />
+        <Valve id="MBFV-02" x={1000} y={300} state={v2} onSelect={onSelect} alarm={alarmed['MBFV-02']} />
 
         {/* ── Instrument tapping points ── */}
         <line x1={760} y1={170} x2={760} y2={128} className="tap" />
@@ -204,18 +226,19 @@ export function PumpHouseMimic({ live, registry, onSelect }: Props) {
         <circle cx={1110} cy={122} r={8} className="tap-bubble" />
 
         {/* ── Live instrument value plates ── */}
-        <Plate id="PT-101" x={676} y={44} title="Disch. Pressure" tag={t(A.pressure)} onSelect={onSelect} />
-        <Plate id="FT-101" x={1020} y={44} title="Header Flow" tag={t(A.flow)} onSelect={onSelect} />
-        <Plate id="LT-101" x={sx + 40} y={200} title="Sump Level" tag={t(A.sumpLevel)} onSelect={onSelect} />
-        <Plate id="IT-01" x={356} y={556} title="Motor Current" tag={t(A.p1Current)} onSelect={onSelect} />
-        <Plate id="IT-02" x={536} y={556} title="Motor Current" tag={t(A.p2Current)} onSelect={onSelect} />
-        <Plate id="IT-03" x={716} y={556} title="Motor Current" tag={t(A.p3Current)} onSelect={onSelect} />
+        <Plate id="PT-101" x={676} y={44} title="Disch. Pressure" tag={t(A.pressure)} onSelect={onSelect} alarm={alarmed['PT-101']} />
+        <Plate id="FT-101" x={1020} y={44} title="Header Flow" tag={t(A.flow)} onSelect={onSelect} alarm={alarmed['FT-101']} />
+        <Plate id="LT-101" x={sx + 40} y={200} title="Sump Level" tag={t(A.sumpLevel)} onSelect={onSelect} alarm={alarmed['LT-101']} />
+        <Plate id="IT-01" x={356} y={556} title="Motor Current" tag={t(A.p1Current)} onSelect={onSelect} alarm={alarmed['IT-01']} />
+        <Plate id="IT-02" x={536} y={556} title="Motor Current" tag={t(A.p2Current)} onSelect={onSelect} alarm={alarmed['IT-02']} />
+        <Plate id="IT-03" x={716} y={556} title="Motor Current" tag={t(A.p3Current)} onSelect={onSelect} alarm={alarmed['IT-03']} />
       </svg>
       <div className="legend">
         <span><i className="dot dot-running" /> RUNNING</span>
         <span><i className="dot dot-stopped" /> STOPPED</span>
         <span><i className="dot dot-fault" /> FAULT</span>
         <span><i className="dot dot-stale" /> STALE</span>
+        <span><i className="dot dot-alarm" /> ALARM (flashing = unacknowledged)</span>
         <span className="legend-hint">Click any pump, valve, sump or instrument for details.</span>
       </div>
     </div>

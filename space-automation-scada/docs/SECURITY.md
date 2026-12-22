@@ -22,7 +22,7 @@ Each control below has its source location and the test that verifies it. "Verif
 
 | # | Control | Implementation | Verified by |
 |---|---|---|---|
-| 14 | **Gateway ingestion credential**, compared in constant time | `X-SpaceIoT-Service-Token` is checked with `hmac.compare_digest` against `SCADA_INGEST_SERVICE_TOKEN`. Missing or short → 503 `INGEST_NOT_CONFIGURED` (fail closed); wrong → 401. It is separate from the Core internal token, grants ingestion only, and user tokens are not accepted. Production requires it to be strong and different from the other secrets. | `test_live_ingest.py::test_ingest_auth`, `test_ingest_not_configured` |
+| 14 | **Gateway ingestion credential**, compared in constant time | Superseded by #22 (project-bound gateway tokens). The shared `SCADA_INGEST_SERVICE_TOKEN` is now a development-only fallback, checked with `hmac.compare_digest`: never accepted when `SCADA_ENV=production`, and a production engine refuses to start with it set. A wrong credential → 401. It is separate from the Core internal token, grants ingestion only, and user tokens are not accepted on `X-SpaceIoT-Service-Token`. | `test_live_ingest.py::test_ingest_auth`, `test_ingest_without_shared_credential_needs_a_gateway_token`, `test_hardening.py::test_shared_ingest_token_is_development_only` |
 | 15 | **Tenant derived on the server** for ingestion | Owner and project come from the registered `scada_plc_devices` document. The payload's `deviceId` must belong to its `projectId`, and an `owner` field in the payload is rejected (422). | `test_live_ingest.py` |
 | 16 | **Owner and project isolation** for the registry, live values, history and the stream | Every query carries owner + projectId, after the project is loaded with `{owner: caller}`. Another user's project answers 404, the same as a missing one. | `test_plc_registry.py`, `test_live_ingest.py::test_live_is_owner_isolated`, `test_live_stream_and_history.py` |
 | 17 | **WebSocket authentication** | A Core access token, in the header or the first message within 5 s, never in the URL. The `Origin` must be allowed. The `scada` page and project ownership are checked. The stream closes with 4401 when the token expires. | `test_live_stream_and_history.py::test_ws_*` |
@@ -32,8 +32,27 @@ Each control below has its source location and the test that verifies it. "Verif
 | 21 | **Log redaction** of the gateway header | `RedactingFilter` also covers `X-SpaceIoT-Service-Token`, and `__main__` adds `SCADA_INGEST_SERVICE_TOKEN` to the exact-value list. | `test_logging.py::test_gateway_token_header_redacted` |
 
 Known Phase 1A limits:
-- There is one gateway credential per engine, so a holder can push to any registered device. Per-gateway credentials bound to devices are planned for Phase 1B.
+- ~~There is one gateway credential per engine~~: fixed in Phase 2A hardening (#22).
 - Ingestion has no rate limit; put the engine behind the reverse proxy.
+
+## Phase 2A hardening (Batch 1)
+
+| # | Control | Implementation | Verified by |
+|---|---|---|---|
+| 22 | **Per-gateway, project-bound credentials** | `scada_gateways`: one token per gateway PC, created by an engineer / admin for one project. It is shown once and stored only as a SHA-256 hash, compared in constant time (also when the id is unknown). It opens only its own project's ingest and profile routes (403 `GATEWAY_PROJECT_MISMATCH` otherwise), never user routes, and revocation is immediate (401 `GATEWAY_REVOKED`). | `test_hardening.py::test_gateway_*`, `test_tampered_unknown_and_revoked_gateway_tokens_are_401` |
+| 23 | **No short-lived user tokens on gateways** | The desktop gateway refuses to start when `SCADA_GATEWAY_TOKEN` is a JWT (exit code 2; the token is not echoed). | `desktop/tests/test_hardening.py::test_user_jwt_is_refused_at_startup`, `test_jwt_refusal_via_cli` |
+| 24 | **Gateway tokens redacted from logs** | `RedactingFilter` masks `sgw_<id>_<secret>` values. | `test_logging.py::test_project_bound_gateway_token_redacted` |
+| 25 | **Simulated and live data never mix** | `simulator/start` → 409 `LIVE_INGEST_ACTIVE` while gateway data is fresh; ingest → 409 `SIMULATOR_RUNNING` while the simulator runs. | `test_hardening.py::test_simulator_*`, `test_live_ingest_refused_while_simulator_runs` |
+| 26 | **Strict-JSON values** | `raw` must be finite and within ±4 294 967 296 (422 otherwise, with a valid JSON body). The runtime never stores or streams a non-JSON value, and scaling errors give `BAD invalid_raw`. | `test_hardening.py::test_non_finite_*`, `test_runtime_never_stores_or_streams_non_json_values` |
+| 27 | **Loss of data is alarmed** | A periodic sweep raises COMM_LOSS for a silent PLC with no incoming data. The HMI shows every tag STALE when the stream is not connected, has a no-message watchdog, and blocks the screen on 4401. | `test_hardening.py::test_sweep_*`, `web/tests/hardening.test.tsx` |
+
+## Phase 2A hardening (Batch 2)
+
+| # | Control | Implementation | Verified by |
+|---|---|---|---|
+| 28 | **Project membership with least privilege** | `scada_projects.members[]` (viewer / operator / engineer). The project role, not the Core role, decides inside a project: viewer read-only, operator + ack, engineer + configuration; owner / admin / super_admin members full. Non-members get 404, too low a role 403 `ROLE_FORBIDDEN`. Members still need Core's `scada` page and an active account. Only the owner role manages members. Tag bindings to Core devices stay owner-only. The stream re-checks access every 30 s. | `test_batch2.py::test_member_management_rules`, `test_shared_project_visibility_and_role_matrix`, `test_alarms_api.py`, `test_hardening.py` |
+| 29 | **No silent loss of acknowledgements** | Acks are stored before they are applied (503 `ALARM_PERSISTENCE_FAILED` otherwise); other alarm writes go through a bounded, retried outbox and are counted in `/health`. | `test_batch2.py::test_failed_ack_write_changes_nothing`, `test_api_ack_503_when_not_stored_and_health_counters`, `test_outbox_queues_retries_and_bounds` |
+| 30 | **Bounded data retention** | TTL indexes on history, alarm events and archived alarms (configurable, 0 = off); production refuses to start without its indexes. | `test_batch2.py::test_ttl_indexes_and_retention_changes`, `test_production_refuses_to_start_without_indexes` |
 
 ## Not covered in Phase 0 (Phase 1 work)
 

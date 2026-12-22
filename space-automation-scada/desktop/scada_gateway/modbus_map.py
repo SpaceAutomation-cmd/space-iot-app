@@ -105,14 +105,24 @@ def plan_blocks(table: ModbusTable, addresses: list[int] | set[int], max_gap: in
     discarded). The default 0 reads only configured addresses, so a PLC that rejects unmapped
     addresses never sees them. Requests never exceed the per-function Modbus limit.
     """
+    return plan_spans(table, [(a, 1) for a in addresses], max_gap)
+
+
+def plan_spans(table: ModbusTable, spans: list[tuple[int, int]] | set[tuple[int, int]], max_gap: int = 0) -> list[Block]:
+    """Like plan_blocks, for points that occupy `width` consecutive registers (start, width): a 32-bit
+    value (uint32 / int32 / float32) is two registers and is never split across two requests.
+    Overlapping spans (e.g. a float32 at 30 and a uint16 tag at 31) share the registers they overlap."""
     blocks: list[Block] = []
-    for addr in sorted(set(addresses)):
-        if not 0 <= addr <= MAX_ADDRESS:
-            raise ValueError(f"address {addr} is outside 0..{MAX_ADDRESS}")
+    for start, width in sorted(set(spans)):
+        end = start + width
+        if not 0 <= start or end - 1 > MAX_ADDRESS:
+            raise ValueError(f"registers {start}..{end - 1} are outside 0..{MAX_ADDRESS}")
+        if not 1 <= width <= table.max_count:
+            raise ValueError(f"a point of {width} registers does not fit one {table.label} request")
         if blocks:
             last = blocks[-1]
-            if addr - last.end <= max_gap and addr + 1 - last.start <= table.max_count:
-                blocks[-1] = Block(table, last.start, addr + 1 - last.start)
+            if start - last.end <= max_gap and max(end, last.end) - last.start <= table.max_count:
+                blocks[-1] = Block(table, last.start, max(end, last.end) - last.start)
                 continue
-        blocks.append(Block(table, addr, 1))
+        blocks.append(Block(table, start, width))
     return blocks

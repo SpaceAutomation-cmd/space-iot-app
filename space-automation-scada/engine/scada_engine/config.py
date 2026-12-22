@@ -47,7 +47,8 @@ class Settings(BaseSettings):
     SPACEIOT_JWT_SECRET: str = Field(default="", repr=False)
     # Browser origins allowed by CORS (comma-separated). Empty = no CORS headers at all.
     SCADA_CORS_ORIGINS: str = ""
-    # Create the engine's indexes at startup (creates scada_* collections only; never drops).
+    # Create the engine's indexes at startup (creates scada_* collections only; never drops a collection).
+    # Always on in production (Batch 2, P1-5): the engine refuses to start if they cannot be created.
     SCADA_ENSURE_INDEXES: bool = False
     SCADA_SERVICE_HOST: str = "127.0.0.1"
     SCADA_SERVICE_PORT: int = Field(default=8001, ge=1, le=65535)
@@ -55,8 +56,9 @@ class Settings(BaseSettings):
     SCADA_HEALTH_TIMEOUT_MS: int = Field(default=2000, ge=100, le=10000)
 
     # ── Phase 1A: PLC live tag runtime ──
-    # Credential of local SpaceIoT PLC gateways / desktop collectors (header X-SpaceIoT-Service-Token).
-    # Separate from SPACEIOT_INTERNAL_SERVICE_TOKEN so a gateway credential grants ingestion only.
+    # DEVELOPMENT / TEST ONLY: one shared gateway credential for every project of this engine.
+    # Production refuses it: gateways use per-project tokens from POST /projects/{id}/gateways
+    # (scada_gateways). Separate from SPACEIOT_INTERNAL_SERVICE_TOKEN so it grants ingestion only.
     SCADA_INGEST_SERVICE_TOKEN: str = Field(default="", repr=False)
     SCADA_TAG_STALE_SECONDS: int = Field(default=90, ge=5, le=86400)
     SCADA_HISTORY_HEARTBEAT_SECONDS: int = Field(default=300, ge=5, le=86400)
@@ -66,6 +68,13 @@ class Settings(BaseSettings):
     SCADA_WS_AUTH_TIMEOUT_SECONDS: float = Field(default=5, ge=0.5, le=60)
     SCADA_SIMULATOR_INTERVAL_MS: int = Field(default=1000, ge=50, le=60000)
     SCADA_SIMULATOR_MAX_PROJECTS: int = Field(default=20, ge=1, le=1000)
+    # ── Phase 2A hardening ──
+    # Period of the background sweep that raises COMM_LOSS for PLCs that went silent (0 = off).
+    SCADA_ALARM_SWEEP_SECONDS: float = Field(default=5, ge=0, le=300)
+    # ── Phase 2A hardening Batch 2 (P1-5): MongoDB retention through TTL indexes (0 = keep forever) ──
+    SCADA_HISTORY_RETENTION_DAYS: int = Field(default=90, ge=0, le=36500)          # scada_history, by ts
+    SCADA_ALARM_EVENTS_RETENTION_DAYS: int = Field(default=365, ge=0, le=36500)    # scada_alarm_events, by ts
+    SCADA_ARCHIVED_ALARMS_RETENTION_DAYS: int = Field(default=365, ge=0, le=36500) # scada_alarms in state CLEARED, by clearedAt
 
     @field_validator("MONGODB_URI")
     @classmethod
@@ -100,11 +109,8 @@ class Settings(BaseSettings):
             if self.SPACEIOT_JWT_SECRET == self.SPACEIOT_INTERNAL_SERVICE_TOKEN:
                 raise ValueError("SPACEIOT_INTERNAL_SERVICE_TOKEN must differ from SPACEIOT_JWT_SECRET")
             if self.SCADA_INGEST_SERVICE_TOKEN:
-                reason = weak_secret_reason(self.SCADA_INGEST_SERVICE_TOKEN)
-                if reason:
-                    raise ValueError(f"SCADA_INGEST_SERVICE_TOKEN {reason} in production")
-                if self.SCADA_INGEST_SERVICE_TOKEN in (self.SPACEIOT_JWT_SECRET, self.SPACEIOT_INTERNAL_SERVICE_TOKEN):
-                    raise ValueError("SCADA_INGEST_SERVICE_TOKEN must differ from the other secrets")
+                raise ValueError("SCADA_INGEST_SERVICE_TOKEN is a development-only shared credential and is refused in "
+                                 "production: create a project-bound gateway token (POST /api/v1/scada/projects/{id}/gateways)")
             if "*" in self.cors_origins:
                 raise ValueError("SCADA_CORS_ORIGINS may not contain * in production")
             if not self.SPACEIOT_API_BASE_URL:
@@ -121,7 +127,17 @@ class Settings(BaseSettings):
 
     @property
     def ingest_auth_enabled(self) -> bool:
-        return len(self.SCADA_INGEST_SERVICE_TOKEN) >= MIN_SECRET_LENGTH
+        """The development-only shared gateway credential is usable (never in production)."""
+        return self.SCADA_ENV != "production" and len(self.SCADA_INGEST_SERVICE_TOKEN) >= MIN_SECRET_LENGTH
+
+    @property
+    def ensure_indexes_at_startup(self) -> bool:
+        return self.SCADA_ENV == "production" or self.SCADA_ENSURE_INDEXES
+
+    @property
+    def retention_days(self) -> dict[str, int]:
+        return {"history": self.SCADA_HISTORY_RETENTION_DAYS, "alarmEvents": self.SCADA_ALARM_EVENTS_RETENTION_DAYS,
+                "archivedAlarms": self.SCADA_ARCHIVED_ALARMS_RETENTION_DAYS}
 
     @property
     def internal_auth_enabled(self) -> bool:

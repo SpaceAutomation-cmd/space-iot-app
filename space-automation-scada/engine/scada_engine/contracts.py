@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re as _re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal, Union
+from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, model_validator
 
@@ -254,13 +254,69 @@ class EventEnvelope(_Strict):
 
 PLC_TAGS_FORMAT = "spaceiot-plc-tags-v1"
 MAX_SNAPSHOT_POINTS = 4096
+# Largest magnitude a raw PLC value may have (a 32-bit register pair, signed or unsigned, fits).
+# NaN, Infinity and anything larger are rejected with 422 (never a 500 or invalid JSON on the stream).
+RAW_LIMIT = 4_294_967_296
+# Largest magnitude of a decoded float32 register pair (Phase 2A hardening Batch 2: float32 tags, e.g.
+# energy meter kWh). Anything larger cannot come from a float32 and is rejected with 422.
+FLOAT32_MAX = 3.4028234663852886e38
+RawInt = Annotated[StrictInt, Field(ge=-RAW_LIMIT, le=RAW_LIMIT)]
+RawFloat = Annotated[StrictFloat, Field(ge=-FLOAT32_MAX, le=FLOAT32_MAX, allow_inf_nan=False)]
+RawValue = Union[StrictBool, RawInt, RawFloat, None]
+RAW_DESCRIPTION = ("di/do: bool or 0/1; ai: the decoded register value (integer within +/-4294967296, or a finite "
+                   "float32), 0/1 for a bit tag")
+# Point errors a gateway may report. invalid_raw: the register(s) decoded to no usable number (e.g. a float32 NaN).
+POINT_ERRORS = ("read_error", "timeout", "illegal_address", "device_busy", "invalid_raw")
+PointError = Literal["read_error", "timeout", "illegal_address", "device_busy", "invalid_raw"]
+
+
+# ─── Modbus register encoding of an AI tag (Phase 2A hardening Batch 2, P1-9) ──
+
+MODBUS_DATA_TYPES = ("uint16", "int16", "uint32", "int32", "float32", "bit")
+WORD_ORDERS = ("ABCD", "CDAB", "BADC", "DCBA")
+REGISTER_WIDTH = {"uint16": 1, "int16": 1, "uint32": 2, "int32": 2, "float32": 2, "bit": 1}
+ModbusDataType = Literal["uint16", "int16", "uint32", "int32", "float32", "bit"]
+WordOrder = Literal["ABCD", "CDAB", "BADC", "DCBA"]
+
+
+def check_encoding(data_type: str, word_order: str, bit_index: int | None) -> None:
+    """Raise ValueError when an AI tag's register encoding is inconsistent."""
+    if data_type == "bit":
+        if bit_index is None:
+            raise ValueError("bitIndex (0..15) is required when dataType is bit")
+    elif bit_index is not None:
+        raise ValueError("bitIndex applies to dataType bit only")
+    if REGISTER_WIDTH[data_type] == 1 and word_order != "ABCD":
+        raise ValueError("wordOrder applies to 32-bit types (uint32, int32, float32) only")
+
+
+class ModbusEncoding(_Strict):
+    """How a local gateway decodes an AI tag from Modbus registers.
+
+    uint16 / int16 / bit read one register at the tag address; uint32 / int32 / float32 read two
+    consecutive registers (address and address + 1). wordOrder names the byte order of the value as it
+    sits in those two registers, A being the most significant byte: ABCD = big-endian (Modbus default),
+    CDAB = word swapped, BADC = byte swapped, DCBA = little-endian. bit extracts bit bitIndex (0 = least
+    significant) of the register as 0 / 1."""
+    dataType: ModbusDataType = "uint16"
+    wordOrder: WordOrder = "ABCD"
+    bitIndex: int | None = Field(default=None, ge=0, le=15)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "ModbusEncoding":
+        check_encoding(self.dataType, self.wordOrder, self.bitIndex)
+        return self
+
+    @property
+    def registers(self) -> int:
+        return REGISTER_WIDTH[self.dataType]
 
 
 class PlcPoint(_Strict):
     area: Literal["di", "do", "ai"]
     address: int = Field(ge=0, le=65535, description="0-based Modbus protocol address")
-    raw: StrictBool | StrictInt | StrictFloat | None = Field(default=None, description="di/do: bool or 0/1; ai: register value")
-    error: Literal["read_error", "timeout", "illegal_address", "device_busy"] | None = None
+    raw: RawValue = Field(default=None, description=RAW_DESCRIPTION)
+    error: PointError | None = None
 
     @model_validator(mode="after")
     def _raw_or_error(self) -> "PlcPoint":
@@ -312,8 +368,8 @@ MAX_BATCH_DEVICES = 64
 class PlcReading(_Strict):
     """One raw reading addressed by its stable tag id (modbus:<device_id>:<area>:<address>)."""
     tagId: str = Field(pattern=TAG_ID_PATTERN)
-    raw: StrictBool | StrictInt | StrictFloat | None = Field(default=None, description="di/do: bool or 0/1; ai: register value")
-    error: Literal["read_error", "timeout", "illegal_address", "device_busy"] | None = None
+    raw: RawValue = Field(default=None, description=RAW_DESCRIPTION)
+    error: PointError | None = None
     quality: Literal["GOOD", "BAD"] | None = Field(default=None, description="Gateway hint; BAD without error means read_error. "
                                                                               "The engine decides the final quality.")
     ts: datetime | None = Field(default=None, description="Read time of this value (with timezone); default capturedAt")
@@ -369,11 +425,35 @@ class PlcReadingsBatch(_Strict):
         return self
 
 
+class GatewayTagMapping(_Strict):
+    """One entry of GET /api/v1/scada/projects/{id}/tags: where a tag lives on its PLC and how the local
+    gateway decodes it. dataType is the value kind (bool / number, unchanged since Phase 1C); encoding
+    is the Modbus register encoding of an AI tag (null for DI / DO)."""
+    model_config = ConfigDict(extra="forbid", title="GatewayTagMapping")
+
+    tagId: str = Field(pattern=TAG_ID_PATTERN)
+    alias: str = Field(pattern=TAG_PATTERN)
+    deviceId: str = Field(pattern=OBJECT_ID)
+    area: Literal["di", "do", "ai"]
+    address: int = Field(ge=0, le=65535)
+    dataType: Literal["bool", "number"]
+    encoding: ModbusEncoding | None = None
+
+    @model_validator(mode="after")
+    def _ai_only(self) -> "GatewayTagMapping":
+        if self.encoding is not None and self.area != "ai":
+            raise ValueError("encoding applies to AI tags only")
+        if self.encoding is not None and self.address + self.encoding.registers - 1 > 65535:
+            raise ValueError("a 32-bit tag needs two registers within 0..65535")
+        return self
+
+
 SCHEMAS: dict[str, type[BaseModel]] = {
     "telemetry/plc-tags-v1.schema.json": PlcTagsSnapshot,
     "telemetry/plc-readings-v1.schema.json": PlcReadingsBatch,
     "telemetry/telemetry-event.schema.json": TelemetryEvent,
     "tags/tag-binding.schema.json": TagBinding,
+    "tags/plc-tag-map-v1.schema.json": GatewayTagMapping,
     "commands/command-request.schema.json": CommandRequest,
     "events/event-envelope.schema.json": EventEnvelope,
 }

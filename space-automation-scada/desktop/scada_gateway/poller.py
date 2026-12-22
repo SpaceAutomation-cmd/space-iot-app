@@ -6,12 +6,21 @@
     engine turns them GOOD.
   * A Modbus exception response for one block (e.g. illegal address) marks only that block's tags
     BAD with a point error, and the connection stays up.
+  * A short or malformed reply (fewer registers / bits than requested, missing or non-numeric
+    values, a response object that cannot be read) marks that block's tags BAD with read_error. It
+    never raises: one odd PLC reply must not stop the gateway (Phase 2A hardening, P0-1).
+  * Register points are decoded by their tag's data type (Batch 2, P1-9): uint16, int16 (two's
+    complement), uint32 / int32 / float32 from two consecutive registers in the tag's word order
+    (ABCD big-endian, CDAB word swap, BADC byte swap, DCBA little-endian), bit (bit bitIndex of the
+    register, 0 / 1). A float32 that is NaN or Infinity is reported as the point error invalid_raw.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import random
+import struct
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -21,7 +30,7 @@ from pymodbus.client import AsyncModbusTcpClient
 from pymodbus.exceptions import ModbusException
 
 from .modbus_map import Block, ModbusTable, assert_read_only
-from .profile import PlcProfile
+from .profile import PlcProfile, TagPoint
 
 log = logging.getLogger("scada_gateway.poller")
 
@@ -68,6 +77,68 @@ class ReadOnlyModbusClient:
             pass
 
 
+MALFORMED = "read_error"   # point error reported for a short / malformed reply
+
+
+@dataclass(frozen=True)
+class Decoded:
+    values: list[Any] | None = None   # exactly block.count values when the reply is usable
+    error: str | None = None          # point error for every tag of the block otherwise
+    malformed: bool = False           # short or unreadable reply (not a Modbus exception response)
+
+
+def decode_block(resp: Any, block: Block) -> Decoded:
+    """A read response -> exactly `block.count` values, or the point error for every tag of the block.
+    Never raises."""
+    try:
+        if resp is None:
+            return Decoded(error=MALFORMED, malformed=True)
+        if resp.isError():
+            return Decoded(error=EXCEPTION_ERRORS.get(getattr(resp, "exception_code", None), "read_error"))
+        raw = resp.bits if block.table.is_bit else resp.registers
+        values = list(raw[: block.count]) if raw is not None else []
+    except Exception:   # malformed response object
+        return Decoded(error=MALFORMED, malformed=True)
+    if len(values) < block.count:
+        return Decoded(error=MALFORMED, malformed=True)
+    if block.table.is_bit:
+        return Decoded(values=[bool(v) for v in values])
+    if not all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 0xFFFF for v in values):
+        return Decoded(error=MALFORMED, malformed=True)
+    return Decoded(values=[int(v) for v in values])
+
+
+INVALID_RAW = "invalid_raw"   # point error: the registers decode to no usable number (float32 NaN / Infinity)
+_ORDER = {"ABCD": (0, 1, 2, 3), "CDAB": (2, 3, 0, 1), "BADC": (1, 0, 3, 2), "DCBA": (3, 2, 1, 0)}
+_FORMAT = {"uint32": ">I", "int32": ">i", "float32": ">f"}
+
+
+def decode_value(registers: list[int], point: TagPoint) -> tuple[Any, str | None]:
+    """The registers of one point (exactly point.width of them) -> (raw value, None) or (None, point error).
+    Never raises."""
+    try:
+        if len(registers) < point.width:
+            return None, MALFORMED
+        dt = point.data_type
+        if dt == "uint16":
+            return registers[0], None
+        if dt == "int16":
+            r = registers[0]
+            return (r - 0x10000 if r & 0x8000 else r), None
+        if dt == "bit":
+            return (registers[0] >> int(point.bit_index or 0)) & 1, None
+        wire = registers[0].to_bytes(2, "big") + registers[1].to_bytes(2, "big")   # bytes as they arrive
+        value_bytes = bytes(wire[i] for i in _ORDER[point.word_order])            # most significant byte first
+        value = struct.unpack(_FORMAT[dt], value_bytes)[0]
+        if dt == "float32":
+            if not math.isfinite(value):
+                return None, INVALID_RAW
+            return float(f"{value:.7g}"), None   # float32 carries ~7 significant digits
+        return int(value), None
+    except (KeyError, ValueError, OverflowError, struct.error, TypeError):
+        return None, INVALID_RAW
+
+
 @dataclass
 class PollResult:
     plc_id: str
@@ -93,9 +164,10 @@ class PlcPoller:
         self.next_attempt = 0.0
         self.online = False
         self.last_error: str | None = None
-        by_block: dict[Block, list[tuple[int, str]]] = {}
+        by_block: dict[Block, list[tuple[int, TagPoint]]] = {}
         for b in self.blocks:
-            by_block[b] = [(p.address - b.start, p.tag_id) for p in plc.points if p.table is b.table and b.start <= p.address < b.end]
+            by_block[b] = [(p.address - b.start, p) for p in plc.points
+                           if p.table is b.table and b.start <= p.address and p.address + p.width <= b.end]
         self._targets = by_block
 
     # ── connection ───────────────────────────────────────────────────────────
@@ -148,19 +220,29 @@ class PlcPoller:
                 self._drop(f"read failed ({type(e).__name__})")
                 return PollResult(self.plc.id, ok=False, polled_at=now, error=self.last_error)
             targets = self._targets[block]
-            if resp.isError():
-                code = getattr(resp, "exception_code", None)
-                err = EXCEPTION_ERRORS.get(code, "read_error")
-                readings.extend({"tagId": tid, "error": err} for _, tid in targets)
+            decoded = decode_block(resp, block)
+            if decoded.values is None:
+                if decoded.malformed:
+                    log.warning("PLC %s: short or malformed reply for %s %d+%d; tags marked read_error",
+                                self.plc.name, block.table.label, block.start, block.count)
+                readings.extend({"tagId": pt.tag_id, "error": decoded.error} for _, pt in targets)
                 continue
-            values = list(resp.bits[: block.count]) if block.table.is_bit else list(resp.registers[: block.count])
-            for offset, tid in targets:
-                v = values[offset]
-                readings.append({"tagId": tid, "raw": bool(v) if block.table.is_bit else int(v)})
+            for offset, pt in targets:
+                if block.table.is_bit:
+                    readings.append({"tagId": pt.tag_id, "raw": decoded.values[offset]})
+                    continue
+                raw, error = decode_value(decoded.values[offset:offset + pt.width], pt)
+                readings.append({"tagId": pt.tag_id, "error": error} if error else {"tagId": pt.tag_id, "raw": raw})
         if not self.online:
             log.info("PLC %s (%s:%s) online", self.plc.name, self.plc.host, self.plc.port)
         self.online, self.failures, self.last_error = True, 0, None
         return PollResult(self.plc.id, ok=True, polled_at=now, readings=readings)
+
+    def fail(self, reason: str) -> PollResult:
+        """Record an unexpected poll failure (e.g. a bug or library error): drop the connection, back
+        off, and report the whole PLC as comm_error, exactly like a lost connection."""
+        self._drop(reason)
+        return PollResult(self.plc.id, ok=False, polled_at=datetime.now(timezone.utc), error=self.last_error)
 
     def close(self) -> None:
         if self._client is not None:

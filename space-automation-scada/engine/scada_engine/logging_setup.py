@@ -2,7 +2,8 @@
 
 RedactingFilter rewrites every record (message, args and exception text) before any handler sees
 it: Bearer tokens, JWTs, credentials in URIs (mongodb://user:pass@ -> mongodb://***@), the
-X-Internal-Token header value, and the exact values of the configured secrets.
+X-Internal-Token header value, project-bound gateway tokens (sgw_...), and the exact values of the
+configured secrets.
 Uvicorn's access log is disabled in __main__ (query strings could carry data); errors still log.
 """
 from __future__ import annotations
@@ -15,6 +16,7 @@ REDACTED = "***"
 _PATTERNS = [
     (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1" + REDACTED),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*"), REDACTED),
+    (re.compile(r"\bsgw_[0-9a-f]{24}_[A-Za-z0-9_-]{20,}"), REDACTED),   # project-bound gateway tokens
     (re.compile(r"(?i)\b((?:mongodb(?:\+srv)?|mqtts?|redis|amqps?|https?)://)[^/\s@]+@"), r"\1" + REDACTED + "@"),
     (re.compile(r"(?i)(x-(?:internal|spaceiot-service)-token['\"]?\s*[:=]\s*['\"]?)[^\s'\",}]+"), r"\1" + REDACTED),
     (re.compile(r"(?i)\b(password|passwd|secret|token)(['\"]?\s*[:=]\s*['\"]?)[^\s'\",}&]+"), r"\1\2" + REDACTED),

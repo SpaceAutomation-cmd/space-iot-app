@@ -109,15 +109,17 @@ describe('LiveStreamClient: reconnect and clean-up', () => {
     expect(JSON.parse(FakeSocket.instances[1].sent[0]).token).toBe('new.token.value');
   });
 
-  it.each([4401, 4403, 4404])('stops reconnecting after terminal close %i', (code) => {
-    const { client, timers, states } = harness();
-    client.start();
-    FakeSocket.instances[0].open();
-    FakeSocket.instances[0].serverClose(code);
-    expect(timers).toHaveLength(0);
-    expect(client.state).toBe('DISCONNECTED');
-    expect(states.at(-1)).toEqual({ s: 'DISCONNECTED', code });
-  });
+  // 4401 (session expired / rejected) has its own terminal state so the HMI can block the screen.
+  it.each([[4401, 'AUTH_EXPIRED'], [4403, 'DISCONNECTED'], [4404, 'DISCONNECTED']] as const)(
+    'stops reconnecting after terminal close %i (%s)', (code, final) => {
+      const { client, timers, states } = harness();
+      client.start();
+      FakeSocket.instances[0].open();
+      FakeSocket.instances[0].serverClose(code);
+      expect(timers).toHaveLength(0);
+      expect(client.state).toBe(final);
+      expect(states.at(-1)).toEqual({ s: final, code });
+    });
 
   it('stop() cancels a pending reconnect and closes the live socket', () => {
     const { client, timers } = harness();

@@ -82,12 +82,20 @@ def overall(deps: dict[str, dict[str, Any]]) -> str:
 
 
 class HealthMonitor:
-    def __init__(self, settings: Settings, db_getter: Callable[[], Any], core_get: Callable[..., httpx.Response] | None = None):
+    def __init__(self, settings: Settings, db_getter: Callable[[], Any], core_get: Callable[..., httpx.Response] | None = None,
+                 extras: Callable[[], dict[str, Any]] | None = None):
         self._settings, self._db_getter, self._core_get = settings, db_getter, core_get
+        self._extras = extras   # live counters (never cached), e.g. alarm persistence (Batch 2)
         self._lock = threading.Lock()
         self._cached: tuple[float, dict[str, Any]] | None = None
 
     def report(self) -> dict[str, Any]:
+        rep = dict(self._checked())
+        if self._extras is not None:
+            rep.update(self._extras())
+        return rep
+
+    def _checked(self) -> dict[str, Any]:
         with self._lock:
             now = time.monotonic()
             if self._cached and now - self._cached[0] < CACHE_SECONDS:

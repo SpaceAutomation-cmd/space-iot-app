@@ -28,9 +28,13 @@
               "type": "boolean"
             },
             {
+              "maximum": 4294967296,
+              "minimum": -4294967296,
               "type": "integer"
             },
             {
+              "maximum": 3.4028234663852886e+38,
+              "minimum": -3.4028234663852886e+38,
               "type": "number"
             },
             {
@@ -38,7 +42,7 @@
             }
           ],
           "default": null,
-          "description": "di/do: bool or 0/1; ai: register value",
+          "description": "di/do: bool or 0/1; ai: the decoded register value (integer within +/-4294967296, or a finite float32), 0/1 for a bit tag",
           "title": "Raw"
         },
         "error": {
@@ -48,7 +52,8 @@
                 "read_error",
                 "timeout",
                 "illegal_address",
-                "device_busy"
+                "device_busy",
+                "invalid_raw"
               ],
               "type": "string"
             },

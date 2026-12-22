@@ -139,6 +139,11 @@ class ProjectOut(BaseModel):
     schemaVersion: int
     createdAt: datetime
     updatedAt: datetime
+    # Batch 2 (P1-7): the caller's project role (owner | engineer | operator | viewer) and whether the
+    # project is shared with them (someone else owns it).
+    role: Literal["owner", "engineer", "operator", "viewer"] = "owner"
+    shared: bool = False
+    memberCount: int = 0
 
 
 class ValidationReport(BaseModel):

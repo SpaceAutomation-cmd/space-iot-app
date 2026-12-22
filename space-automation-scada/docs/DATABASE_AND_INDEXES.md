@@ -6,7 +6,7 @@ The engine shares SpaceIoT Core's MongoDB (`MONGODB_URI`, default database `iot-
 
 | Class | Collections | Engine may |
 |---|---|---|
-| **Engine-owned** | `scada_projects`, `scada_screens`, `scada_tag_bindings`, `scada_alarms`, `scada_events`, `scada_history`, `scada_plc_devices`, `scada_plc_tags` (Phase 1A) | Read and write. |
+| **Engine-owned** | `scada_projects`, `scada_screens`, `scada_tag_bindings`, `scada_alarms`, `scada_events`, `scada_history`, `scada_plc_devices`, `scada_plc_tags` (Phase 1A), `scada_alarm_rules`, `scada_alarm_events` (Phase 2A), `scada_gateways` (Phase 2A hardening) | Read and write. |
 | **Core, read-only allow-list** | `users` (safe projection only), `systemconfigs`, `projects`, `plants`, `sites`, `teams`, `networkdevices`, `controllertelemetries`, `controllercommands`, `alarms`, `groundsites`, `groundtelemetries`, `devices`, `devicedatas` | Read only: `find`, `find_one`, `count_documents`, `aggregate` (`$out`/`$merge` refused). Any other attribute raises `CollectionOwnershipError`. |
 | **Everything else** | e.g. `otps`, `provisioningtokens`, `wificonfigs`, `activitylogs`, `roles`, `setuplocks`, `pendingcontrollers` | Unreachable (`CollectionOwnershipError`). |
 
@@ -54,7 +54,7 @@ No `scada_*` collection exists yet in `iot-space`. Both `iot-space` and `spaceio
 
 ## 4. Proposed `scada_*` indexes
 
-Created by `OwnedDatabase.ensure_indexes()` only when `SCADA_ENSURE_INDEXES=true`. The default is `false`, so nothing is created on the shared database until someone opts in. All of them are additive and idempotent, on engine-owned collections only, with no migration and no data change.
+Created by `OwnedDatabase.ensure_indexes()` when `SCADA_ENSURE_INDEXES=true`, and always in production (Batch 2). Outside production the default is `false`, so nothing is created on the shared database until someone opts in. All of them are additive and idempotent, on engine-owned collections only, with no migration and no data change.
 
 | Collection | Name | Keys | Why |
 |---|---|---|---|
@@ -71,5 +71,31 @@ Created by `OwnedDatabase.ensure_indexes()` only when `SCADA_ENSURE_INDEXES=true
 | scada_plc_tags | `project_tagid_unique` | projectId, tagId (unique) | One tag per point |
 | scada_plc_tags | `project_alias_unique` | projectId, alias (unique) | Unique alias per project |
 | scada_plc_tags | `owner_device_address` | owner, deviceId, area, address | Registry and runtime lookups |
+| scada_alarm_rules | `owner_project_created` | owner, projectId, createdAt | Phase 2A: rule list per project |
+| scada_alarm_rules | `project_rulekey_unique` | projectId, ruleKey (unique, partial: ruleKey is a string) | Phase 2A: idempotent templates |
+| scada_alarms | `owner_project_state_raised` | owner, projectId, state, raisedAt desc | Phase 2A: open alarms; `CLEARED` documents are the archive |
+| scada_alarm_events | `owner_project_ts` | owner, projectId, ts desc, seq desc | Phase 2A: alarm journal, newest first |
+| scada_alarm_rules | `type_enabled` | type, enabled | Phase 2A hardening: the periodic COMM_LOSS sweep finds projects with enabled COMM_LOSS rules |
+| scada_gateways | `owner_project_created` | owner, projectId, createdAt | Phase 2A hardening: gateway list per project |
+| scada_projects | `members_user` | members.userId | Batch 2: projects shared with a user |
+| scada_alarm_events | `seq_desc` | seq desc | Batch 2: seed the journal sequence at start-up |
+| scada_gateways | `token_hash_unique` | tokenHash (unique) | Phase 2A hardening: one record per gateway token (SHA-256 hex; the plaintext is never stored). Look-ups go by `_id` (the gateway id inside the token). |
+
+## 5. Retention and start-up (Phase 2A hardening, Batch 2)
+
+TTL indexes, sized by settings (days; 0 = disabled, which drops the index; a changed value is applied with `collMod`, or the index is recreated):
+
+| Collection | Name | Field | Setting (default) |
+|---|---|---|---|
+| scada_history | `ttl_ts` | ts | `SCADA_HISTORY_RETENTION_DAYS` (90) |
+| scada_alarm_events | `ttl_ts` | ts | `SCADA_ALARM_EVENTS_RETENTION_DAYS` (365) |
+| scada_alarms | `ttl_cleared_archived` | clearedAt, partial `{state: "CLEARED"}` | `SCADA_ARCHIVED_ALARMS_RETENTION_DAYS` (365) |
+
+Open alarms (any state but `CLEARED`) are never expired. With `SCADA_ENV=production`, `ensure_indexes` always runs at start-up, whatever `SCADA_ENSURE_INDEXES` says. If it fails, the engine logs a critical error and does not start.
+
+New document fields:
+
+- `scada_projects.members[]`: `{userId, role (viewer|operator|engineer), email, name, addedBy, addedAt}`;
+- `scada_alarms.rev`: a revision counter. An alarm snapshot is written only when its `rev` is newer than the stored one, so a delayed write from the outbox never overwrites a newer state.
 
 Verified against a real MongoDB in `tests/test_mongo_integration.py`, using a throwaway `scada_engine_test_*` database that is dropped afterwards. That test also checks that the unique indexes reject duplicates that bypass the API pre-check.

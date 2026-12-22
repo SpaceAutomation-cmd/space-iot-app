@@ -25,9 +25,9 @@ def bearer(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 
-async def setup_project(engine, mock_port: int, **device_over):
+async def setup_project(engine, mock_port: int, role: str = "ews", **device_over):
     """User + project + PH-01 PLC (engine address 192.168.10.10:502, remapped to the mock) + 4-20 mA AI scaling."""
-    uid = engine.add_user()
+    uid = engine.add_user(role)
     token = engine.user_token(uid)
     async with httpx.AsyncClient(base_url=engine.url, headers=bearer(token), timeout=10) as c:
         pid = (await c.post(P, json={"name": "PH-01 Main Pumping Station"})).json()["id"]
@@ -119,12 +119,24 @@ async def test_websocket_broadcasts_gateway_updates(engine, mock_plc):
         await gw.aclose()
 
 
-async def test_user_access_token_and_holding_register_profile(engine, mock_plc):
-    uid, token, pid, did = await setup_project(engine, mock_plc.port, aiRegister="holding")
-    gw = Gateway(settings(engine, pid, mock_plc.port, token=token))   # a SpaceIoT access token also works
+async def test_project_bound_gateway_token_and_holding_register_profile(engine, mock_plc):
+    uid, token, pid, did = await setup_project(engine, mock_plc.port, role="engineer", aiRegister="holding")
+    with pytest.raises(ValueError, match="user access token"):
+        settings(engine, pid, mock_plc.port, token=token)               # a 15-minute user JWT is refused at start-up
+    async with httpx.AsyncClient(base_url=engine.url, headers=bearer(token), timeout=10) as c:
+        r = await c.post(f"{P}/{pid}/gateways", json={"name": "PH-01 control room PC"})
+        assert r.status_code == 201, r.text
+        created = r.json()
+    gw_token, gw_id = created["token"], created["gateway"]["gatewayId"]
+    gw = Gateway(settings(engine, pid, mock_plc.port, token=gw_token))
     try:
         await gw.run_cycle()
         assert gw.stats.push_failures == 0 and gw.stats.last_result["accepted"] == 21
+        # revoked in the engine: the next push is refused (401), counted, and polling carries on
+        async with httpx.AsyncClient(base_url=engine.url, headers=bearer(token), timeout=10) as c:
+            assert (await c.post(f"{P}/{pid}/gateways/{gw_id}/revoke")).status_code == 200
+        await gw.run_cycle()
+        assert gw.stats.push_failures == 1 and "GATEWAY_REVOKED" in (gw.stats.last_push_error or "")
     finally:
         await gw.aclose()
     assert mock_plc.function_codes[3] >= 1 and mock_plc.function_codes[4] == 0

@@ -19,6 +19,13 @@ def new_project(c, uid, name="Pump House") -> str:
     return r.json()["id"]
 
 
+def share(c, owner, pid, member, role) -> dict:
+    """Batch 2 (P1-7): the owner adds `member` to the project with a project role."""
+    r = c.post(f"{P}/{pid}/members", json={"userId": member, "role": role}, headers=bearer(owner))
+    assert r.status_code in (200, 201), r.text
+    return r.json()["member"]
+
+
 def new_device(c, uid, pid, sync=True, **over) -> str:
     r = c.post(f"{P}/{pid}/plc-devices", json={**PUMP_HOUSE, **over}, headers=bearer(uid))
     assert r.status_code == 201, r.text

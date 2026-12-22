@@ -63,10 +63,10 @@ class EngineHandle:
         return jwt.encode({"_id": user_id, "type": "access", "iat": now, "exp": now + 900, "iss": "spaceiot-api",
                            "aud": "spaceiot:access", "jti": str(uuid.uuid4())}, JWT_SECRET, algorithm="HS256")
 
-    def add_user(self) -> str:
+    def add_user(self, role: str = "ews") -> str:
         from bson import ObjectId
         uid = ObjectId()
-        self.raw_db.users.insert_one({"_id": uid, "name": "Gateway Test", "email": f"{uid}@example.invalid", "role": "ews",
+        self.raw_db.users.insert_one({"_id": uid, "name": "Gateway Test", "email": f"{uid}@example.invalid", "role": role,
                                       "isActive": True, "authProvider": "google", "permissions": ["dashboard", "scada"],
                                       "createdAt": datetime(2025, 1, 1, tzinfo=timezone.utc)})
         return str(uid)

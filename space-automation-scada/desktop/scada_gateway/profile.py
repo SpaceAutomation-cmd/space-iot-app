@@ -5,10 +5,15 @@ Local config (`spaceiot-gateway-config-v1`), used offline or as a fallback when 
     {"format": "spaceiot-gateway-config-v1", "projectId": "<24 hex>",
      "plcs": [{"id": "<scada_plc_devices._id>", "name": "PH-01 PLC-1", "host": "192.168.10.10", "port": 502,
                "unitId": 1, "enabled": true,
-               "points": [{"table": "DISCRETE_INPUT", "address": 0}, {"table": "INPUT_REGISTER", "address": 0}]}]}
+               "points": [{"table": "DISCRETE_INPUT", "address": 0}, {"table": "INPUT_REGISTER", "address": 0},
+                          {"table": "INPUT_REGISTER", "address": 8, "dataType": "float32", "wordOrder": "CDAB"},
+                          {"table": "HOLDING_REGISTER", "address": 12, "dataType": "bit", "bitIndex": 3}]}]}
 
 Each point's tag id is modbus:<plc id>:<area>:<address>, with the area derived from the table
 (COIL -> do, DISCRETE_INPUT -> di, INPUT_REGISTER / HOLDING_REGISTER -> ai), exactly as the engine names it.
+Register points carry the engine tag's encoding (Batch 2): dataType uint16 (default) | int16 | uint32 |
+int32 | float32 | bit, wordOrder ABCD (default) | CDAB | BADC | DCBA for the 32-bit types, bitIndex 0..15
+for bit. A 32-bit point reads its address and the next one.
 """
 from __future__ import annotations
 
@@ -18,10 +23,12 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from .modbus_map import Block, ModbusTable, area_for, parse_tag_id, plan_blocks, table_for, tag_id
+from .modbus_map import Block, ModbusTable, area_for, parse_tag_id, plan_spans, table_for, tag_id
 
 CONFIG_FORMAT = "spaceiot-gateway-config-v1"
 _OBJECT_ID = re.compile(r"^[0-9a-f]{24}$")
+DATA_TYPES = {"uint16": 1, "int16": 1, "uint32": 2, "int32": 2, "float32": 2, "bit": 1}   # registers per value
+WORD_ORDERS = ("ABCD", "CDAB", "BADC", "DCBA")
 
 
 @dataclass(frozen=True)
@@ -29,6 +36,36 @@ class TagPoint:
     tag_id: str
     table: ModbusTable
     address: int
+    data_type: str = "uint16"     # register points only (bits of COIL / DISCRETE_INPUT ignore it)
+    word_order: str = "ABCD"
+    bit_index: int | None = None
+
+    @property
+    def width(self) -> int:
+        return 1 if self.table.is_bit else DATA_TYPES[self.data_type]
+
+
+def make_point(tag_id: str, table: ModbusTable, address: int, encoding: dict[str, Any] | None) -> TagPoint:
+    """A point with a validated encoding (ProfileError when it is inconsistent)."""
+    if table.is_bit or not encoding:
+        return TagPoint(tag_id, table, address)
+    data_type = str(encoding.get("dataType") or "uint16")
+    word_order = str(encoding.get("wordOrder") or "ABCD")
+    bit_index = encoding.get("bitIndex")
+    if data_type not in DATA_TYPES:
+        raise ProfileError(f"{tag_id}: dataType must be one of {', '.join(DATA_TYPES)}")
+    if word_order not in WORD_ORDERS:
+        raise ProfileError(f"{tag_id}: wordOrder must be one of {', '.join(WORD_ORDERS)}")
+    if data_type == "bit":
+        if not isinstance(bit_index, int) or isinstance(bit_index, bool) or not 0 <= bit_index <= 15:
+            raise ProfileError(f"{tag_id}: a bit point needs bitIndex 0..15")
+    else:
+        bit_index = None
+    if DATA_TYPES[data_type] == 1:
+        word_order = "ABCD"
+    if address + DATA_TYPES[data_type] - 1 > 65535:
+        raise ProfileError(f"{tag_id}: a {data_type} value needs registers {address}..{address + 1}")
+    return TagPoint(tag_id, table, address, data_type, word_order, bit_index)
 
 
 @dataclass(frozen=True)
@@ -44,14 +81,14 @@ class PlcProfile:
     def blocks(self, max_gap: int = 0) -> list[Block]:
         out: list[Block] = []
         for table in ModbusTable:
-            addrs = [p.address for p in self.points if p.table is table]
-            if addrs:
-                out.extend(plan_blocks(table, addrs, max_gap))
+            spans = [(p.address, p.width) for p in self.points if p.table is table]
+            if spans:
+                out.extend(plan_spans(table, spans, max_gap))
         return out
 
     def signature(self) -> tuple[Any, ...]:
         return (self.id, self.host, self.port, self.unit_id, self.enabled,
-                tuple(sorted((p.tag_id, p.table.label, p.address) for p in self.points)))
+                tuple(sorted((p.tag_id, p.table.label, p.address, p.data_type, p.word_order, p.bit_index) for p in self.points)))
 
 
 @dataclass(frozen=True)
@@ -86,7 +123,7 @@ def from_engine(project_id: str, plcs: list[dict[str, Any]], tags: list[dict[str
             if parsed is None:
                 continue
             _, area, address = parsed
-            points.append(TagPoint(t["tagId"], table_for(area, ai_register), address))
+            points.append(make_point(t["tagId"], table_for(area, ai_register), address, t.get("encoding")))
         out.append(PlcProfile(id=str(d["id"]), name=str(d.get("name") or d["id"]), host=str(d["host"]),
                               port=int(d.get("port") or 502), unit_id=int(d.get("unitId") if d.get("unitId") is not None else 1),
                               enabled=bool(d.get("enabled", True)),
@@ -99,7 +136,18 @@ def from_engine(project_id: str, plcs: list[dict[str, Any]], tags: list[dict[str
 def to_config(profile: GatewayProfile) -> dict[str, Any]:
     return {"format": CONFIG_FORMAT, "projectId": profile.project_id, "plcs": [
         {"id": p.id, "name": p.name, "host": p.host, "port": p.port, "unitId": p.unit_id, "enabled": p.enabled,
-         "points": [{"table": pt.table.label, "address": pt.address} for pt in p.points]} for p in profile.plcs]}
+         "points": [_point_config(pt) for pt in p.points]} for p in profile.plcs]}
+
+
+def _point_config(pt: TagPoint) -> dict[str, Any]:
+    out: dict[str, Any] = {"table": pt.table.label, "address": pt.address}
+    if not pt.table.is_bit and pt.data_type != "uint16":
+        out["dataType"] = pt.data_type
+        if DATA_TYPES[pt.data_type] == 2:
+            out["wordOrder"] = pt.word_order
+        if pt.data_type == "bit":
+            out["bitIndex"] = pt.bit_index
+    return out
 
 
 def from_config(data: dict[str, Any]) -> GatewayProfile:
@@ -122,7 +170,8 @@ def from_config(data: dict[str, Any]) -> GatewayProfile:
                 raise ProfileError(f"plc {did}: bad point {p!r}: {e}") from None
             if not 0 <= address <= 65535:
                 raise ProfileError(f"plc {did}: address {address} out of range")
-            points.append(TagPoint(tag_id(did, area_for(table), address), table, address))
+            encoding = {k: p[k] for k in ("dataType", "wordOrder", "bitIndex") if k in p}
+            points.append(make_point(tag_id(did, area_for(table), address), table, address, encoding or None))
         port = int(raw.get("port", 502))
         unit = int(raw.get("unitId", 1))
         if not 1 <= port <= 65535 or not 0 <= unit <= 255:

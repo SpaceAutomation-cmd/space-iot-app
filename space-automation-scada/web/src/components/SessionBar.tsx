@@ -33,8 +33,8 @@ export function SessionBar({ token, me, health, streamState, streamDetail, onTok
 
   const info = token ? decodeToken(token) : null;
   const expires = info?.exp ? new Date(info.exp * 1000) : null;
-  const wsTone = streamState === 'CONNECTED' ? 'good' : streamState === 'DISCONNECTED' ? 'bad' : 'stale';
-  const wsLabel = streamState === 'CONNECTING' ? 'RECONNECTING' : streamState;
+  const wsTone = streamState === 'CONNECTED' ? 'good' : streamState === 'DISCONNECTED' || streamState === 'AUTH_EXPIRED' ? 'bad' : 'stale';
+  const wsLabel = streamState === 'CONNECTING' ? 'RECONNECTING' : streamState === 'AUTH_EXPIRED' ? 'SESSION EXPIRED' : streamState;
 
   async function submitLogin(e: FormEvent) {
     e.preventDefault();

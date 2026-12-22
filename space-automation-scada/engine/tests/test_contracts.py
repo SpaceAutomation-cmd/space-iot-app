@@ -40,6 +40,7 @@ def test_every_schema_is_committed_and_current():
         assert path.is_file(), f"missing {rel}: python -m scada_engine.contract"
         assert json.loads(path.read_text(encoding="utf-8")) == schema, f"stale {rel}: python -m scada_engine.contract"
     assert set(SCHEMAS) == {"telemetry/plc-tags-v1.schema.json", "telemetry/plc-readings-v1.schema.json", "telemetry/telemetry-event.schema.json", "tags/tag-binding.schema.json",
+                            "tags/plc-tag-map-v1.schema.json",
                             "commands/command-request.schema.json", "events/event-envelope.schema.json"}
 
 

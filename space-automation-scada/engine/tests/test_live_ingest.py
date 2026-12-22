@@ -33,9 +33,11 @@ def test_ingest_auth(plc_client, pump, clock):
     assert c.post(URL, json=body, headers=ingest_headers()).status_code == 202
 
 
-def test_ingest_not_configured(client, raw_db):
+def test_ingest_without_shared_credential_needs_a_gateway_token(client, raw_db):
+    # No SCADA_INGEST_SERVICE_TOKEN: ingest still works with project-bound gateway tokens, so a
+    # shared-looking credential is simply invalid (401), not "not configured" (Phase 2A hardening).
     r = client.post(URL, json={}, headers=ingest_headers())
-    assert r.status_code == 503 and r.json()["detail"]["code"] == "INGEST_NOT_CONFIGURED"
+    assert r.status_code == 401 and r.json()["detail"]["code"] == "INVALID_SERVICE_TOKEN"
 
 
 @pytest.mark.parametrize("mutate", [
@@ -155,7 +157,8 @@ def test_history_deadband_and_heartbeat(pump, raw_db, clock):
     clock.advance(60)
     put(0)                      # heartbeat (60 s in the test settings): written
     docs = list(raw_db.scada_history.find({"tagId": t}).sort("ts", 1))
-    assert [round(d["value"], 4) for d in docs] == [5.0, 5.0625, -2.5, -2.5]
+    # Batch 2 (P1-1): a wire break has no value (null), only BAD wire_break.
+    assert [None if d["value"] is None else round(d["value"], 4) for d in docs] == [5.0, 5.0625, None, None]
     assert [d["quality"] for d in docs] == ["GOOD", "GOOD", "BAD", "BAD"]
     assert all(d["owner"] == ObjectId(uid) and d["projectId"] == ObjectId(pid) and d["simulation"] is False for d in docs)
 

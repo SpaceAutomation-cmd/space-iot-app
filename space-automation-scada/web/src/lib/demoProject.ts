@@ -1,11 +1,30 @@
 // 1-click "Create Demo Pump House" using only the existing Phase 1A engine APIs:
-// project -> Modbus TCP PLC profile -> sync-tags -> alias / unit / scaling / 4-20 mA diagnostics.
-// Idempotent: re-running reuses the project, device and tags and only fixes what differs.
+// project -> Modbus TCP PLC profile -> sync-tags -> alias / unit / scaling / 4-20 mA diagnostics
+// -> default Pump House alarm rules (Phase 2A, engine template "pump-house").
+// Idempotent: re-running reuses the project, device and tags and only fixes what differs; alarm
+// rules are matched by ruleKey, so existing (possibly edited) rules are never duplicated or reset.
 import { ApiError, type EngineApi } from './api';
 import { DEMO_DEVICE, DEMO_PROJECT_DESCRIPTION, DEMO_PROJECT_NAME, DEMO_TAGS, type DemoTagSpec } from './pumpHouse';
 import type { PlcTag, Project } from './types';
 
 export type Progress = (step: string) => void;
+
+/** The project plus a one-line summary of the alarm-rule step (null when it did not run). */
+export type DemoResult = Project & { alarmRules: string | null };
+
+/**
+ * Ensures the default Pump House alarm rules (idempotent, engine-side template). Never throws: a role
+ * that may not manage rules (403 ROLE_FORBIDDEN) or an older engine only yields a summary line.
+ */
+export async function ensureDemoAlarmRules(api: EngineApi, projectId: string): Promise<string> {
+  try {
+    const r = await api.applyAlarmTemplate(projectId, 'pump-house');
+    return `alarm rules: ${r.created.length} created, ${r.existing.length} already present`;
+  } catch (e) {
+    if (e instanceof ApiError && e.code === 'ROLE_FORBIDDEN') return 'alarm rules not created: an engineer or admin must add them';
+    return `alarm rules not created (${e instanceof ApiError ? e.code : 'request failed'})`;
+  }
+}
 
 function tagIdFor(deviceId: string, spec: DemoTagSpec): string {
   return `modbus:${deviceId}:${spec.area}:${spec.address}`;
@@ -37,7 +56,7 @@ async function findOrCreateProject(api: EngineApi): Promise<Project> {
   }
 }
 
-export async function createDemoPumpHouse(api: EngineApi, progress: Progress = () => {}): Promise<Project> {
+export async function createDemoPumpHouse(api: EngineApi, progress: Progress = () => {}): Promise<DemoResult> {
   progress('Creating project');
   const project = await findOrCreateProject(api);
 
@@ -57,6 +76,9 @@ export async function createDemoPumpHouse(api: EngineApi, progress: Progress = (
     const patch = tagPatch(tag, spec);
     if (patch) await api.updateTag(project.id, tag.tagId, patch);
   }
+
+  progress('Creating default Pump House alarm rules');
+  const alarmRules = await ensureDemoAlarmRules(api, project.id);
   progress('Done');
-  return project;
+  return { ...project, alarmRules };
 }

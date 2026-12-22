@@ -125,7 +125,7 @@ def test_capabilities_public_and_honest(client):
     r = client.get("/api/v1/scada/capabilities")
     assert r.status_code == 200
     body = r.json()
-    assert body["apiVersion"] == "v1" and body["phase"] == "1A"
+    assert body["apiVersion"] == "v1" and body["phase"] == "2A"
     assert body["projectFormat"] == {"format": "space-automation-scada.project", "schemaVersions": [1]}
     f = body["features"]
     assert f["projects"] and f["projectValidation"]

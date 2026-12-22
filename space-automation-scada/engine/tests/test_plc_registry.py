@@ -174,8 +174,10 @@ def test_evaluate_scaling_and_diagnostics():
     assert evaluate(ai, 12000) .value == 5 and evaluate(ai, 12000).quality == "GOOD"
     assert evaluate(ai, 4000).value == 0 and evaluate(ai, 20000).value == 10
     wb = evaluate(ai, 0)
-    assert wb.quality == "BAD" and wb.reason == "wire_break"
-    assert evaluate(ai, 3700).quality == "GOOD"                         # 3.7 mA: above the 3.6 mA threshold
+    assert wb.quality == "BAD" and wb.reason == "wire_break" and wb.value is None
+    # 3.7 mA: above the 3.6 mA wire-break threshold but below 4 mA: UNCERTAIN under_range, clamped (Batch 2, P1-1)
+    under = evaluate(ai, 3700)
+    assert (under.quality, under.reason, under.value) == ("UNCERTAIN", "under_range", 0) and under.unclamped < 0
     assert evaluate(ai, 21500).reason == "out_of_range"                 # 21.5 mA
     assert evaluate({**ai, "diagnostics": {"kind": "none"}}, 0).quality == "GOOD"
     assert evaluate(ai, True).reason == "invalid_raw"

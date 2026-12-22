@@ -1,6 +1,9 @@
 // Engine REST client. All requests carry the SpaceIoT access token as a Bearer header (never in a URL).
 import { API_PREFIX, ENGINE_URL } from './config';
-import type { EngineHealth, HistoryResponse, LiveSnapshot, Me, PlcDevice, PlcTag, Project } from './types';
+import type {
+  Alarm, AlarmEventsResponse, AlarmRule, AlarmRuleInput, AlarmsResponse, EngineHealth, HistoryResponse, LiveSnapshot, Me, MemberRole,
+  MembersResponse, PlcDevice, PlcTag, Project, ProjectMember, SimulatorFaults,
+} from './types';
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) {
@@ -89,6 +92,35 @@ export class EngineApi {
     if (opts.limit) q.set('limit', String(opts.limit));
     return this.request<HistoryResponse>('GET', `${API_PREFIX}/projects/${enc(pid)}/history?${q.toString()}`);
   };
+
+  // ─── Phase 2A alarms ───────────────────────────────────────────────────────
+  listAlarms = (pid: string) => this.request<AlarmsResponse>('GET', `${API_PREFIX}/projects/${enc(pid)}/alarms`);
+  listAlarmEvents = (pid: string, opts: { limit?: number; offset?: number } = {}) => {
+    const q = new URLSearchParams({ limit: String(opts.limit ?? 100), offset: String(opts.offset ?? 0) });
+    return this.request<AlarmEventsResponse>('GET', `${API_PREFIX}/projects/${enc(pid)}/alarm-events?${q.toString()}`);
+  };
+  ackAlarm = (pid: string, alarmId: string, note?: string) =>
+    this.request<Alarm>('POST', `${API_PREFIX}/projects/${enc(pid)}/alarms/${enc(alarmId)}/ack`, { note: note || null });
+  ackAllAlarms = (pid: string, note?: string) =>
+    this.request<{ acknowledged: number; alarms: Alarm[] }>('POST', `${API_PREFIX}/projects/${enc(pid)}/alarms/ack-all`, { note: note || null });
+  listAlarmRules = (pid: string) => this.request<AlarmRule[]>('GET', `${API_PREFIX}/projects/${enc(pid)}/alarm-rules`);
+  createAlarmRule = (pid: string, body: AlarmRuleInput) =>
+    this.request<AlarmRule>('POST', `${API_PREFIX}/projects/${enc(pid)}/alarm-rules`, body);
+  updateAlarmRule = (pid: string, ruleId: string, body: Partial<AlarmRuleInput>) =>
+    this.request<AlarmRule>('PATCH', `${API_PREFIX}/projects/${enc(pid)}/alarm-rules/${enc(ruleId)}`, body);
+  deleteAlarmRule = (pid: string, ruleId: string) =>
+    this.request<{ deleted: boolean }>('DELETE', `${API_PREFIX}/projects/${enc(pid)}/alarm-rules/${enc(ruleId)}`);
+  applyAlarmTemplate = (pid: string, template = 'pump-house') =>
+    this.request<{ template: string; created: string[]; existing: string[]; skipped: string[] }>(
+      'POST', `${API_PREFIX}/projects/${enc(pid)}/alarm-rules/defaults`, { template });
+  // ─── Batch 2: project members (owner / admin / super_admin) ───────────────
+  listMembers = (pid: string) => this.request<MembersResponse>('GET', `${API_PREFIX}/projects/${enc(pid)}/members`);
+  addMember = (pid: string, email: string, role: MemberRole) =>
+    this.request<{ projectId: string; member: ProjectMember }>('POST', `${API_PREFIX}/projects/${enc(pid)}/members`, { email, role });
+  removeMember = (pid: string, userId: string) =>
+    this.request<{ removed: boolean }>('DELETE', `${API_PREFIX}/projects/${enc(pid)}/members/${enc(userId)}`);
+  setSimulatorFaults = (pid: string, faults: SimulatorFaults) =>
+    this.request<{ running: boolean; faults: SimulatorFaults }>('POST', `${API_PREFIX}/projects/${enc(pid)}/simulator/faults`, faults);
 }
 
 function enc(v: string): string {

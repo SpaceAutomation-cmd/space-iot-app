@@ -161,7 +161,7 @@ def test_websocket_broadcasts_gateway_readings(pump, clock):
         assert ws.receive_json()["type"] == "snapshot"
         c.post(url(pid), headers=GATEWAY, json=batch(clock, [{"tagId": tid(did, "ai", 30), "raw": 16000}]))
         msg = ws.receive_json()
-        while msg["type"] == "heartbeat":
+        while msg["type"] in ("heartbeat", "alarm_snapshot", "alarm_update"):   # Phase 2A alarm messages are interleaved
             msg = ws.receive_json()
         assert msg["type"] == "update"
         t = {x["tagId"]: x for x in msg["tags"]}[tid(did, "ai", 30)]
@@ -191,7 +191,7 @@ def test_gateway_profile_routes(pump, raw_db):
         tags = c.get(f"{P}/{pid}/tags", headers=headers).json()
         assert len(tags) == 8 and {t["area"] for t in tags} == {"di", "do", "ai"}
         assert next(t for t in tags if t["tagId"] == tid(did, "ai", 30))["alias"] == "DISCHARGE_PRESSURE"
-        assert set(tags[0]) == {"tagId", "alias", "deviceId", "area", "address", "dataType"}
+        assert set(tags[0]) == {"tagId", "alias", "deviceId", "area", "address", "dataType", "encoding"}   # encoding: Batch 2
     assert c.get(f"{P}/{pid}/plcs").status_code == 401
     assert c.get(f"{P}/{pid}/tags", headers=bearer(scada_user(raw_db))).status_code == 404   # another owner
     assert c.get(f"{P}/{'0' * 24}/plcs", headers=GATEWAY).status_code == 404

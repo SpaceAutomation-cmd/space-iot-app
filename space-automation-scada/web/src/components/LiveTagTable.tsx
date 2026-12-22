@@ -40,6 +40,7 @@ export function LiveTagTable({ live, registry }: Props) {
         <select value={quality} onChange={(e) => setQuality(e.target.value as Quality | '')} aria-label="Quality filter" data-testid="tag-quality">
           <option value="">All qualities</option>
           <option value="GOOD">GOOD</option>
+          <option value="UNCERTAIN">UNCERTAIN</option>
           <option value="BAD">BAD</option>
           <option value="STALE">STALE</option>
         </select>

@@ -65,3 +65,18 @@ export function tagByAlias(state: LiveState, alias: string): LiveTag | undefined
 export function simulationActive(state: LiveState): boolean {
   return state.simulatorRunning || Object.values(state.tags).some((t) => t.simulation);
 }
+
+/** Why on-screen values cannot be trusted as live (Phase 2A hardening, P0-3). */
+export type LinkLossReason = 'stream_lost' | 'session_expired';
+
+/**
+ * Every tag forced to STALE (keeping its last value for reference) while the live stream is not
+ * CONNECTED: a frozen screen must never show green GOOD. Pure; returns `state` itself when nothing
+ * is lost, so memoised consumers do not re-render.
+ */
+export function markLinkLost(state: LiveState, reason: LinkLossReason | null): LiveState {
+  if (!reason) return state;
+  const tags: Record<string, LiveTag> = {};
+  for (const [id, t] of Object.entries(state.tags)) tags[id] = { ...t, quality: 'STALE', qualityReason: reason };
+  return { ...state, tags };
+}

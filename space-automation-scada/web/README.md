@@ -16,16 +16,38 @@ It is independent of the main SpaceIoT frontend (`frontend/`) and changes nothin
 | Process mimic | Custom SVG: sump / wet well with an animated level, `m` and `%` readouts and LOW / HIGH alarms; pumps P-01 to P-03 (RUNNING, STOPPED, FAULT, STALE); MBFV-01 and MBFV-02 (OPEN, CLOSED, TRAVEL, FAULT, STALE); animated suction and discharge flow; instrument plates with value, unit and GOOD / BAD / STALE quality. |
 | Equipment popup | Click any pump, valve, sump or instrument. **Status** shows scaled and raw values, unit, quality, the simulation flag, and local and UTC time. **Trends** loads `GET …/history` and adds live points as they arrive. **Diagnostics** shows the `modbus:<device>:<area>:<address>` tag ids, the scaling `rawMin..rawMax -> euMin..euMax`, the loop mA and the wire-break status. **Control** is locked: *Read-Only Mode (Phase 1B — Remote Control Disabled)*. |
 | Live Tags | Every project tag, with search and filters: Tag ID, Alias, Area, Raw, Scaled Value, Unit, Quality, Updated At. |
+| Live alarm banner (Phase 2A) | Shown on every view while any alarm is open. It has severity counts (CRITICAL / HIGH / MEDIUM / LOW), the highest-priority unacknowledged alarm (message, value, time), a one-click **Ack** and a jump to **Alarms & Events**. It flashes for `ACTIVE_UNACK`, is steady for `ACTIVE_ACK`, and has an amber outline for `CLEARED_UNACK`. |
+| Alarms & Events (Phase 2A) | A tab with a live unacknowledged badge. **Active Alarms:** severity, state, tag / equipment, message, value, raised at, acked by; per-row **Acknowledge** with an optional note, and **Acknowledge All**. While the simulator runs, it also offers buttons to break the sump-level loop or drop PLC comms. **Alarm History:** the RAISED / ACKNOWLEDGED / CLEARED journal with user attribution, plus Refresh and Load more. **Alarm Rules:** condition, threshold, deadband, delay, severity, an enable toggle, add / edit / delete, and **Add Pump House defaults**. |
+| Mimic alarm indicators (Phase 2A) | Equipment linked to an open alarm (sump, P-01..P-03, valves, instrument plates) gets a severity-coloured ⚠ marker and a dashed red outline. The marker flashes while unacknowledged. A PLC comm-loss alarm marks every symbol. |
 
 Live data comes from `GET /api/v1/scada/projects/{id}/live` (initial load) and
 `WS /api/v1/scada/projects/{id}/stream` (snapshot, then changes only). The stream reconnects
-automatically with exponential backoff.
+automatically with exponential backoff. Open alarms come from `GET …/alarms` and the stream's
+`alarm_snapshot` / `alarm_update` messages (API_CONTRACTS §3D).
+
+Roles: the engine enforces them; the HMI only disables what your role cannot do. Since Batch 2 your **project role** decides (shown as a chip next to the project selector; shared projects say `shared · <role>`):
+- Acknowledging needs `operator`, `engineer` or `owner`.
+- Rule management, the simulator and configuration need `engineer` or `owner`.
+- **Members** (owner, or an admin / super_admin member): view, add by email + role, and remove members.
+- With an engine older than Batch 2 (no project role), the Core role decides as before.
+
+Quality: `GOOD` (green), `UNCERTAIN` (amber, dashed, e.g. `UNCERTAIN · under_range`: a 4–20 mA loop slightly outside 4–20 mA, value clamped), `BAD` (red) and `STALE` (amber).
 
 ### Demo Pump House
 
 The demo is built only through the existing Phase 1A APIs: project → Modbus TCP PLC profile
 `PH-01 PLC-1` (prefix `PH01`, DI 0–9, DO 0–4, AI 0–5) → `sync-tags` → aliases, units, scaling and
-diagnostics. Running it again is safe: it reuses what already exists and fixes only what differs.
+diagnostics → the default Pump House alarm rules (`POST …/alarm-rules/defaults`, template
+`pump-house`). Running it again is safe: it reuses what already exists and fixes only what differs.
+Alarm rules are matched by `ruleKey`, so rules an engineer edited are never reset or duplicated.
+For a role that may not manage rules, the demo still completes and says so.
+
+Default alarm rules:
+- sump level HIHI ≥ 4.6 m (CRITICAL), HI ≥ 4.3 m (HIGH), LO ≤ 1.6 m (HIGH) and LOLO ≤ 1.2 m (CRITICAL);
+- P-01 / P-02 / P-03 fault (CRITICAL);
+- discharge pressure HI ≥ 6.0 bar (HIGH);
+- 4–20 mA wire break on each AI loop (HIGH);
+- PLC comm loss (CRITICAL).
 
 | Area | Address | Alias | Scaling |
 |---|---|---|---|
@@ -45,6 +67,13 @@ Every AI tag has 4–20 mA diagnostics: below 3.6 mA is a wire break, above 21 m
 - **Token storage:** memory and `sessionStorage` only, so it is cleared when the tab closes. No `localStorage`, no cookies (`credentials: 'omit'`), and the token is never logged.
 - The token's payload is read only to show its expiry. The engine verifies the token.
 - Close codes 4401, 4403 and 4404 stop reconnecting. The cause is shown, and you sign in again.
+- **Never a frozen GOOD (Phase 2A hardening).** Whenever the stream is not `CONNECTED`, every tag is shown as STALE:
+  - reason `stream_lost` ("NO LINK") for a reconnect or disconnect, `session_expired` for 4401; the last value stays visible for reference;
+  - the live area is greyed and hatched, and a **NO LIVE LINK** banner appears.
+- **Session expired (4401):** a blocking **"Session Expired — Please Sign In Again"** dialog covers the mimic and tag views until you sign in again. The HMI keeps no refresh token, so it cannot renew the session silently.
+- **Watchdog:** if no message at all (data, alarm or heartbeat) arrives for 2× the engine's `heartbeatSeconds` (30 s by default, and 30 s before the first snapshot), the socket is treated as dead and the client reconnects.
+- **Late REST:** a `GET /live` answer that arrives after a stream snapshot is ignored.
+- **Simulator on a live project:** the engine's 409 `LIVE_INGEST_ACTIVE` is shown as "Simulator not started: this is a LIVE project".
 - **Read-only:** no control request exists in the code. The Control tab buttons are disabled.
 - `VITE_*` values are compiled into the bundle, so they hold public origins only.
 

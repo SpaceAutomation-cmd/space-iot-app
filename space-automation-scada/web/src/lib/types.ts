@@ -1,6 +1,7 @@
 // Shapes returned by the Space Automation SCADA Engine (contracts/api/API_CONTRACTS.md §3, §3A).
 
-export type Quality = 'GOOD' | 'BAD' | 'STALE';
+/** UNCERTAIN (Batch 2): a 4-20 mA loop slightly under / over range, value clamped to euMin / euMax. */
+export type Quality = 'GOOD' | 'UNCERTAIN' | 'BAD' | 'STALE';
 export type Area = 'di' | 'do' | 'ai';
 
 /** One item of GET /projects/{id}/live `tags` and of WS snapshot/update `tags`. */
@@ -16,6 +17,8 @@ export interface LiveTag {
   engineeringUnit: string | null;
   quality: Quality;
   qualityReason: string | null;
+  /** 4-20 mA: the scaled value before clamping (UNCERTAIN under_range / over_range, BAD wire_break / out_of_range). */
+  unclampedValue?: number | null;
   sourceTime: string | null;
   receivedAt: string | null;
   simulation: boolean;
@@ -25,6 +28,7 @@ export interface LiveSnapshot {
   projectId: string;
   serverTime: string;
   staleAfterSeconds: number;
+  heartbeatSeconds?: number;
   simulator: { running: boolean };
   tags: LiveTag[];
   byAlias: Record<string, string>;
@@ -57,6 +61,9 @@ export interface PlcTag {
   scaling?: Scaling | null;
   diagnostics?: Diagnostics | null;
   historyDeadband?: number | null;
+  /** Modbus register encoding of an AI tag (Batch 2). */
+  encoding?: { dataType: 'uint16' | 'int16' | 'uint32' | 'int32' | 'float32' | 'bit'; wordOrder: 'ABCD' | 'CDAB' | 'BADC' | 'DCBA'; bitIndex: number | null };
+  registers?: number;
 }
 
 export interface PlcDevice {
@@ -77,6 +84,10 @@ export interface PlcDevice {
   tagCount?: number;
 }
 
+/** The caller's role in a project (Batch 2, P1-7): owner covers the project owner and admin / super_admin. */
+export type ProjectRole = 'owner' | 'engineer' | 'operator' | 'viewer';
+export type MemberRole = Exclude<ProjectRole, 'owner'>;
+
 export interface Project {
   id: string;
   name: string;
@@ -84,6 +95,27 @@ export interface Project {
   schemaVersion: number;
   createdAt: string;
   updatedAt: string;
+  /** Absent from engines older than Batch 2. */
+  role?: ProjectRole;
+  shared?: boolean;
+  memberCount?: number;
+}
+
+export interface ProjectMember {
+  userId: string;
+  role: MemberRole;
+  email: string | null;
+  name: string | null;
+  addedBy: string | null;
+  addedAt: string | null;
+  updatedAt?: string | null;
+  canAccessScada?: boolean;
+}
+
+export interface MembersResponse {
+  projectId: string;
+  ownerId: string;
+  members: ProjectMember[];
 }
 
 export interface HistoryPoint {
@@ -108,6 +140,8 @@ export interface EngineHealth {
   status: 'ok' | 'degraded' | 'unavailable' | string;
   service?: string;
   version?: string;
+  alarmWriteFailures?: number;
+  alarmOutboxPending?: number;
   dependencies?: Record<string, { status: string; [k: string]: unknown }>;
 }
 
@@ -118,9 +152,131 @@ export interface Me {
   canAccessScada: boolean;
 }
 
-/** WebSocket server messages (§3A "WebSocket stream"). */
+// ─── Phase 2A alarms (API_CONTRACTS §3D) ─────────────────────────────────────
+
+export type Severity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+export type AlarmState = 'ACTIVE_UNACK' | 'ACTIVE_ACK' | 'CLEARED_UNACK' | 'CLEARED';
+export type AlarmRuleType = 'HIHI' | 'HI' | 'LO' | 'LOLO' | 'DIGITAL_TRUE' | 'DIGITAL_FALSE' | 'WIRE_BREAK' | 'COMM_LOSS';
+export type AlarmEventType = 'RAISED' | 'ACKNOWLEDGED' | 'CLEARED';
+
+export interface AlarmUser {
+  id: string;
+  name: string | null;
+  email: string | null;
+  role: string | null;
+}
+
+export interface Alarm {
+  id: string;
+  projectId: string;
+  ruleId: string;
+  ruleKey: string | null;
+  type: AlarmRuleType;
+  severity: Severity;
+  state: AlarmState;
+  message: string;
+  tagId: string | null;
+  alias: string | null;
+  deviceId: string | null;
+  value: boolean | number | null;
+  engineeringUnit: string | null;
+  qualityReason: string | null;
+  threshold: number | null;
+  simulation: boolean;
+  raisedAt: string | null;
+  clearedAt: string | null;
+  ackedAt: string | null;
+  ackedBy: AlarmUser | null;
+  ackNote: string | null;
+  raiseCount: number;
+  updatedAt: string | null;
+}
+
+export interface AlarmCounts {
+  total: number;
+  unacked: number;
+  bySeverity: Record<Severity, number>;
+  unackedBySeverity: Record<Severity, number>;
+}
+
+export interface AlarmsResponse {
+  projectId: string;
+  serverTime: string;
+  alarms: Alarm[];
+  counts: AlarmCounts;
+}
+
+export interface AlarmEvent {
+  id: string;
+  projectId: string;
+  alarmId: string;
+  ruleId: string;
+  event: AlarmEventType;
+  state: AlarmState;
+  ts: string;
+  type: AlarmRuleType;
+  severity: Severity;
+  message: string;
+  tagId: string | null;
+  alias: string | null;
+  deviceId: string | null;
+  value: boolean | number | null;
+  user: AlarmUser | null;
+  note: string | null;
+  reason: string | null;
+  simulation: boolean;
+}
+
+export interface AlarmEventsResponse {
+  projectId: string;
+  events: AlarmEvent[];
+  total: number;
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+}
+
+export interface AlarmRuleInput {
+  type: AlarmRuleType;
+  tagId?: string | null;
+  deviceId?: string | null;
+  threshold?: number | null;
+  deadband?: number;
+  delaySeconds?: number;
+  severity: Severity;
+  enabled?: boolean;
+  message: string;
+  ruleKey?: string | null;
+}
+
+export interface AlarmRule {
+  id: string;
+  projectId: string;
+  ruleKey: string | null;
+  type: AlarmRuleType;
+  tagId: string | null;
+  alias: string | null;
+  deviceId: string | null;
+  threshold: number | null;
+  deadband: number;
+  delaySeconds: number;
+  severity: Severity;
+  enabled: boolean;
+  message: string;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface SimulatorFaults {
+  wireBreak: string[];
+  commLoss: string[];
+}
+
+/** WebSocket server messages (§3A "WebSocket stream", §3D alarm messages). */
 export type StreamMessage =
-  | { type: 'snapshot'; projectId: string; serverTime: string; staleAfterSeconds: number; simulator: { running: boolean }; tags: LiveTag[] }
+  | { type: 'snapshot'; projectId: string; serverTime: string; staleAfterSeconds: number; heartbeatSeconds?: number; simulator: { running: boolean }; tags: LiveTag[] }
   | { type: 'update'; serverTime: string; tags: LiveTag[]; removed?: string[] }
   | { type: 'heartbeat'; serverTime: string }
+  | { type: 'alarm_snapshot'; projectId: string; serverTime: string; alarms: Alarm[]; counts: AlarmCounts }
+  | { type: 'alarm_update'; serverTime: string; event: AlarmEventType; alarm: Alarm; counts: AlarmCounts }
   | { type: 'error'; code: string; message: string };

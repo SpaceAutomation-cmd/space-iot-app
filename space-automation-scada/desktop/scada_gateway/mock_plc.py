@@ -10,6 +10,15 @@ address), quantities outside the Modbus limits exception 03.
 
 The process image (21 tags: 10 DI, 5 DO, 6 AI as 4-20 mA register counts) comes from
 `plant.PumpHousePlant` and is refreshed every tick (default 1 s).
+
+Typed registers (Batch 2, P1-9): `set_int16`, `set_32bit` and `set_bits` place signed, 32-bit
+(uint32 / int32 / float32 in any word order) and bit-packed values at any free register, in both
+register tables. `--typed-demo` (or typed_demo=True) adds an energy meter and a status word:
+  6       int16    pump-house temperature x10 (e.g. -125 = -12.5 degC)
+  8..9    float32  MFM active power, kW, ABCD (big-endian)
+  10..11  float32  MFM power factor, CDAB (word swapped)
+  12..13  uint32   MFM energy counter, kWh, ABCD
+  14      bits     status word: bit 0 panel healthy, bit 3 door open
 """
 from __future__ import annotations
 
@@ -19,17 +28,29 @@ import logging
 import struct
 import sys
 from collections import Counter
-from typing import Callable
+from typing import Callable, Iterable
 
 from .plant import AI_BY_NAME, PumpHousePlant
 
 log = logging.getLogger("scada_gateway.mock_plc")
 IMAGE_SIZE = 16   # addresses 0..15 exist in every table; the Pump House uses DI 0-9, DO 0-4, AI 0-5
+_ORDER = {"ABCD": (0, 1, 2, 3), "CDAB": (2, 3, 0, 1), "BADC": (1, 0, 3, 2), "DCBA": (3, 2, 1, 0)}
+_FORMAT = {"uint32": ">I", "int32": ">i", "float32": ">f"}
+TYPED_DEMO = {"temperature": 6, "active_power_kw": 8, "power_factor": 10, "energy_kwh": 12, "status_word": 14}
+
+
+def encode_32bit(value: float | int, data_type: str = "float32", word_order: str = "ABCD") -> tuple[int, int]:
+    """A 32-bit value -> the two registers a PLC with this word order serves (inverse of the gateway's decoding)."""
+    value_bytes = struct.pack(_FORMAT[data_type], value)            # most significant byte first (A B C D)
+    wire = [0, 0, 0, 0]
+    for wire_pos, value_pos in enumerate(_ORDER[word_order]):
+        wire[wire_pos] = value_bytes[value_pos]
+    return (wire[0] << 8) | wire[1], (wire[2] << 8) | wire[3]
 
 
 class MockPlc:
     def __init__(self, plant: PumpHousePlant | None = None, host: str = "127.0.0.1", port: int = 5020,
-                 tick_s: float = 1.0, unit_id: int | None = None):
+                 tick_s: float = 1.0, unit_id: int | None = None, typed_demo: bool = False):
         self.plant = plant or PumpHousePlant()
         self.host, self.port, self.tick_s = host, port, tick_s
         self.unit_id = unit_id                      # None: answer any unit id
@@ -39,9 +60,16 @@ class MockPlc:
         self.discrete_inputs = [False] * IMAGE_SIZE
         self.input_registers = [0] * IMAGE_SIZE
         self.holding_registers = [0] * IMAGE_SIZE
+        self.extra_registers: dict[int, int] = {}   # typed values outside the plant's AI image (both tables)
         self._server: asyncio.base_events.Server | None = None
         self._ticker: asyncio.Task | None = None
         self._writers: set[asyncio.StreamWriter] = set()
+        if typed_demo:
+            self.set_int16(TYPED_DEMO["temperature"], -125)
+            self.set_32bit(TYPED_DEMO["active_power_kw"], 37.5, "float32", "ABCD")
+            self.set_32bit(TYPED_DEMO["power_factor"], 0.92, "float32", "CDAB")
+            self.set_32bit(TYPED_DEMO["energy_kwh"], 123456, "uint32", "ABCD")
+            self.set_bits(TYPED_DEMO["status_word"], [0])
         self.refresh_image()
 
     # ── image ────────────────────────────────────────────────────────────────
@@ -51,6 +79,29 @@ class MockPlc:
         self.coils[: len(co)] = co
         self.input_registers[: len(ai)] = ai
         self.holding_registers[: len(ai)] = ai   # mirrored: profiles with aiRegister="holding" read FC 03
+        for address, value in self.extra_registers.items():
+            self.input_registers[address] = self.holding_registers[address] = value
+
+    # ── typed values (Batch 2) ───────────────────────────────────────────────
+    def set_register(self, address: int, value: int) -> None:
+        if not 0 <= address < IMAGE_SIZE or not 0 <= value <= 0xFFFF:
+            raise ValueError("register address 0..15 and value 0..65535")
+        self.extra_registers[address] = value
+        self.input_registers[address] = self.holding_registers[address] = value
+
+    def set_int16(self, address: int, value: int) -> None:
+        self.set_register(address, value & 0xFFFF)
+
+    def set_32bit(self, address: int, value: float | int, data_type: str = "float32", word_order: str = "ABCD") -> None:
+        hi, lo = encode_32bit(value, data_type, word_order)
+        self.set_register(address, hi)
+        self.set_register(address + 1, lo)
+
+    def set_bits(self, address: int, bits: Iterable[int]) -> None:
+        word = 0
+        for b in bits:
+            word |= 1 << b
+        self.set_register(address, word)
 
     async def _tick(self) -> None:
         while True:
@@ -152,12 +203,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--no-faults", action="store_true", help="disable the periodic P-02 trip")
     p.add_argument("--wire-break", action="append", default=[], choices=sorted(AI_BY_NAME),
                    help="hold this 4-20 mA loop at 1.5 mA (repeatable), e.g. --wire-break flow")
+    p.add_argument("--typed-demo", action="store_true",
+                   help="also serve int16 / float32 / uint32 / bit demo registers at 6..14 (energy meter, status word)")
     return p.parse_args(argv)
 
 
 async def _run(args: argparse.Namespace, status: Callable[[MockPlc], None]) -> None:
     plc = MockPlc(PumpHousePlant(seed=args.seed, faults=not args.no_faults, wire_break=set(args.wire_break)),
-                  host=args.host, port=args.port, tick_s=args.tick_ms / 1000, unit_id=args.unit_id)
+                  host=args.host, port=args.port, tick_s=args.tick_ms / 1000, unit_id=args.unit_id,
+                  typed_demo=args.typed_demo)
     port = await plc.start()
     log.info("SpaceIoT virtual Pump House PLC on modbus://%s:%d (read-only: FC 01/02/03/04)", args.host, port)
     try:

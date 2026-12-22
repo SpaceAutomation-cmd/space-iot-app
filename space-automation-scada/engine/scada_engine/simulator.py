@@ -11,6 +11,10 @@ Patterns (deterministic, so tests and demos are repeatable):
   do  same wave as di, shifted by 2 ticks (a "feedback follows command" look)
   ai  raw = rawMin + span * (0.5 + 0.4 * sin(2*pi*(tick/60 + address/10)))
       always inside 10-90 % of the raw span, so 4-20 mA tags stay GOOD
+
+Fault injection (Phase 2A, for alarm testing without hardware; cleared when the simulator stops):
+  wireBreak  AI tag ids held at rawMin - 15 % of the raw span (1.6 mA on a 4-20 mA loop: wire break)
+  commLoss   device ids reported as comm_error (every tag of that PLC BAD), like a gateway losing the PLC
 """
 from __future__ import annotations
 
@@ -37,6 +41,11 @@ def simulated_raw(tag: dict[str, Any], tick: int) -> bool | float:
     return round(raw, 3)
 
 
+def wire_break_raw(tag: dict[str, Any]) -> float:
+    sc = tag.get("scaling") or Scaling().model_dump()
+    return round(sc["rawMin"] - 0.15 * (sc["rawMax"] - sc["rawMin"]), 3)
+
+
 class SimulatorLimit(Exception):
     pass
 
@@ -46,6 +55,18 @@ class SimulatorManager:
         self.runtime = runtime
         self._tasks: dict[Key, asyncio.Task] = {}
         self._ticks: dict[Key, int] = {}
+        self._faults: dict[Key, dict[str, set[str]]] = {}
+
+    def faults(self, key: Key) -> dict[str, list[str]]:
+        f = self._faults.get(key, {})
+        return {"wireBreak": sorted(f.get("wireBreak", ())), "commLoss": sorted(f.get("commLoss", ()))}
+
+    def set_faults(self, key: Key, wire_break: set[str], comm_loss: set[str]) -> dict[str, list[str]]:
+        if wire_break or comm_loss:
+            self._faults[key] = {"wireBreak": set(wire_break), "commLoss": set(comm_loss)}
+        else:
+            self._faults.pop(key, None)
+        return self.faults(key)
 
     def running(self, key: Key) -> bool:
         t = self._tasks.get(key)
@@ -65,6 +86,7 @@ class SimulatorManager:
         return True
 
     async def stop(self, key: Key) -> bool:
+        self._faults.pop(key, None)
         task = self._tasks.pop(key, None)
         if task is None or task.done():
             return False
@@ -86,11 +108,17 @@ class SimulatorManager:
         cfg = self.runtime.config(key)
         now = self.runtime.clock()
         applied = 0
+        faults = self._faults.get(key, {})
         for device_id, device in cfg.devices.items():
             if not device.get("enabled", True):
                 continue
+            if device_id in faults.get("commLoss", ()):
+                applied += self.runtime.apply(key, device_id, [], captured_at=now, simulation=True, comm_error=True)["accepted"]
+                continue
             tags = cfg.by_point.get(device_id, {}).values()
-            points = [(t["area"], int(t["address"]), simulated_raw(t, tick), None) for t in tags]
+            broken = faults.get("wireBreak", set())
+            points = [(t["area"], int(t["address"]), wire_break_raw(t) if t["tagId"] in broken else simulated_raw(t, tick), None)
+                      for t in tags]
             if points:
                 applied += self.runtime.apply(key, device_id, points, captured_at=now, simulation=True)["accepted"]
         return applied

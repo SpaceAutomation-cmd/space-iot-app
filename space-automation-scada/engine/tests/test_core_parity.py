@@ -119,9 +119,10 @@ def test_module_permissions_match_core():
     """canAccessSubpage / effectiveSubpages (Core's requireModule rule) over roles x pages x stored modules."""
     sub_sets = [None, [], ["scada.controllers"], ["scada.ground_monitoring"], ["scada.controllers", "reports.ground_monitoring"],
                 ["nope.x", 3], list(ALL_SUBPAGES)]
-    users = [{"role": r, "permissions": p, "subpagePermissions": s, "subpagePermissionsExplicit": e}
+    sub_sets.append(["scada.ground_monitoring", "scada.ground_calibration"])
+    users = [{"role": r, "permissions": p, "subpagePermissions": s, "subpagePermissionsExplicit": e, "subpagePermissionsVersion": v}
              for r in ("admin", "engineer", "operator", "ews", None) for p in (None, ["dashboard", "scada"], ["reports"], ["scada", "reports"])
-             for s in sub_sets for e in (True, False, None)]
+             for s in sub_sets for e in (True, False, None) for v in (None, 1, 2)]
     keys = [*ALL_SUBPAGES, "scada.nope", "scada"]
     cases = [{"user": u, "ctx": c, "key": k} for u in users for c in CONTEXTS for k in keys]
     script = """

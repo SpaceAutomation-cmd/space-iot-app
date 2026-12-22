@@ -60,6 +60,9 @@ async def amain(s: GatewaySettings, once: bool) -> int:
         log.warning("initial profile load failed: %s", e)
     try:
         stats = await gw.run(max_cycles=1 if once else None)
+    except Exception as e:   # pragma: no cover - run() contains its errors; last line of defence
+        log.critical("gateway stopped by an unexpected error %s: %s", type(e).__name__, str(e)[:200])
+        return 1
     finally:
         await gw.aclose()
     log.info("stopped: %d cycle(s), %d batch(es) pushed, %d push failure(s)", stats.cycles, stats.batches_pushed, stats.push_failures)
@@ -78,6 +81,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     log.info("SpaceIoT SCADA gateway %s -> %s project %s (read-only Modbus TCP, every %d ms)",
              s.gateway_id, s.engine_url, s.project_id or "(local config)", s.poll_interval_ms)
+    if not s.uses_gateway_token:
+        log.warning("SCADA_GATEWAY_TOKEN is not a project-bound gateway token (sgw_...): only a development engine "
+                    "accepts the shared SCADA_INGEST_SERVICE_TOKEN; production engines refuse it")
     try:
         return asyncio.run(amain(s, args.once))
     except KeyboardInterrupt:

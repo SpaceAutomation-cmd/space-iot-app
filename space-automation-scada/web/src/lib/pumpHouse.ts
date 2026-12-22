@@ -179,11 +179,14 @@ export function sumpReading(tag: LiveTag | undefined, scaling?: Scaling | null):
 }
 
 /** Human-readable wire-break / diagnostic status of an AI tag. */
-export function wireBreakStatus(tag: LiveTag | undefined, diagnostics?: Diagnostics | null): { label: string; tone: 'good' | 'bad' | 'stale' | 'muted' } {
+export function wireBreakStatus(tag: LiveTag | undefined, diagnostics?: Diagnostics | null): { label: string; tone: 'good' | 'uncertain' | 'bad' | 'stale' | 'muted' } {
   if (!diagnostics || diagnostics.kind !== '4-20mA') return { label: 'No loop diagnostics', tone: 'muted' };
   if (!tag) return { label: 'No data', tone: 'stale' };
   if (tag.qualityReason === 'wire_break') return { label: `WIRE BREAK (< ${diagnostics.wireBreakBelowMa} mA)`, tone: 'bad' };
-  if (tag.qualityReason === 'out_of_range') return { label: `OVER RANGE (> ${diagnostics.overRangeAboveMa} mA)`, tone: 'bad' };
+  if (tag.qualityReason === 'out_of_range') return { label: `OUT OF RANGE (> ${diagnostics.overRangeAboveMa} mA)`, tone: 'bad' };
+  if (tag.quality === 'UNCERTAIN' && tag.qualityReason === 'under_range') return { label: `UNDER RANGE (${diagnostics.wireBreakBelowMa}–4 mA, clamped)`, tone: 'uncertain' };
+  if (tag.quality === 'UNCERTAIN' && tag.qualityReason === 'over_range') return { label: `OVER RANGE (20–${diagnostics.overRangeAboveMa} mA, clamped)`, tone: 'uncertain' };
+  if (tag.quality === 'UNCERTAIN') return { label: `UNCERTAIN (${tag.qualityReason ?? 'range'})`, tone: 'uncertain' };
   if (tag.quality === 'BAD') return { label: `BAD (${tag.qualityReason ?? 'error'})`, tone: 'bad' };
   if (tag.quality === 'STALE') return { label: `STALE (${tag.qualityReason ?? 'stale'})`, tone: 'stale' };
   return { label: 'Loop OK (4–20 mA)', tone: 'good' };
