@@ -89,6 +89,10 @@ class LiveRuntime:
         self.out_of_order = 0
         self.listeners: list[Callable[[Key, list[dict[str, Any]]], None]] = []
 
+    def db(self) -> Any:
+        """The engine database (the simulator reads a project's template from it)."""
+        return self._db_getter()
+
     # ── config ──────────────────────────────────────────────────────────────
     def config(self, key: Key) -> ProjectConfig:
         with self._lock:

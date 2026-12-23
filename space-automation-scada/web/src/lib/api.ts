@@ -3,7 +3,7 @@ import { API_PREFIX, ENGINE_URL } from './config';
 import type {
   Alarm, AlarmEventsResponse, AlarmRule, AlarmRuleInput, AlarmsResponse, EngineHealth, HistoryResponse, LiveSnapshot, Me, MemberRole,
   MembersResponse, PlcDevice, PlcTag, Project, ProjectMember, ReportQuery, RunHoursResponse, ShiftReport, SimulatorFaults,
-  TrendsResponse,
+  TrendsResponse, VidcDemoResult,
 } from './types';
 
 export class ApiError extends Error {
@@ -89,6 +89,8 @@ export class EngineApi {
   updateTag = (pid: string, tagId: string, body: Record<string, unknown>) =>
     this.request<PlcTag>('PUT', `${API_PREFIX}/projects/${enc(pid)}/plc-tags/${enc(tagId)}`, body);
 
+  /** Phase 3A: build (or complete) the caller's VIDC Lift Irrigation Pump House project. Idempotent. */
+  createVidcDemo = () => this.request<VidcDemoResult>('POST', `${API_PREFIX}/projects/vidc-demo`);
   startSimulator = (pid: string) =>
     this.request<{ running: boolean }>('POST', `${API_PREFIX}/projects/${enc(pid)}/simulator/start`);
   stopSimulator = (pid: string) =>

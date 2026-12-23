@@ -137,6 +137,38 @@ Plant logic:
 - P-03 is the standby pump; it runs while a duty pump is tripped.
 - With faults enabled (the default; `--no-faults` turns them off), P-02 trips for 25 s every 3 min of plant time.
 
+## VIDC Lift Irrigation Pump House (`mock_plc --vidc`, Phase 3A)
+
+`--vidc` turns the virtual PLC into the four PLCs of the VIDC template (`vidc-pump-house-v1`, contract §3H) on **one port**, told apart by Modbus unit id:
+
+| Unit | Device | Serves |
+|---|---|---|
+| 1 | `VIDC-PLC-1` | coils 0–4, DI 0–30 (pumps, MBFVs, lube), 4–20 mA AI 0–7 (sump, header pressure / flow, motor currents, OHT) |
+| 2 | `VIDC-HT-LT` | DI 0–15 (VCBs, 2-of-3 interlock, APFC earth fault, LT ACB), float32 ABCD multifunction meter at IR 0–11, APFC stages uint16 at 12, 4–20 mA LT voltage / current at 13–14 |
+| 3 | `VIDC-TEMP` | int16 PT100 IR 0–23 (°C × 10), thrust oil low DI 0–3 |
+| 4 | `VIDC-DCDB` | 4–20 mA DC bus voltage / load current / earth leakage IR 0–2, DI 0–4 (charger AC fail, charger fail, earth fault, DC fail) |
+
+Holding registers mirror the input registers. An unknown unit id gets exception 0x0B; a table a device does not have (for example coils on unit 2) gets exception 02; writes get exception 01 on every unit. Values come from `scada_gateway/vidc_plant.py`, a byte-identical copy of the engine's VIDC simulator model.
+
+Run it end to end (engine and web as in steps 2–3 above, but click **Create VIDC Pump House** instead of the demo):
+
+```powershell
+cd space-automation-scada\desktop
+.venv\Scripts\python -m scada_gateway.mock_plc --host 127.0.0.1 --port 5020 --vidc
+# fault scenarios (repeatable): --vidc-scenario power_cap  --vidc-scenario winding_overtemp  --vidc-scenario dc_undervoltage ...
+```
+
+Then create a gateway token for the VIDC project (step 4) and start the gateway with the template's PLC address mapped to the virtual PLC:
+
+```powershell
+$env:SCADA_PROJECT_ID = "<VIDC project id>"
+$env:SCADA_GATEWAY_TOKEN = "<sgw_... token>"
+$env:SCADA_PLC_ADDRESS_MAP = "192.168.10.20:502=127.0.0.1:5020"   # all four VIDC PLCs -> the virtual PLC (unit ids 1-4)
+.venv\Scripts\python -m scada_gateway
+```
+
+All 105 tags arrive GOOD with `simulation: false`; the **Electrical & Health** tab shows the HT single-line diagram, power against the 2.15 MW cap, the PT100 matrix, DCDB and lube status. Scenario names: `power_cap`, `low_pf`, `capacitor_earth_fault`, `vcb_trip`, `trip_circuit_unhealthy`, `interlock_violation`, `winding_overtemp`, `bearing_overtemp`, `thrust_oil_low`, `lube_no_flow`, `booster_trip`, `filter_high_dp`, `oht_low`, `dc_undervoltage`, `dc_overvoltage`, `dc_earth_fault`, `charger_fail`, `mbfv_torque_trip`.
+
 ## Security
 
 - **Read-only Modbus.** `ReadOnlyModbusClient` exposes only `read(table, start, count)` for FC 01/02/03/04; `assert_read_only` rejects any other function code. The pymodbus client is private to it, so no code path can issue FC 05/06/15/16. `tests/test_modbus_map.py` and `tests/test_poller.py` check this.
@@ -162,6 +194,7 @@ cd space-automation-scada\desktop
 | `test_profile_config.py` | Engine and local profiles, address map, settings, token hygiene |
 | `test_gateway_e2e.py` | A real engine (uvicorn and mongomock on an ephemeral port), end to end: `simulation: false`, 4–20 mA scaling, wire break, the WebSocket broadcast, comm loss, a project-bound gateway token (created, used, revoked → 401) and a refused user JWT, engine outage and local-config fallback |
 | `test_hardening.py` | Short / malformed PLC replies → `read_error` without crashing; one PLC's poller exception isolated as `comm_error`; cycle errors survived with backoff; user JWTs refused at start-up (also via the CLI) |
+| `test_vidc_mock_plc.py` | Phase 3A `--vidc`: parity with the engine model, per-unit images and exceptions (0x0B / 02 / 01), scenarios, CLI, real TCP reads with typed decoding, and end to end: `vidc-demo` project → gateway with the address map → 4 PLCs, 105 GOOD readings, `simulation: false`, no writes |
 
 ## Later: PySide6 desktop client
 

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { EngineApi } from '../lib/api';
 import type { ReportMode, ReportQuery, RunHoursResponse, Severity, ShiftReport } from '../lib/types';
+import { pumpLabel } from '../lib/vidc';
 
 export const REPORT_TIMEZONE = 'Asia/Kolkata';
 const SEVERITIES: Severity[] = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
@@ -59,6 +60,12 @@ export function fmtReportTime(iso: string | null | undefined, timeZone: string):
   } catch {
     return d.toLocaleString();
   }
+}
+
+/** "P-01" with the run-feedback alias beside it (VIDC.P01.Run, PH01.P02.Run, ...); the plain alias otherwise. */
+function PumpName({ name }: { name: string }) {
+  const label = pumpLabel(name);
+  return label ? <><b>{label}</b> <span className="muted small">{name}</span></> : <>{name}</>;
 }
 
 function hours(v: number | null | undefined): string {
@@ -180,8 +187,8 @@ export function ReportsView({ api, projectId, timezone = REPORT_TIMEZONE, now = 
               {runHours.pumps.map((p, i) => {
                 const share = periodTotal > 0 ? ((p.periodRunSeconds ?? 0) / periodTotal) * 100 : 0;
                 return share > 0 ? (
-                  <div key={p.tagId} className={`duty-seg duty-${i % 6}`} style={{ width: `${share}%` }} title={`${p.name}: ${share.toFixed(1)}%`}>
-                    {share >= 12 ? `${p.name} ${share.toFixed(0)}%` : ''}
+                  <div key={p.tagId} className={`duty-seg duty-${i % 6}`} style={{ width: `${share}%` }} title={`${pumpLabel(p.name) ?? p.name}: ${share.toFixed(1)}%`}>
+                    {share >= 12 ? `${pumpLabel(p.name) ?? p.name} ${share.toFixed(0)}%` : ''}
                   </div>
                 ) : null;
               })}
@@ -194,7 +201,7 @@ export function ReportsView({ api, projectId, timezone = REPORT_TIMEZONE, now = 
               <tbody>
                 {runHours.pumps.map((p) => (
                   <tr key={p.tagId} data-testid={`pump-row-${p.name}`}>
-                    <td>{p.name}{p.description ? <div className="muted small">{p.description}</div> : null}</td>
+                    <td><PumpName name={p.name} />{p.description ? <div className="muted small">{p.description}</div> : null}</td>
                     <td><span className={`run-state run-${p.liveState.toLowerCase()}`}>{p.liveState}</span></td>
                     <td>{hours(p.periodRunHours)}</td>
                     <td>{p.periodStarts ?? '—'}</td>
@@ -287,7 +294,7 @@ export function ReportsView({ api, projectId, timezone = REPORT_TIMEZONE, now = 
                 <tbody>
                   {report.pumpRunHours.map((p) => (
                     <tr key={p.tagId}>
-                      <td>{p.name}</td><td>{hours(p.periodRunHours)}</td><td>{p.periodStarts}</td><td>{hours(p.totalRunHours)}</td><td>{p.totalStarts}</td>
+                      <td><PumpName name={p.name} /></td><td>{hours(p.periodRunHours)}</td><td>{p.periodStarts}</td><td>{hours(p.totalRunHours)}</td><td>{p.totalStarts}</td>
                       <td><span className={`run-state run-${p.liveState.toLowerCase()}`}>{p.liveState}</span></td>
                     </tr>
                   ))}

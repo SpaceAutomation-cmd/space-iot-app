@@ -19,6 +19,17 @@ register tables. `--typed-demo` (or typed_demo=True) adds an energy meter and a 
   10..11  float32  MFM power factor, CDAB (word swapped)
   12..13  uint32   MFM energy counter, kWh, ABCD
   14      bits     status word: bit 0 panel healthy, bit 3 door open
+
+VIDC lift irrigation pump house (Phase 3A): `--vidc` serves the four VIDC devices of the engine's
+"vidc-pump-house-v1" template on ONE port, one process image per Modbus unit id:
+  unit 1  VIDC-PLC-1  DI 0-30, coils 0-4, AI 0-7 (4-20 mA counts)
+  unit 2  VIDC-HT-LT  DI 0-15, AI 0-11 float32 MFM (ABCD), AI 12 uint16 APFC stages, AI 13-14 4-20 mA
+  unit 3  VIDC-TEMP   DI 0-3, AI 0-23 int16 PT100 (0.1 degC per count)
+  unit 4  VIDC-DCDB   DI 0-4, AI 0-2 (4-20 mA counts)
+Another unit id answers exception 0B (gateway target device failed to respond). Values come from
+vidc_plant.VidcPlant (the same model as the engine's VIDC simulator); `--vidc-scenario` injects faults.
+
+    python -m scada_gateway.mock_plc --host 127.0.0.1 --port 5020 --vidc
 """
 from __future__ import annotations
 
@@ -31,6 +42,8 @@ from collections import Counter
 from typing import Callable, Iterable
 
 from .plant import AI_BY_NAME, PumpHousePlant
+from .vidc_plant import DEVICES as VIDC_DEVICES, PHASE_S, SCENARIOS as VIDC_SCENARIOS, TAGS as VIDC_TAGS, VidcPlant, \
+    device_ranges, register_type, scaling_of, to_raw
 
 log = logging.getLogger("scada_gateway.mock_plc")
 IMAGE_SIZE = 16   # addresses 0..15 exist in every table; the Pump House uses DI 0-9, DO 0-4, AI 0-5
@@ -152,7 +165,7 @@ class MockPlc:
                 pdu = await reader.readexactly(length - 1)
                 if self.unit_id is not None and unit != self.unit_id:
                     continue   # a real PLC on its own IP simply ignores other unit ids
-                reply = self.respond(pdu)
+                reply = self.respond_unit(pdu, unit)
                 writer.write(struct.pack(">HHHB", tid, 0, len(reply) + 1, unit) + reply)
                 await writer.drain()
         except (asyncio.IncompleteReadError, ConnectionError):
@@ -162,7 +175,15 @@ class MockPlc:
             writer.close()
 
     # ── protocol (pure) ──────────────────────────────────────────────────────
+    def respond_unit(self, pdu: bytes, unit: int) -> bytes:
+        """The reply for one unit id (a single-image PLC answers every unit it accepts the same way)."""
+        return self.respond(pdu)
+
     def respond(self, pdu: bytes) -> bytes:
+        return self.answer(pdu, self.coils, self.discrete_inputs, self.input_registers, self.holding_registers)
+
+    def answer(self, pdu: bytes, coils: list[bool], discrete_inputs: list[bool], input_registers: list[int],
+               holding_registers: list[int]) -> bytes:
         fc = pdu[0]
         self.function_codes[fc] += 1
         if fc not in (1, 2, 3, 4):
@@ -175,7 +196,7 @@ class MockPlc:
         if fc in (1, 2):
             if not 1 <= qty <= 2000:
                 return bytes([fc | 0x80, 0x03])
-            table = self.coils if fc == 1 else self.discrete_inputs
+            table = coils if fc == 1 else discrete_inputs
             if start + qty > len(table):
                 return bytes([fc | 0x80, 0x02])
             bits = table[start:start + qty]
@@ -186,10 +207,71 @@ class MockPlc:
             return bytes([fc, len(data)]) + bytes(data)
         if not 1 <= qty <= 125:
             return bytes([fc | 0x80, 0x03])
-        regs = self.holding_registers if fc == 3 else self.input_registers
+        regs = holding_registers if fc == 3 else input_registers
         if start + qty > len(regs):
             return bytes([fc | 0x80, 0x02])
         return bytes([fc, 2 * qty]) + struct.pack(f">{qty}H", *regs[start:start + qty])
+
+
+class UnitImage:
+    """The process image of one Modbus unit (one VIDC device)."""
+
+    def __init__(self, sizes: dict[str, int]):
+        self.coils = [False] * sizes["do"]           # a table the device does not have is empty: exception 02
+        self.discrete_inputs = [False] * sizes["di"]
+        self.input_registers = [0] * sizes["ai"]
+        self.holding_registers = [0] * sizes["ai"]
+
+
+class VidcMockPlc(MockPlc):
+    """Virtual VIDC pump house: unit ids 1..4 = VIDC-PLC-1 / VIDC-HT-LT / VIDC-TEMP / VIDC-DCDB (read-only)."""
+
+    def __init__(self, plant: VidcPlant | None = None, host: str = "127.0.0.1", port: int = 5020, tick_s: float = 1.0,
+                 scenarios: Iterable[str] = ()):
+        self.plant = plant or VidcPlant(t0=PHASE_S)      # steady state, 3 duty pumps running
+        if scenarios:
+            self.plant.set_scenarios(set(scenarios))
+        self.host, self.port, self.tick_s = host, port, tick_s
+        self.unit_id = None
+        self.function_codes: Counter[int] = Counter()
+        self.write_attempts = 0
+        self.unknown_unit_requests = 0
+        self.units = {d["unitId"]: d["key"] for d in VIDC_DEVICES}
+        self.images = {u: UnitImage({a: r["count"] for a, r in device_ranges(k).items()}) for u, k in self.units.items()}
+        self.extra_registers = {}
+        self._server = None
+        self._ticker = None
+        self._writers = set()
+        self.refresh_image()
+
+    def image(self, device_key: str) -> UnitImage:
+        return self.images[next(u for u, k in self.units.items() if k == device_key)]
+
+    def refresh_image(self) -> None:
+        values = self.plant.values()
+        for t in VIDC_TAGS:
+            img, v, a = self.image(t["device"]), values[t["alias"]], t["address"]
+            if t["area"] == "di":
+                img.discrete_inputs[a] = bool(v)
+            elif t["area"] == "do":
+                img.coils[a] = bool(v)
+            elif t["kind"] == "float32":
+                img.input_registers[a], img.input_registers[a + 1] = encode_32bit(float(v), "float32", "ABCD")
+            else:
+                img.input_registers[a] = to_raw(v, scaling_of(t), register_type(t)) & 0xFFFF   # int16: two's complement
+        for img in self.images.values():
+            img.holding_registers[:] = img.input_registers   # mirrored: profiles with aiRegister="holding" read FC 03
+
+    def respond_unit(self, pdu: bytes, unit: int) -> bytes:
+        img = self.images.get(unit)
+        if img is None:
+            self.function_codes[pdu[0]] += 1
+            self.unknown_unit_requests += 1
+            return bytes([pdu[0] | 0x80, 0x0B])           # gateway target device failed to respond
+        return self.answer(pdu, img.coils, img.discrete_inputs, img.input_registers, img.holding_registers)
+
+    def respond(self, pdu: bytes) -> bytes:
+        return self.respond_unit(pdu, 1)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -205,15 +287,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="hold this 4-20 mA loop at 1.5 mA (repeatable), e.g. --wire-break flow")
     p.add_argument("--typed-demo", action="store_true",
                    help="also serve int16 / float32 / uint32 / bit demo registers at 6..14 (energy meter, status word)")
+    p.add_argument("--vidc", action="store_true",
+                   help="serve the VIDC lift irrigation pump house instead (unit ids 1..4: PLC-1, HT-LT, TEMP, DCDB)")
+    p.add_argument("--vidc-scenario", action="append", default=[], choices=sorted(VIDC_SCENARIOS),
+                   help="with --vidc: inject a VIDC fault scenario (repeatable), e.g. --vidc-scenario power_cap")
     return p.parse_args(argv)
 
 
 async def _run(args: argparse.Namespace, status: Callable[[MockPlc], None]) -> None:
-    plc = MockPlc(PumpHousePlant(seed=args.seed, faults=not args.no_faults, wire_break=set(args.wire_break)),
-                  host=args.host, port=args.port, tick_s=args.tick_ms / 1000, unit_id=args.unit_id,
-                  typed_demo=args.typed_demo)
+    if args.vidc:
+        plc: MockPlc = VidcMockPlc(host=args.host, port=args.port, tick_s=args.tick_ms / 1000, scenarios=args.vidc_scenario)
+        status = _vidc_status
+    else:
+        plc = MockPlc(PumpHousePlant(seed=args.seed, faults=not args.no_faults, wire_break=set(args.wire_break)),
+                      host=args.host, port=args.port, tick_s=args.tick_ms / 1000, unit_id=args.unit_id,
+                      typed_demo=args.typed_demo)
     port = await plc.start()
-    log.info("SpaceIoT virtual Pump House PLC on modbus://%s:%d (read-only: FC 01/02/03/04)", args.host, port)
+    log.info("SpaceIoT virtual %s PLC on modbus://%s:%d (read-only: FC 01/02/03/04)",
+             "VIDC pump house (unit ids 1-4)" if args.vidc else "Pump House", args.host, port)
     try:
         while True:
             await asyncio.sleep(10)
@@ -228,6 +319,15 @@ def _status(plc: MockPlc) -> None:
              p.level, "".join("R" if r else "-" for r in p.run), "".join("F" if f else "-" for f in p.fault),
              "/".join("open" if v.open_limit else "closed" if v.closed_limit else "travel" for v in p.valves),
              sum(plc.function_codes.values()), plc.write_attempts)
+
+
+def _vidc_status(plc: MockPlc) -> None:
+    p = plc.plant
+    v = p.values()
+    log.info("VIDC pumps %s | %.3f MW (cap 2.15) | PF %.3f | DC %.1f V | scenarios %s | requests %d | write attempts refused %d",
+             "".join("R" if v[f"VIDC.P0{n}.Run"] else "F" if v[f"VIDC.P0{n}.Fault"] else "-" for n in (1, 2, 3, 4)),
+             v["VIDC.HT.ActivePower"], v["VIDC.HT.PowerFactor"], v["VIDC.DCDB.BusVoltage"],
+             ",".join(sorted(p.scenarios)) or "none", sum(plc.function_codes.values()), plc.write_attempts)
 
 
 def main(argv: list[str] | None = None) -> int:

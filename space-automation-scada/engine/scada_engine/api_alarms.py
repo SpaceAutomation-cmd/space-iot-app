@@ -166,7 +166,7 @@ def delete_alarm_rule(project_id: str, rule_id: str, request: Request, user: Cur
 
 class TemplateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    template: Literal["pump-house"] = "pump-house"
+    template: Literal["pump-house", "vidc-pump-house-v1"] = "pump-house"
 
 
 @alarms.post("/projects/{project_id}/alarm-rules/defaults")
@@ -175,6 +175,12 @@ def apply_rule_template(project_id: str, request: Request, body: TemplateIn = Bo
     """Idempotent: creates the template's rules that the project does not have yet (matched by ruleKey,
     tags matched by alias). Existing rules are left untouched, even if an engineer edited them."""
     _, _, key = _project(db, user, project_id, "engineer")
+    return apply_template(request, key, user.id, body.template)
+
+
+def apply_template(request: Request, key: tuple[str, str], user_id: str, template: str) -> dict[str, Any]:
+    """Create the template's missing rules for a project (shared by POST .../alarm-rules/defaults and
+    POST /projects/vidc-demo)."""
     engine = _engine(request)
     owner, pid = ObjectId(key[0]), ObjectId(key[1])
     cfg = _runtime(request).config(key)
@@ -182,7 +188,7 @@ def apply_rule_template(project_id: str, request: Request, body: TemplateIn = Bo
     existing = {r.get("ruleKey") for r in _db_call(engine.repo.list_rules, owner, pid)}
     created, kept, skipped = [], [], []
     now = datetime.now(timezone.utc)
-    for spec in TEMPLATES[body.template]:
+    for spec in TEMPLATES[template]:
         if spec["ruleKey"] in existing:
             kept.append(spec["ruleKey"])
             continue
@@ -197,7 +203,7 @@ def apply_rule_template(project_id: str, request: Request, body: TemplateIn = Bo
             fields["tagId"] = tag
         rule = AlarmRuleIn.model_validate(fields)
         doc = {"_id": ObjectId(), "owner": owner, "projectId": pid, **_store_rule(request, key, rule),
-               "createdBy": user.id, "createdAt": now, "updatedAt": now}
+               "createdBy": user_id, "createdAt": now, "updatedAt": now}
         try:
             _db_call(engine.repo.insert_rule, doc)
         except DuplicateKeyError:
@@ -205,7 +211,7 @@ def apply_rule_template(project_id: str, request: Request, body: TemplateIn = Bo
             continue
         created.append(spec["ruleKey"])
     engine.invalidate_rules(key)
-    return {"template": body.template, "created": created, "existing": kept, "skipped": skipped}
+    return {"template": template, "created": created, "existing": kept, "skipped": skipped}
 
 
 # ─── Alarms and events ───────────────────────────────────────────────────────

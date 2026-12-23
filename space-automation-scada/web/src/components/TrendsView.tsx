@@ -1,8 +1,8 @@
-// Phase 2B Trends tab: pick up to 6 tags (chips or Pump House presets), a range (15 min .. 7 days),
+// Phase 2B Trends tab: pick up to 6 tags (chips or presets: Pump House, or VIDC since Phase 3A), a range (15 min .. 7 days),
 // refresh by hand or every 30 s, and read the downsampled history of GET /projects/{id}/trends.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { EngineApi } from '../lib/api';
-import { formatBucketSize, MAX_TREND_SERIES, rangeWindow, SERIES_COLORS, TREND_PRESETS, TREND_RANGES, type TrendRange } from '../lib/trends';
+import { formatBucketSize, MAX_TREND_SERIES, presetsFor, rangeWindow, SERIES_COLORS, TREND_RANGES, type TrendRange } from '../lib/trends';
 import type { PlcTag, TrendsResponse } from '../lib/types';
 import { MultiTrendChart } from './MultiTrendChart';
 
@@ -18,7 +18,7 @@ interface Props {
 export const AUTO_REFRESH_MS = 30_000;
 
 function defaultSelection(registry: Record<string, PlcTag>): string[] {
-  const preset = TREND_PRESETS[0].aliases.filter((a) => registry[a]);
+  const preset = presetsFor(registry)[0].aliases.filter((a) => registry[a]);
   if (preset.length) return preset;
   return Object.values(registry).filter((t) => t.dataType === 'number').map((t) => t.alias).sort().slice(0, 2);
 }
@@ -26,6 +26,7 @@ function defaultSelection(registry: Record<string, PlcTag>): string[] {
 export function TrendsView({ api, projectId, registry, initialAliases, autoRefreshMs = AUTO_REFRESH_MS, now = Date.now }: Props) {
   const tags = useMemo(() => Object.values(registry).sort((a, b) => (a.dataType === b.dataType ? a.alias.localeCompare(b.alias) : a.dataType === 'number' ? -1 : 1)), [registry]);
   const [selected, setSelected] = useState<string[]>(() => (initialAliases ?? defaultSelection(registry)).filter((a) => registry[a]).slice(0, MAX_TREND_SERIES));
+  const presets = useMemo(() => presetsFor(registry), [registry]);
   const [range, setRange] = useState<TrendRange>('1h');
   const [auto, setAuto] = useState(false);
   const [data, setData] = useState<TrendsResponse | null>(null);
@@ -87,7 +88,7 @@ export function TrendsView({ api, projectId, registry, initialAliases, autoRefre
           Auto-refresh ({Math.round(autoRefreshMs / 1000)} s)
         </label>
         <div className="grow" />
-        {TREND_PRESETS.map((p) => {
+        {presets.map((p) => {
           const usable = p.aliases.filter((a) => registry[a]);
           return (
             <button key={p.key} className="btn btn-ghost" disabled={!usable.length} onClick={() => setSelected(usable.slice(0, MAX_TREND_SERIES))}

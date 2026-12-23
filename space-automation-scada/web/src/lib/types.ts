@@ -99,6 +99,8 @@ export interface Project {
   role?: ProjectRole;
   shared?: boolean;
   memberCount?: number;
+  /** Phase 3A: the template the project was built from (metadata.template), e.g. 'vidc-pump-house-v1'. */
+  template?: string | null;
 }
 
 export interface ProjectMember {
@@ -270,6 +272,18 @@ export interface AlarmRule {
 export interface SimulatorFaults {
   wireBreak: string[];
   commLoss: string[];
+  /** Phase 3A: VIDC process fault scenarios (VIDC projects only; present while any is set). */
+  scenarios?: string[];
+}
+
+/** POST /projects/vidc-demo (Phase 3A). */
+export interface VidcDemoResult {
+  project: Project;
+  created: boolean;
+  template: string;
+  devices: (PlcDevice & { tagCount: number; templateDevice: string })[];
+  tags: { created: number; existing: number; skipped: number; templateTags: number };
+  alarmRules: { template: string; created: string[]; existing: string[]; skipped: string[] };
 }
 
 /** WebSocket server messages (§3A "WebSocket stream", §3D alarm messages). */

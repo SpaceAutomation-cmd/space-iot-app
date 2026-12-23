@@ -342,3 +342,70 @@ select { background: var(--panel-2); border: 1px solid var(--line); border-radiu
 .report-preview h3 { font-size: 13px; margin: 14px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
 .alarm-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .alarm-badges .badge { margin-left: 0; padding: 2px 8px; border-radius: 4px; }
+
+/* ─── Phase 3A: VIDC Electrical & Health ─── */
+.vidc-view { display: flex; flex-direction: column; gap: 12px; }
+.vidc-top { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 12px; }
+.vidc-bottom { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 12px; }
+@media (max-width: 1000px) { .vidc-top, .vidc-bottom { grid-template-columns: 1fr; } }
+.sld { width: 100%; height: auto; background: #0a1120; border: 1px solid var(--line); border-radius: 8px; margin-top: 8px; }
+.sld-line { stroke-width: 3; fill: none; }
+.sld-bus { stroke-width: 7; stroke-linecap: round; }
+.sld-live { stroke: #f59e0b; }
+.sld-dead { stroke: #334155; }
+.sld-vcb { stroke: #cbd5e1; stroke-width: 1.5; }
+.sld-vcb-closed { fill: #dc2626; }          /* switchgear practice: red = closed (ON), green = open (OFF) */
+.sld-vcb-open { fill: #16a34a; }
+.sld-vcb-tripped { fill: #f59e0b; animation: blink 1s steps(2) infinite; }
+.sld-vcb-unknown { fill: #475569; }
+.sld-vcb-text { fill: #fff; font-size: 10px; font-weight: 800; pointer-events: none; }
+.sld-label { fill: var(--muted); font-size: 11px; font-weight: 700; }
+.sld-state { font-size: 10px; font-weight: 800; letter-spacing: 0.06em; }
+.sld-state-closed { fill: #fca5a5; } .sld-state-open { fill: #86efac; } .sld-state-tripped { fill: #fcd34d; } .sld-state-unknown { fill: var(--muted); }
+.sld-motor { stroke-width: 2.5; fill: #0f172a; }
+.sld-motor-running { stroke: #22c55e; fill: rgba(34, 197, 94, 0.15); }
+.sld-motor-stopped { stroke: #64748b; }
+.sld-motor-fault { stroke: #ef4444; fill: rgba(239, 68, 68, 0.2); animation: blink 1s steps(2) infinite; }
+.sld-motor-unknown { stroke: #475569; stroke-dasharray: 4 3; }
+.sld-motor-text { fill: var(--text); font-size: 14px; font-weight: 800; }
+.sld-legend { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 8px; }
+.sld-key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: middle; }
+.interlock-badge { font-size: 11px; font-weight: 800; letter-spacing: 0.06em; padding: 3px 9px; border-radius: 4px; border: 1px solid; }
+.interlock-ok { color: #86efac; border-color: #166534; background: rgba(34, 197, 94, 0.12); }
+.interlock-bad { color: #fecaca; border-color: #b91c1c; background: rgba(239, 68, 68, 0.22); animation: blink 1s steps(2) infinite; }
+.interlock-unknown { color: var(--muted); border-color: var(--line); }
+.text-bad { color: #fca5a5; }
+.power-card { display: flex; flex-direction: column; gap: 8px; }
+.power-big { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.power-mw { font-size: 34px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.power-tag { font-size: 11px; font-weight: 800; letter-spacing: 0.06em; padding: 2px 7px; border-radius: 4px; border: 1px solid var(--line); }
+.power-ok { color: #86efac; } .power-near { color: #fcd34d; } .power-over { color: #fca5a5; } .power-unknown { color: var(--muted); }
+.cap-bar { position: relative; height: 18px; border: 1px solid var(--line); border-radius: 5px; background: #0a1120; overflow: visible; }
+.cap-fill { height: 100%; border-radius: 4px 0 0 4px; transition: width 0.4s ease; }
+.power-bg-ok { background: #16a34a; } .power-bg-near { background: #d97706; } .power-bg-over { background: #dc2626; } .power-bg-unknown { background: #334155; }
+.cap-marker { position: absolute; top: -4px; bottom: -4px; width: 2px; background: #f8fafc; box-shadow: 0 0 0 1px #0b1220; }
+.power-kv th { width: 40%; }
+.pf-ok { color: #86efac; } .pf-below-target { color: #fcd34d; } .pf-low { color: #fca5a5; font-weight: 800; }
+.annun { display: inline-flex; align-items: center; justify-content: center; text-align: center; min-height: 38px; padding: 4px 8px;
+  font-size: 11px; font-weight: 800; letter-spacing: 0.05em; border-radius: 5px; border: 1px solid var(--line); }
+.annun-off { color: #475569; background: #0b1324; }
+.annun-unknown { color: var(--muted); border-style: dashed; }
+.annun-on.annun-high { color: #fff7ed; background: #c2410c; border-color: #fb923c; animation: blink 1s steps(2) infinite; }
+.annun-on.annun-critical { color: #fff; background: #b91c1c; border-color: #fca5a5; animation: blink 1s steps(2) infinite; }
+.annun-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px; margin-top: 10px; }
+.dc-readings { display: flex; flex-wrap: wrap; gap: 24px; margin-top: 8px; }
+.dc-big { font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.dc-normal { color: #86efac; } .dc-under { color: #fca5a5; } .dc-over { color: #fcd34d; } .dc-unknown { color: var(--muted); }
+.pt100 td.temp { font-variant-numeric: tabular-nums; text-align: right; }
+.temp-normal { color: var(--text); }
+.temp-high { color: #1c1300; background: rgba(245, 158, 11, 0.85); font-weight: 800; }
+.temp-trip { color: #fff; background: rgba(220, 38, 38, 0.9); font-weight: 800; animation: blink 1s steps(2) infinite; }
+.temp-unknown { color: var(--muted); }
+.lube-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; margin-top: 8px; }
+.lube-item { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; border-left-width: 4px; }
+.lube-value { font-weight: 800; font-size: 14px; margin-top: 2px; }
+.lube-ok { border-left-color: #22c55e; } .lube-warn { border-left-color: #f59e0b; } .lube-bad { border-left-color: #ef4444; background: rgba(239, 68, 68, 0.1); }
+.lube-idle { border-left-color: #475569; }
+@media (prefers-reduced-motion: reduce) {
+  .sld-vcb-tripped, .sld-motor-fault, .interlock-bad, .annun-on, .temp-trip { animation: none; }
+}

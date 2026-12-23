@@ -63,6 +63,16 @@ Default alarm rules:
 
 Every AI tag has 4–20 mA diagnostics: below 3.6 mA is a wire break, above 21 mA is over range (both BAD).
 
+### VIDC Lift Irrigation Pump House (Phase 3A)
+
+**Create VIDC Pump House** calls `POST /projects/vidc-demo` (contract §3H): one call builds the 4-PLC, 105-tag project and its 104 alarm rules (safe to repeat), selects it and opens **Electrical & Health**:
+- **HT single-line diagram (6.6 kV):** INC-01, bus coupler BC-01 and INC-02 VCBs (red closed, green open, amber tripped), bus sections A / B lit when energised, the 2-of-3 interlock badge, trip-circuit / spring status and the four motor feeders P-01..P-04;
+- **Power & APFC:** total MW on a bar against the 2.15 MW tender cap (amber near cap from 95 %, red above), PF against 0.98 (alarm below 0.95), kV, A, Hz, MWh, APFC stages and the capacitor earth-fault annunciator;
+- **PT100 matrix:** winding R/Y/B, motor DE / NDE and pump thrust bearing per pump; amber at HIGH (winding 110 °C, bearings 75 °C), red at TRIP (130 °C / 90 °C), thrust oil low;
+- **110 V DCDB** annunciators (UV < 100 V, OV > 125 V, charger AC fail, charger fail, earth fault, DC fail), **415 V LT** ACB, and the **lube & cooling** strip (boosters, flow, filter DP, OHT).
+
+For other projects the tab explains how to create the VIDC project. Trends offers VIDC presets (**Total MW & Power Factor**, **Motor PT100 Temperatures**, **Sump Level, Pressure & Flow**, **110 V DC Bus**) for a VIDC project; Reports labels run-hour pumps P-01..P-04.
+
 ## Security
 
 - **WebSocket auth uses the first message only:** `{"type":"auth","token":"…"}` is sent after the socket opens. The token never appears in the stream URL; the client refuses a URL that has a query string.

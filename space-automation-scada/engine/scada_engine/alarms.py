@@ -826,4 +826,7 @@ PUMP_HOUSE_RULES: tuple[dict[str, Any], ...] = (
     {"ruleKey": "ph01.plc.commloss", "alias": "PH01.Sump.Level", "type": "COMM_LOSS", "severity": "CRITICAL",
      "message": "PH-01 PLC-1 communication lost"},
 )
-TEMPLATES = {"pump-house": PUMP_HOUSE_RULES}
+# Phase 3A: the VIDC lift irrigation pump house rules (vidc_template.py).
+from .vidc_template import TEMPLATE_KEY as VIDC_TEMPLATE_KEY, VIDC_RULES  # noqa: E402
+
+TEMPLATES = {"pump-house": PUMP_HOUSE_RULES, VIDC_TEMPLATE_KEY: VIDC_RULES}

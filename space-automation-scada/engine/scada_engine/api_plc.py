@@ -43,6 +43,7 @@ from .plc import (AREAS, DEFAULT_ENCODING, MAX_DEVICES_PER_PROJECT, MAX_TAGS_PER
 from .scope import NotFound, TenantScope, role_allows
 from .run_hours import is_run_tag
 from .simulator import SimulatorLimit, SimulatorManager
+from .vidc_plant import SCENARIOS as VIDC_SCENARIOS, TEMPLATE_KEY as VIDC_TEMPLATE
 
 plc = APIRouter(prefix=API_PREFIX, tags=["plc"])
 MAX_INGEST_BYTES = 1024 * 1024
@@ -617,6 +618,8 @@ class SimulatorFaultsIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     wireBreak: list[str] = Field(default_factory=list, max_length=512, description="AI tag ids to hold at a wire-break current")
     commLoss: list[str] = Field(default_factory=list, max_length=64, description="PLC device ids to report as comm_error")
+    scenarios: list[str] = Field(default_factory=list, max_length=32,
+                                 description="Phase 3A: VIDC process fault scenarios (VIDC projects only), e.g. power_cap, dc_undervoltage")
 
 
 @plc.post("/projects/{project_id}/simulator/faults")
@@ -633,7 +636,13 @@ def set_simulator_faults(project_id: str, body: SimulatorFaultsIn, request: Requ
     for d in body.commLoss:
         if d not in cfg.devices:
             raise err(404, "DEVICE_NOT_FOUND", "PLC device not found in this project")
-    faults = _sim(request).set_faults(key, set(body.wireBreak), set(body.commLoss))
+    if body.scenarios:
+        unknown = sorted(set(body.scenarios) - set(VIDC_SCENARIOS))
+        if unknown:
+            raise err(422, "INVALID_FAULT", f"unknown VIDC scenario: {', '.join(unknown)}"[:200])
+        if _sim(request).template(key) != VIDC_TEMPLATE:
+            raise err(422, "INVALID_FAULT", "scenarios apply to VIDC projects (template vidc-pump-house-v1) only")
+    faults = _sim(request).set_faults(key, set(body.wireBreak), set(body.commLoss), set(body.scenarios))
     return {"projectId": key[1], "running": _sim(request).running(key), "faults": faults, "simulation": True}
 
 

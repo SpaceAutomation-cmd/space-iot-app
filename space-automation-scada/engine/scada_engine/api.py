@@ -88,6 +88,7 @@ CAPABILITIES = {
     "trends": True,              # Phase 2B: GET /projects/{id}/trends (downsampled multi-tag buckets)
     "runHours": True,            # Phase 2B: GET /projects/{id}/run-hours (pump run-hours and starts)
     "shiftReports": True,        # Phase 2B: GET /projects/{id}/reports/shift (JSON / CSV)
+    "vidcTemplate": True,        # Phase 3A: POST /projects/vidc-demo (VIDC lift irrigation pump house) + VIDC simulator
     "mqtt": False,               # the engine has no MQTT connection
 }
 
@@ -112,7 +113,8 @@ def capabilities(request: Request) -> dict[str, Any]:
                    "severities": ["CRITICAL", "HIGH", "MEDIUM", "LOW"], "states": ["ACTIVE_UNACK", "ACTIVE_ACK", "CLEARED_UNACK", "CLEARED"],
                    # PROJECT roles since Batch 2 (P1-7): owner covers the project owner and admin / super_admin.
                    "ruleManagerRoles": ["engineer", "owner"], "ackRoles": ["operator", "engineer", "owner"],
-                   "templates": ["pump-house"]},
+                   "templates": ["pump-house"]},  # unchanged for Phase 2A clients; VIDC is listed in projectTemplates
+        "projectTemplates": ["vidc-pump-house-v1"],
         "projectRoles": {"roles": ["viewer", "operator", "engineer", "owner"],
                          "members": f"{API_PREFIX}/projects/{{id}}/members", "memberManagers": ["owner"]},
         "quality": ["GOOD", "UNCERTAIN", "BAD", "STALE"],
@@ -140,7 +142,7 @@ def _out(doc: dict[str, Any], role: str = "owner", user_id: str | None = None) -
     return ProjectOut(id=str(doc["_id"]), name=doc["name"], description=doc.get("description"),
                       schemaVersion=doc["schemaVersion"], createdAt=doc["createdAt"], updatedAt=doc["updatedAt"],
                       role=role, shared=user_id is not None and str(doc.get("owner")) != user_id,
-                      memberCount=len(doc.get("members") or []))
+                      memberCount=len(doc.get("members") or []), template=(doc.get("metadata") or {}).get("template"))
 
 
 @api.get("/projects", response_model=list[ProjectOut])

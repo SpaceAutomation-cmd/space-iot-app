@@ -26,6 +26,7 @@ from .api_gateways import gateways
 from .api_members import members
 from .api_plc import plc
 from .api_reports import reports
+from .api_vidc import vidc
 from .config import Settings, load_settings
 from .db import OwnedDatabase, database_name
 from .gateways import GatewayCredentials, MongoGatewayStore
@@ -158,4 +159,5 @@ def create_app(settings: Settings | None = None, db: OwnedDatabase | None = None
     app.include_router(gateways)
     app.include_router(members)
     app.include_router(reports)
+    app.include_router(vidc)
     return app

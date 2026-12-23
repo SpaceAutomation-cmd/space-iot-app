@@ -119,6 +119,18 @@ The gateway is `../desktop/scada_gateway`. Contract: `../contracts/api/API_CONTR
 - **Report zone:** `SCADA_REPORT_TIMEZONE` (default `Asia/Kolkata`). No `tzdata` dependency: a fixed-offset table covers common zones when the system has no zone database.
 - Full contract: `../contracts/api/API_CONTRACTS.md` §3G.
 
+### Phase 3A: VIDC Lift Irrigation Pump House template
+
+| Method | Path | Auth |
+|---|---|---|
+| POST | `/api/v1/scada/projects/vidc-demo` | token + page: creates (201) or tops up (200) the caller's `VIDC Lift Irrigation Pump House` project: 4 Modbus TCP PLCs (`VIDC-PLC-1`, `VIDC-HT-LT`, `VIDC-TEMP`, `VIDC-DCDB`, unit ids 1–4 at `192.168.10.20:502`), 105 `VIDC.*` tags and the 104 `vidc-pump-house-v1` alarm rules |
+
+- **Template:** `scada_engine/vidc_plant.py` (tags, addresses, plant model; copied byte for byte to `desktop/scada_gateway/`), `vidc_template.py` (device bodies, tag specs, alarm rules), `api_vidc.py` (endpoint). The project stores `metadata.template`; `ProjectOut.template` returns it.
+- **Run-hours:** `VIDC.P01..P04.Run` carry `trackRunHours: true`, so §3G run-hours and shift reports show P-01..P-04.
+- **Simulator:** for a VIDC project the template devices follow the plant model: duty rotation with lube → pump → MBFV start / stop sequences, ~1.6–2.05 MW against the 2.15 MW cap, PF 0.97–0.99, 110–112 V DC, PT100 heating / cooling and protection trips. `POST .../simulator/faults` takes `scenarios` (e.g. `power_cap`, `winding_overtemp`, `dc_undervoltage`); other projects get 422 `INVALID_FAULT`.
+- Read-only as everywhere else: no PLC writes.
+- Full contract: `../contracts/api/API_CONTRACTS.md` §3H.
+
 ### Phase 2A: alarms, acknowledgement and events
 
 | Method | Path | Auth |

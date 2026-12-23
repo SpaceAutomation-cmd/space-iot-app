@@ -144,6 +144,8 @@ class ProjectOut(BaseModel):
     role: Literal["owner", "engineer", "operator", "viewer"] = "owner"
     shared: bool = False
     memberCount: int = 0
+    # Phase 3A: the template a project was built from (metadata.template), e.g. "vidc-pump-house-v1".
+    template: str | None = None
 
 
 class ValidationReport(BaseModel):

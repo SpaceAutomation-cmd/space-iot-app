@@ -7,6 +7,7 @@ import { LiveTagTable } from './components/LiveTagTable';
 import { ProjectMembers } from './components/ProjectMembers';
 import { PumpHouseMimic } from './components/PumpHouseMimic';
 import { ReportsView } from './components/ReportsView';
+import { VidcElectricalView } from './components/VidcElectricalView';
 import { SessionBar } from './components/SessionBar';
 import { TrendsView } from './components/TrendsView';
 import { useLive } from './hooks/useLive';
@@ -18,9 +19,10 @@ import { DEMO_PROJECT_NAME, equipmentById } from './lib/pumpHouse';
 import { clearToken, getToken, setToken } from './lib/session';
 import type { EngineHealth, Me, PlcTag, Project } from './lib/types';
 
-type View = 'mimic' | 'tags' | 'alarms' | 'trends' | 'reports';
+type View = 'mimic' | 'tags' | 'alarms' | 'trends' | 'reports' | 'electrical';
 const VIEW_AREAS: Record<View, string> = {
   mimic: 'Process mimic', tags: 'Live Tags', alarms: 'Alarms & Events', trends: 'Trends', reports: 'Reports',
+  electrical: 'Electrical & Health',
 };
 
 const AUTH_CODES = new Set(['NO_TOKEN', 'TOKEN_EXPIRED', 'INVALID_TOKEN', 'INVALID_TOKEN_TYPE', 'USER_NOT_FOUND']);
@@ -126,6 +128,29 @@ export default function App() {
     }
   }
 
+  async function createVidc() {
+    setNotice(null);
+    setBusy('Building the VIDC Lift Irrigation Pump House');
+    try {
+      const r = await api.createVidcDemo();
+      await refreshProjects();
+      if (r.project.id === projectId) {
+        await loadRegistry(r.project.id);
+        setTokenVersion((v) => v + 1); // reconnect stream to pick up new tags
+      } else {
+        setProjectId(r.project.id);
+      }
+      setView('electrical');
+      const tags = r.tags.created ? `${r.tags.created} tags created` : 'all tags present';
+      const rules = r.alarmRules.created.length ? `${r.alarmRules.created.length} alarm rules created` : 'alarm rules present';
+      setNotice({ tone: 'info', text: `${r.project.name} is ${r.created ? 'ready' : 'up to date'}: ${r.devices.length} PLCs, ${tags}, ${rules}. Start the simulator to see live values.` });
+    } catch (e) {
+      handle(e);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function toggleSimulator() {
     if (!projectId) return;
     setBusy(live.simulatorRunning ? 'Stopping simulator' : 'Starting simulator');
@@ -194,6 +219,8 @@ export default function App() {
           </select>
           <button className="btn" onClick={() => refreshProjects().catch(handle)}>↻</button>
           <button className="btn btn-primary" onClick={createDemo} disabled={Boolean(busy)} data-testid="create-demo">Create Demo Pump House</button>
+          <button className="btn btn-primary" onClick={createVidc} disabled={Boolean(busy)} data-testid="create-vidc"
+                  title="4 x 6.6 kV HT VT pumps, HT switchgear + APFC, PT100 scanner, 110 V DCDB (read-only Modbus TCP)">Create VIDC Pump House</button>
           <button className={live.simulatorRunning ? 'btn btn-warn' : 'btn'} onClick={toggleSimulator} disabled={!projectId || Boolean(busy) || !perms.configure}
                   title={perms.configure ? undefined : 'Only an engineer or the project owner can start or stop the simulator'} data-testid="sim-toggle">
             {live.simulatorRunning ? '■ Stop Simulator' : '▶ Start Simulator'}
@@ -219,6 +246,7 @@ export default function App() {
             </button>
             <button className={view === 'trends' ? 'tab active' : 'tab'} onClick={() => setView('trends')} data-testid="view-trends">Trends</button>
             <button className={view === 'reports' ? 'tab active' : 'tab'} onClick={() => setView('reports')} data-testid="view-reports">Reports</button>
+            <button className={view === 'electrical' ? 'tab active' : 'tab'} onClick={() => setView('electrical')} data-testid="view-electrical">Electrical &amp; Health</button>
           </nav>
         </div>
       )}
@@ -258,7 +286,7 @@ export default function App() {
         ) : !projectId ? (
           <div className="empty">
             <h1>No SCADA project yet</h1>
-            <p className="muted">Create the demo Pump House to get a ready-to-run Modbus TCP PLC profile with scaled, diagnosed tags.</p>
+            <p className="muted">Create the demo Pump House (or the VIDC lift irrigation pump house) to get a ready-to-run Modbus TCP PLC profile with scaled, diagnosed tags.</p>
           </div>
         ) : (
           <ErrorBoundary area={VIEW_AREAS[view]} resetKey={`${projectId}:${view}`}>
@@ -270,6 +298,7 @@ export default function App() {
             )}
             {view === 'trends' && <TrendsView api={api} projectId={projectId} registry={registry} />}
             {view === 'reports' && <ReportsView api={api} projectId={projectId} />}
+            {view === 'electrical' && <VidcElectricalView live={live} registry={registry} />}
           </ErrorBoundary>
         )}
       </main>

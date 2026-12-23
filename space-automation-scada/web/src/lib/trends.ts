@@ -1,7 +1,8 @@
 // Phase 2B trend helpers (pure): ranges, Pump House presets, series colours, chart scaling and the
 // conversion of /trends buckets to chart points. Covered by tests/phase2b.test.tsx.
 import { A } from './pumpHouse';
-import type { TrendBucket, TrendSeries } from './types';
+import type { PlcTag, TrendBucket, TrendSeries } from './types';
+import { isVidcRegistry, VIDC_TREND_PRESETS } from './vidc';
 
 export type TrendRange = '15m' | '1h' | '6h' | '24h' | '7d';
 export const TREND_RANGES: { key: TrendRange; label: string; ms: number }[] = [
@@ -17,6 +18,13 @@ export const TREND_PRESETS: { key: string; label: string; aliases: string[] }[] 
   { key: 'sump-flow', label: 'Sump Level & Flow', aliases: [A.sumpLevel, A.flow] },
   { key: 'pressure-currents', label: 'Pressure & Currents', aliases: [A.pressure, A.p1Current, A.p2Current, A.p3Current] },
 ];
+
+export type TrendPreset = (typeof TREND_PRESETS)[number];
+
+/** Quick presets for a project: the VIDC set when it has VIDC tags (Phase 3A), the PH-01 Pump House set otherwise. */
+export function presetsFor(registry: Record<string, PlcTag>): TrendPreset[] {
+  return isVidcRegistry(registry) ? VIDC_TREND_PRESETS : TREND_PRESETS;
+}
 
 /** Distinct on the dark HMI background and for common colour-vision deficiencies (blue / orange first). */
 export const SERIES_COLORS = ['#22d3ee', '#f59e0b', '#a78bfa', '#34d399', '#f472b6', '#facc15'];

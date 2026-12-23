@@ -559,6 +559,82 @@ JSON: `project {id, name, description}`, `mode`, `date`, `timezone`, `windowStar
 
 CSV: `Content-Type: text/csv; charset=utf-8` (UTF-8 BOM), `Content-Disposition: attachment; filename="scada-report-<mode>-<YYYY-MM-DD>.csv"`. Sections, separated by a blank line: **Report Header**, **Analog Summary**, **Pump Run-Hours**, **Alarm Summary** (counts, then the recent events). Times are `DD/MM/YYYY HH:mm:ss` in the report zone. A text cell starting with `=`, `+`, `-`, `@`, tab or carriage return gets a leading `'` so spreadsheets do not run it as a formula.
 
+## 3H. Phase 3A: VIDC Lift Irrigation Pump House template (`vidc-pump-house-v1`)
+
+A ready-made project for a lift irrigation pump house: 4 vertical HT pumps (P-01..P-04, 2 or 3 duty), 6.6 kV switchgear with two incomers and a bus coupler, APFC, a PT100 temperature scanner, a 110 V DCDB, 415 V LT auxiliaries and forced water lubrication. It is built from the existing registry (§3B), alarm (§3D) and run-hours (§3G) features. Supervision stays read-only: Modbus FC 01–04 only, no PLC writes.
+
+The template is defined once in `engine/scada_engine/vidc_plant.py` (tags, addresses, plant model). `desktop/scada_gateway/vidc_plant.py` is a byte-identical copy; a parity test on each side enforces this.
+
+### `POST /projects/vidc-demo`
+
+Auth: token + page (any SCADA user). No body.
+
+- Creates, for the caller, the project **`VIDC Lift Irrigation Pump House`** with `metadata: {template: "vidc-pump-house-v1", templateVersion: 1}`. If the caller already owns a project with that template, it is reused (idempotent): missing devices and tags are added; existing ones, and aliases already taken, are left as they are.
+- 409 `PROJECT_NAME_TAKEN` when a project of that name exists without the template.
+- Then applies the `vidc-pump-house-v1` alarm template (rules matched by `ruleKey`; edited rules are never reset).
+- `201` (created) or `200` (reused): `{project, created, template, devices[] (§3B PLC device + tagCount, templateDevice), tags {created, existing, skipped, templateTags}, alarmRules {template, created[], existing[], skipped[]}}`.
+
+`ProjectOut` gains `template: string | null` (from `metadata.template`). Capabilities: `vidcTemplate: true`, `projectTemplates: ["vidc-pump-house-v1"]` (`alarms.templates` stays `["pump-house"]` for Phase 2A clients). `POST /projects/{pid}/alarm-rules/defaults` accepts `{template: "vidc-pump-house-v1"}`.
+
+### Devices (Modbus TCP, one gateway port, unit ids 1–4)
+
+All four default to host `192.168.10.20`, port `502`. Device docs carry `templateDevice` (`plc1`, `htlt`, `temp`, `dcdb`).
+
+| Device | Unit | Prefix | Contents |
+|---|---|---|---|
+| `VIDC-PLC-1` | 1 | `VIDC_PLC1` | pumps, MBFVs, lube system, sump / header process (DI 0–30, DO 0–4, AI 0–7) |
+| `VIDC-HT-LT` | 2 | `VIDC_HTLT` | VCBs, interlock, multifunction meter (float32), APFC, LT ACB (DI 0–15, AI 0–14) |
+| `VIDC-TEMP` | 3 | `VIDC_TEMP` | PT100 scanner, int16 ×0.1 °C (AI 0–23), thrust oil low (DI 0–3) |
+| `VIDC-DCDB` | 4 | `VIDC_DCDB` | 110 V DC bus, chargers, earth leakage (AI 0–2, DI 0–4) |
+
+### Tags (105, aliases `VIDC.*`)
+
+| Device | Area | Address | Alias | Encoding / scaling |
+|---|---|---|---|---|
+| PLC-1 | DI | `(n−1)×6` + 0..5 | `VIDC.P0n.Run`, `.Fault`, `.Remote`, `.MBFV.Open`, `.MBFV.Closed`, `.MBFV.TorqueTrip` (n = 1..4) | bit; `Run` has `trackRunHours: true` |
+| PLC-1 | DI | 24–30 | `VIDC.Lube.DutyBooster.Run`, `.DutyBooster.Trip`, `.StandbyBooster.Run`, `.StandbyBooster.Trip`, `VIDC.Lube.FlowOK`, `VIDC.Lube.FilterHighDP`, `VIDC.Lube.OHT.LevelLow` | bit (booster `Run` is not run-hour tracked) |
+| PLC-1 | DO | 0–3, 4 | `VIDC.P0n.StartCmd`, `VIDC.Lube.DutyBooster.Cmd` | supervised only |
+| PLC-1 | AI | 0, 1, 2 | `VIDC.Sump.Level` 0–10 m, `VIDC.Header.Pressure` 0–10 bar, `VIDC.Header.Flow` 0–2500 m³/h | 4–20 mA (4000–20000) |
+| PLC-1 | AI | 3–6, 7 | `VIDC.P0n.MotorCurrent` 0–100 A, `VIDC.Lube.OHT.Level` 0–5 m | 4–20 mA |
+| HT-LT | DI | `i×4` + 0..3 | `VIDC.HT.{INC01,BC01,INC02}.Closed`, `.AutoTrip`, `.SpringCharged`, `.TCHealthy` | bit |
+| HT-LT | DI | 12–15 | `VIDC.HT.Interlock.OK`, `VIDC.APFC.CapEarthFault`, `VIDC.LT.ACB.On`, `VIDC.LT.ACB.Trip` | bit |
+| HT-LT | AI | 0, 2, 4, 6, 8, 10 | `VIDC.HT.Voltage` kV, `.Current` A, `.ActivePower` MW, `.Energy` MWh, `.PowerFactor`, `.Frequency` Hz | float32 ABCD (2 registers) |
+| HT-LT | AI | 12, 13, 14 | `VIDC.APFC.StagesOn`, `VIDC.LT.Voltage` 0–500 V, `VIDC.LT.Current` 0–1000 A | uint16; 4–20 mA; 4–20 mA |
+| TEMP | AI | `(n−1)×6` + 0..5 | `VIDC.Temp.P0n.WindingR`, `.WindingY`, `.WindingB`, `.BearingDE`, `.BearingNDE`, `.ThrustBearing` | int16, raw = °C × 10 (0–200 °C) |
+| TEMP | DI | 0–3 | `VIDC.Temp.P0n.ThrustOilLow` | bit |
+| DCDB | AI | 0, 1, 2 | `VIDC.DCDB.BusVoltage` 0–150 V, `.LoadCurrent` 0–100 A, `.EarthLeakage` 0–10 mA | 4–20 mA |
+| DCDB | DI | 0–4 | `VIDC.DCDB.Charger1.ACFail`, `.Charger2.ACFail`, `.ChargerFail`, `.EarthFault`, `.DCFail` | bit |
+
+### Alarm template `vidc-pump-house-v1` (104 rules, `ruleKey` prefix `vidc.`)
+
+| Group | Rules |
+|---|---|
+| Process | sump HI 8.5 m / LO 2.5 m; header pressure HI 8.0 bar / LO 1.5 bar (30 s delay); 4–20 mA WIRE_BREAK on all 13 loops |
+| Pumps | `P0n` fault (CRITICAL), MBFV torque trip |
+| PT100 | winding R/Y/B HIGH ≥ 110 °C and TRIP (HIHI) ≥ 130 °C; bearing DE / NDE / thrust HIGH ≥ 75 °C and TRIP ≥ 90 °C; thrust oil low |
+| Lube | no flow (DIGITAL_FALSE, 5 s delay), filter high DP, duty / standby booster trip, OHT low |
+| HT / LT | VCB auto-trip and trip-circuit unhealthy per breaker, 2-of-3 interlock (DIGITAL_FALSE), power cap HI 2.15 MW (HIGH), PF LO 0.95 (10 s delay), APFC capacitor earth fault (CRITICAL), LT ACB trip |
+| DCDB | under-voltage LO 100 V (CRITICAL), over-voltage HI 125 V, earth fault, charger 1 / 2 AC fail, charger fail, DC fail (CRITICAL) |
+| Comms | COMM_LOSS per PLC (CRITICAL) |
+
+Note: `vidc.lube.noflow` has no "pumps running" condition (rules cannot be conditional); on a real plant it also raises when the lube system is stopped with all pumps off, after its 5 s delay.
+
+### Simulator
+
+For a project with `template = vidc-pump-house-v1` the simulator drives the template devices from a plant model instead of the generic random walk; values are converted through each tag's stored scaling and encoding, so the live tags, history, trends and reports look like the real PLCs.
+
+- Duty rotation every 10 min of plant time over 2- and 3-pump sets; a pump in fault or Local is replaced by a spare.
+- Start sequence: lube booster → flow proven → pump runs → MBFV opens over 15 s. Stop: MBFV closes → pump stops → post-lube 10 s.
+- Total active power ~1.6–2.05 MW (brushes the 2.15 MW cap), PF 0.97–0.99 with APFC stages, 6.6 kV / 50 Hz, energy integrates.
+- PT100s heat while running and cool when stopped; DC bus 110–112 V.
+- Protection: winding ≥ 130 °C, bearing ≥ 90 °C or 20 s without lube flow trips the pump (fault resets after 60 s).
+
+`POST /projects/{pid}/simulator/faults` accepts `scenarios: [name]` (at most 32), next to `wireBreak` and `commLoss`. Names: `power_cap`, `low_pf`, `capacitor_earth_fault`, `vcb_trip`, `trip_circuit_unhealthy`, `interlock_violation`, `winding_overtemp`, `bearing_overtemp`, `thrust_oil_low`, `lube_no_flow`, `booster_trip`, `filter_high_dp`, `oht_low`, `dc_undervoltage`, `dc_overvoltage`, `dc_earth_fault`, `charger_fail`, `mbfv_torque_trip`. An unknown name, or scenarios on a project without the VIDC template, is 422 `INVALID_FAULT`. `simulator.faults` lists `scenarios` only when some are set; stopping the simulator clears them.
+
+### Desktop virtual PLC
+
+`python -m scada_gateway.mock_plc --vidc` serves the four devices on one port as unit ids 1–4 (unknown unit: exception 0x0B; a table the device lacks: exception 02; writes: exception 01). Point the gateway at it with `SCADA_PLC_ADDRESS_MAP=192.168.10.20:502=127.0.0.1:<port>` (or `--plc-map`). See `desktop/README.md`.
+
 ## 4. Engine → Core calls (`scada_engine/integrations/spaceiot_client.py`)
 
 Only existing Core routes are used:

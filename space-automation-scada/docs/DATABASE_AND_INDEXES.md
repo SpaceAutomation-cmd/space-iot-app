@@ -100,5 +100,6 @@ New document fields:
 
 - `scada_projects.members[]`: `{userId, role (viewer|operator|engineer), email, name, addedBy, addedAt}`;
 - `scada_alarms.rev`: a revision counter. An alarm snapshot is written only when its `rev` is newer than the stored one, so a delayed write from the outbox never overwrites a newer state.
+- Phase 3A (no new collection or index): `scada_projects.metadata.template` / `metadata.templateVersion` mark a project built from a template (`vidc-pump-house-v1`); `scada_plc_devices.templateDevice` (`plc1`, `htlt`, `temp`, `dcdb`) identifies the template device that the simulator drives from the VIDC plant model.
 
 Verified against a real MongoDB in `tests/test_mongo_integration.py`, using a throwaway `scada_engine_test_*` database that is dropped afterwards. That test also checks that the unique indexes reject duplicates that bypass the API pre-check.
