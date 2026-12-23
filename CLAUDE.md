@@ -155,7 +155,7 @@ GROUND_REQUIRE_REGISTERED_SITES        # drop unregistered Ground Monitoring sit
 REFRESH_COOKIE_SAMESITE, COOKIE_SECURE, REFRESH_REUSE_GRACE_MS  # refresh cookie
 REDIS_URL                              # optional; unset = in-memory (local dev needs no Redis)
 GROUND_STATUS_SAVE_DEBOUNCE_MS          # min ms between status-triggered ground history writes (default 30000, 0 = off)
-GROUND_CALIBRATION_AUTO_RESTORE, GROUND_CALIBRATION_RESTORE_COOLDOWN_MS, GROUND_CALIBRATION_RESTORE_GRACE_MS  # push saved calibration back to controllers (default on, 300000, 600000)
+GROUND_CALIBRATION_AUTO_RESTORE, GROUND_CALIBRATION_RESTORE_COOLDOWN_MS, GROUND_CALIBRATION_RESTORE_GRACE_MS  # push saved calibration back to controllers (auto-restore enabled by default in production only (`NODE_ENV=production`), disabled elsewhere unless set to 'true'; 300000, 600000)
 ACTIVITY_LOG_RETENTION_DAYS, CONTROLLER_COMMAND_RETENTION_DAYS, ALARM_RETENTION_DAYS, GROUND_TELEMETRY_RETENTION_DAYS
 BROKER_PROVISIONER, EMQX_API_URL, EMQX_API_KEY, EMQX_API_SECRET
 ```

@@ -7,6 +7,7 @@
  *    hourly cap stop MQTT spam; a user's calibration (pending command or recent ack) is left alone;
  *    keys older firmware rejects as unknown are not sent again; unregistered sites, retained
  *    telemetry and a missing loader never trigger it; controller values never reach MongoDB;
+ *    GROUND_CALIBRATION_AUTO_RESTORE defaults to on only in production and is logged at start-up;
  *  - ownership (services/groundCalibrationStore.ts): the record follows the site through every owner
  *    change (PATCH /sites/:id, PUT /admin/ground-sites/:id/access, PUT /admin/users/:id/ground-sites),
  *    so the calibration is never orphaned and GET keeps returning it (persisted: true);
@@ -32,7 +33,7 @@ import groundCalibrationRoutes from '../routes/groundCalibrationRoutes';
 import { setGroundMonitoringService } from '../controllers/groundMonitoringController';
 import {
   AUTO_RESTORE_ACTOR, DEFAULT_GROUND_TOPIC_PREFIX, DEFAULT_RESTORE_COOLDOWN_MS, GroundMonitoringService, RESTORE_MAX_ATTEMPTS,
-  calibrationMismatches,
+  calibrationAutoRestoreSetting, calibrationMismatches, describeAutoRestore,
 } from '../services/groundMonitoringMqttService';
 import { DeviceCalibration, adoptSiteCalibration, savedDeviceCalibration } from '../services/groundCalibrationStore';
 import { User } from '../models/User';
@@ -59,7 +60,9 @@ class FakeMqttClient extends EventEmitter {
   brokerConnects() { this.connected = true; this.emit('connect'); }
 }
 
-const ENV = { GROUND_MQTT_URL: 'mqtts://cluster.example.hivemq.cloud:8883', GROUND_MQTT_USERNAME: 'svc', GROUND_MQTT_PASSWORD: 'not-a-real-secret' };
+const BROKER = { GROUND_MQTT_URL: 'mqtts://cluster.example.hivemq.cloud:8883', GROUND_MQTT_USERNAME: 'svc', GROUND_MQTT_PASSWORD: 'not-a-real-secret' };
+/** Auto-restore is off by default outside production, so the behaviour tests switch it on. */
+const ENV = { ...BROKER, GROUND_CALIBRATION_AUTO_RESTORE: 'true' };
 
 /** The record saved in MongoDB, as the device must hold it. */
 const SAVED: DeviceCalibration = { WIRE: 52, CASING: 0.6, CORRECTION: 0.15, DENSITY: 1000, AIR_CAL: 0.8123 };
@@ -253,6 +256,61 @@ describe('Calibration auto-restore (MongoDB → controller)', () => {
     await off.telemetry({ ...DEFAULTS, uptime_s: 10 });
     assert.deepEqual(off.c.published, [], 'switched off');
     assert.equal(off.svc.autoRestore, false);
+  });
+
+  test('GROUND_CALIBRATION_AUTO_RESTORE: default on only in production; explicit true / false always wins', () => {
+    const on = (env: Record<string, string | undefined>) => calibrationAutoRestoreSetting(env as NodeJS.ProcessEnv).enabled;
+    // Defaults
+    assert.equal(on({ NODE_ENV: 'production' }), true);
+    assert.equal(on({ NODE_ENV: 'development' }), false);
+    assert.equal(on({ NODE_ENV: 'test' }), false);
+    assert.equal(on({}), false, 'NODE_ENV unset is not production');
+    assert.equal(on({ NODE_ENV: 'production', GROUND_CALIBRATION_AUTO_RESTORE: '' }), true, 'empty = unset');
+    // Explicit values (any case, trimmed)
+    assert.equal(on({ NODE_ENV: 'development', GROUND_CALIBRATION_AUTO_RESTORE: 'true' }), true);
+    assert.equal(on({ NODE_ENV: 'test', GROUND_CALIBRATION_AUTO_RESTORE: ' TRUE ' }), true);
+    assert.equal(on({ NODE_ENV: 'production', GROUND_CALIBRATION_AUTO_RESTORE: 'false' }), false);
+    assert.equal(on({ NODE_ENV: 'production', GROUND_CALIBRATION_AUTO_RESTORE: 'False' }), false);
+    // Anything else is ignored: the default applies and the value is reported
+    assert.deepEqual(calibrationAutoRestoreSetting({ NODE_ENV: 'development', GROUND_CALIBRATION_AUTO_RESTORE: 'yes' } as NodeJS.ProcessEnv),
+      { enabled: false, source: 'default', invalid: 'yes' });
+    assert.deepEqual(calibrationAutoRestoreSetting({ NODE_ENV: 'production', GROUND_CALIBRATION_AUTO_RESTORE: '1' } as NodeJS.ProcessEnv),
+      { enabled: true, source: 'default', invalid: '1' });
+    // The service uses the same rule
+    assert.equal(new GroundMonitoringService({ ...BROKER, NODE_ENV: 'test' } as NodeJS.ProcessEnv).autoRestore, false);
+    assert.equal(new GroundMonitoringService({ ...BROKER, NODE_ENV: 'production' } as NodeJS.ProcessEnv).autoRestore, true);
+  });
+
+  test('without the flag a development backend never restores, and start-up logs ENABLED / DISABLED once', async () => {
+    const lines: Array<{ level: string; text: string }> = [];
+    const orig = { log: console.log, warn: console.warn };
+    console.log = (...a: unknown[]) => { lines.push({ level: 'log', text: a.join(' ') }); };
+    console.warn = (...a: unknown[]) => { lines.push({ level: 'warn', text: a.join(' ') }); };
+    try {
+      const dev = makeService({ env: { GROUND_CALIBRATION_AUTO_RESTORE: '', NODE_ENV: 'development' } });
+      await dev.telemetry({ ...DEFAULTS, uptime_s: 10 });
+      assert.deepEqual(dev.c.published, [], 'off by default in development');
+      assert.equal(dev.svc.autoRestore, false);
+      dev.svc.start({ emit: () => undefined }); // a second start() does not log again
+      const prod = makeService({ env: { GROUND_CALIBRATION_AUTO_RESTORE: '', NODE_ENV: 'production' } });
+      await prod.telemetry({ ...DEFAULTS, uptime_s: 10 });
+      assert.equal(prod.restored().length, 1, 'on by default in production');
+      makeService({ env: { GROUND_CALIBRATION_AUTO_RESTORE: 'maybe', NODE_ENV: 'test' } });
+      // Logged even when the broker is not configured
+      new GroundMonitoringService({ NODE_ENV: 'production', GROUND_CALIBRATION_AUTO_RESTORE: 'false' } as NodeJS.ProcessEnv).start({ emit: () => undefined });
+    } finally {
+      console.log = orig.log;
+      console.warn = orig.warn;
+    }
+    const restoreLines = lines.filter((l) => l.text.includes('Calibration auto-restore'));
+    assert.deepEqual(restoreLines.map((l) => l.text), [
+      '[Ground MQTT] Calibration auto-restore DISABLED (default for NODE_ENV=development; set GROUND_CALIBRATION_AUTO_RESTORE=true|false to override)',
+      '[Ground MQTT] Calibration auto-restore ENABLED (default for NODE_ENV=production; set GROUND_CALIBRATION_AUTO_RESTORE=true|false to override)',
+      '[Ground MQTT] Calibration auto-restore DISABLED (default for NODE_ENV=test; set GROUND_CALIBRATION_AUTO_RESTORE=true|false to override) (ignored invalid GROUND_CALIBRATION_AUTO_RESTORE="maybe")',
+      '[Ground MQTT] Calibration auto-restore DISABLED (GROUND_CALIBRATION_AUTO_RESTORE=false)',
+    ]);
+    assert.equal(restoreLines[2].level, 'warn', 'an invalid value is a warning');
+    assert.equal(describeAutoRestore({ enabled: true, source: 'env' }), '[Ground MQTT] Calibration auto-restore ENABLED (GROUND_CALIBRATION_AUTO_RESTORE=true)');
   });
 
   test('send order: CASING before WIRE when the new wire would not clear the current casing', () => {

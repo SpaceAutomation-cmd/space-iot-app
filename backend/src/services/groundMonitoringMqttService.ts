@@ -41,7 +41,8 @@ import type { DeviceCalibration, RestoreKey } from './groundCalibrationStore';
  * site (GROUND_CALIBRATION_RESTORE_COOLDOWN_MS, at most RESTORE_MAX_ATTEMPTS an hour); skipped while
  * a user command is pending and for GROUND_CALIBRATION_RESTORE_GRACE_MS after any user calibration
  * command or ack (so a fresh Air Calibration is not undone before the dashboard saves it); a key the
- * controller rejects as unknown is not sent again. GROUND_CALIBRATION_AUTO_RESTORE=false turns it off.
+ * controller rejects as unknown is not sent again. GROUND_CALIBRATION_AUTO_RESTORE=true|false sets it
+ * explicitly; unset, it is on only when NODE_ENV=production (off in development and test).
  *
  * Site registry (models/GroundSite.ts, loaded by services/groundSiteAccess.ts syncGroundSiteRegistry):
  * with GROUND_REQUIRE_REGISTERED_SITES=true (production default) messages from a site topic that is
@@ -373,6 +374,37 @@ export type RestoreTrigger = 'online' | 'reboot' | 'mismatch';
 /** Telemetry field and decimals per restorable command (from DEVICE_COMMANDS), in send order. */
 const RESTORE_ORDER: readonly RestoreKey[] = ['WIRE', 'CASING', 'CORRECTION', 'DENSITY', 'AIR_CAL'];
 
+export interface AutoRestoreSetting {
+  enabled: boolean;
+  /** 'env': GROUND_CALIBRATION_AUTO_RESTORE was "true" / "false"; 'default': decided by NODE_ENV. */
+  source: 'env' | 'default';
+  /** A value that was set but is neither "true" nor "false" (ignored; the default applies). */
+  invalid?: string;
+}
+
+/**
+ * GROUND_CALIBRATION_AUTO_RESTORE: "true" / "false" (any case) decide; unset or anything else falls
+ * back to the default, which is on only when NODE_ENV === 'production'.
+ */
+export function calibrationAutoRestoreSetting(env: NodeJS.ProcessEnv = process.env): AutoRestoreSetting {
+  const raw = String(env.GROUND_CALIBRATION_AUTO_RESTORE ?? '').trim();
+  const v = raw.toLowerCase();
+  if (v === 'true') return { enabled: true, source: 'env' };
+  if (v === 'false') return { enabled: false, source: 'env' };
+  const enabled = String(env.NODE_ENV ?? '').trim() === 'production';
+  return raw ? { enabled, source: 'default', invalid: raw } : { enabled, source: 'default' };
+}
+
+/** The start-up log line for the auto-restore setting. */
+export function describeAutoRestore(setting: AutoRestoreSetting, env: NodeJS.ProcessEnv = process.env): string {
+  const state = setting.enabled ? 'ENABLED' : 'DISABLED';
+  const why = setting.source === 'env'
+    ? `GROUND_CALIBRATION_AUTO_RESTORE=${setting.enabled}`
+    : `default for NODE_ENV=${String(env.NODE_ENV ?? '').trim() || '(unset)'}; set GROUND_CALIBRATION_AUTO_RESTORE=true|false to override`;
+  const bad = setting.invalid !== undefined ? ` (ignored invalid GROUND_CALIBRATION_AUTO_RESTORE="${setting.invalid}")` : '';
+  return `[Ground MQTT] Calibration auto-restore ${state} (${why})${bad}`;
+}
+
 function envMs(raw: unknown, fallback: number): number {
   const n = Number(String(raw ?? '').trim());
   return String(raw ?? '').trim() !== '' && Number.isFinite(n) && n >= 0 ? n : fallback;
@@ -462,8 +494,10 @@ export class GroundMonitoringService {
   private readonly droppedSeen = new Map<string, { siteId: string; at: number }>();
   /** Messages dropped because their site is not registered (since start-up). */
   droppedUnregistered = 0;
-  /** GROUND_CALIBRATION_AUTO_RESTORE (default on). */
+  /** GROUND_CALIBRATION_AUTO_RESTORE (default: on only in production). */
   readonly autoRestore: boolean;
+  readonly autoRestoreSetting: AutoRestoreSetting;
+  private autoRestoreLogged = false;
   readonly restoreCooldownMs: number;
   readonly restoreGraceMs: number;
   private readonly restore = new Map<string, RestoreState>();
@@ -475,7 +509,8 @@ export class GroundMonitoringService {
     this.statusDebounceMs = statusSaveDebounceMs(env);
     this.requireRegistered = requireRegisteredGroundSites(env);
     this.staleTimeoutMs = groundStaleTimeoutMs(env);
-    this.autoRestore = String(env.GROUND_CALIBRATION_AUTO_RESTORE ?? '').trim().toLowerCase() !== 'false';
+    this.autoRestoreSetting = calibrationAutoRestoreSetting(env);
+    this.autoRestore = this.autoRestoreSetting.enabled;
     this.restoreCooldownMs = envMs(env.GROUND_CALIBRATION_RESTORE_COOLDOWN_MS, DEFAULT_RESTORE_COOLDOWN_MS);
     this.restoreGraceMs = envMs(env.GROUND_CALIBRATION_RESTORE_GRACE_MS, DEFAULT_RESTORE_GRACE_MS);
   }
@@ -520,6 +555,11 @@ export class GroundMonitoringService {
   start(deps: GroundServiceDeps): void {
     this.deps = deps;
     if (this.client) return;
+    if (!this.autoRestoreLogged) {
+      this.autoRestoreLogged = true;
+      const line = describeAutoRestore(this.autoRestoreSetting, this.env);
+      if (this.autoRestoreSetting.invalid !== undefined) console.warn(line); else console.log(line);
+    }
     const url = String(this.env.GROUND_MQTT_URL ?? '').trim();
     const username = String(this.env.GROUND_MQTT_USERNAME ?? '');
     const password = String(this.env.GROUND_MQTT_PASSWORD ?? '');
