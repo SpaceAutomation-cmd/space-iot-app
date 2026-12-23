@@ -186,6 +186,11 @@ export interface IUser extends mongoose.Document {
   // ── Brute-force lockout ──────────────────────────────────────────────────
   loginAttempts: number;
   lockUntil?: Date;
+  // ── Last successful sign-in (utils/requestMeta.ts; shown to super_admin only) ─
+  lastLoginAt?: Date;
+  lastLoginIp?: string;
+  lastLoginLocation?: string;
+  lastLoginUserAgent?: string;
   createdAt: Date;
   updatedAt: Date;
   comparePassword(candidatePassword: string): Promise<boolean>;
@@ -368,6 +373,11 @@ const userSchema = new mongoose.Schema({
   lockUntil: {
     type: Date,
   },
+  // ── Last successful sign-in (optional; older documents simply lack them) ─
+  lastLoginAt:        { type: Date },
+  lastLoginIp:        { type: String, maxlength: 64 },
+  lastLoginLocation:  { type: String, maxlength: 120 },
+  lastLoginUserAgent: { type: String, maxlength: 300 },
 }, {
   timestamps: true
 });
@@ -433,6 +443,10 @@ userSchema.methods.toJSON = function () {
   delete obj.passwordResetExpires;
   delete obj.refreshTokens;
   delete obj.usedRefreshTokens;
+  // Sign-in metadata is personal data: only GET /api/admin/super-overview (super_admin) reads it.
+  delete obj.lastLoginIp;
+  delete obj.lastLoginLocation;
+  delete obj.lastLoginUserAgent;
   return obj;
 };
 

@@ -13,6 +13,7 @@ import {
   getStats,
   getSystemConfig,
   updateSystemConfig,
+  getSuperAdminOverview,
 } from '../controllers/adminController';
 import {
   listGroundSiteAccess,
@@ -41,6 +42,9 @@ router.patch('/users/:id/profile',         updateUserProfile);
 router.patch('/users/:id/active',          toggleUserActive);
 router.delete('/users/:id',               deleteUser);
 router.get('/stats',                       getStats);
+// Platform-wide overview (accounts, sign-ins, storage, connectivity, alarms): super_admin ONLY.
+// authorize('super_admin') does not admit plain admin (withSuperAdmin only widens lists naming 'admin').
+router.get('/super-overview',              authorize('super_admin'), getSuperAdminOverview);
 
 // Ground Monitoring site visibility (Admin Panel only): per site and per user.
 router.get('/ground-sites',                listGroundSiteAccess);

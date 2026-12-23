@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { motion, AnimatePresence } from 'framer-motion';
 import { MainLayout } from '@/components/MainLayout';
@@ -33,6 +33,8 @@ import {
 import { Button } from '@/components/ui/button';
 import { GroundSiteAccessPanel } from '@/components/admin/GroundSiteAccessPanel';
 import { UserGroundSitesSection } from '@/components/admin/UserGroundSitesSection';
+import { SuperAdminOverview } from '@/components/admin/SuperAdminOverview';
+import { canViewSuperOverview } from '@/lib/superAdminOverview';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -1137,7 +1139,22 @@ export default function AdminPage() {
   const adminAccessMode = useSelector((s: RootState) => s.config.adminAccessMode);
   const configCompanyName = useSelector((s: RootState) => s.config.companyName);
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'users' | 'siteAccess' | 'roles' | 'teams' | 'system' | 'infrastructure'>('overview');
+  // Super Admin Overview: strictly role === 'super_admin' (not admin, not Admin Access Mode); the
+  // tab, its component and its API request exist only then. It is the default tab for super_admin.
+  const showSuperOverview = canViewSuperOverview(currentUser?.role);
+  const [activeTab, setActiveTab] = useState<'superOverview' | 'overview' | 'users' | 'siteAccess' | 'roles' | 'teams' | 'system' | 'infrastructure'>(
+    () => (showSuperOverview ? 'superOverview' : 'overview'),
+  );
+  const superDefaultApplied = useRef(showSuperOverview);
+  useEffect(() => {
+    if (showSuperOverview && !superDefaultApplied.current) {
+      // The signed-in user loaded after the first render: open the overview once.
+      superDefaultApplied.current = true;
+      setActiveTab('superOverview');
+    } else if (!showSuperOverview && activeTab === 'superOverview') {
+      setActiveTab('overview');
+    }
+  }, [showSuperOverview, activeTab]);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -2793,6 +2810,7 @@ export default function AdminPage() {
   const showSystemTab = isSuperAdmin;
 
   const tabs = [
+    ...(showSuperOverview ? [{ id: 'superOverview' as const, label: 'Super Admin Overview', icon: Crown }] : []),
     { id: 'overview'        as const, label: 'Overview',                      icon: BarChart3 },
     { id: 'users'           as const, label: `Users (${users.length})`,        icon: Users },
     { id: 'siteAccess'      as const, label: 'Site Access',                    icon: MapPin },
@@ -2835,14 +2853,14 @@ export default function AdminPage() {
           </motion.div>
 
           {/* Tab Navigation */}
-          <div className="flex gap-1 border-b border-border/40">
+          <div className="flex gap-1 border-b border-border/40 overflow-x-auto">
             {tabs.map(tab => {
               const Icon = tab.icon;
               return (
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`flex items-center gap-1.5 px-3 sm:px-4 py-2.5 text-sm font-medium transition-all border-b-2 -mb-px ${
+                  className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 sm:px-4 py-2.5 text-sm font-medium transition-all border-b-2 -mb-px ${
                     activeTab === tab.id
                       ? 'border-brand-500 text-brand-400'
                       : 'border-transparent text-muted-foreground hover:text-foreground'
@@ -2850,7 +2868,7 @@ export default function AdminPage() {
                 >
                   <Icon className="h-4 w-4 shrink-0" />
                   <span className="hidden sm:inline">{tab.label}</span>
-                  <span className="sm:hidden capitalize">{tab.id}</span>
+                  <span className="sm:hidden capitalize">{tab.id === 'superOverview' ? 'Super' : tab.id}</span>
                 </button>
               );
             })}
@@ -2872,6 +2890,7 @@ export default function AdminPage() {
                 </div>
               ) : (
                 <>
+                  {activeTab === 'superOverview' && showSuperOverview && <SuperAdminOverview role={currentUser?.role} />}
                   {activeTab === 'overview'        && renderOverviewTab()}
                   {activeTab === 'users'           && renderUsersTab()}
                   {activeTab === 'siteAccess'      && <GroundSiteAccessPanel users={users} showToast={showToast} />}

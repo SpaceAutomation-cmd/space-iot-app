@@ -8,6 +8,7 @@ import { logActivity } from '../utils/logActivity';
 import { auditSnapshot } from '../utils/auditSanitize';
 import { containsText, pageParams, queryText } from '../utils/queryParams';
 import { removeUserFromGroundSites } from './groundSiteAccessController';
+import { buildSuperAdminOverview } from '../services/superAdminOverviewService';
 
 // H2: every admin user action is audited with sanitized before/after (never passwords or tokens).
 const USER_AUDIT_FIELDS = ['role', 'customRole', 'permissions', 'subpagePermissions', 'subpagePermissionsExplicit', 'subpagePermissionsVersion', 'permissionsOverride', 'isActive', 'name', 'phone', 'department', 'village', 'project'] as const;
@@ -720,5 +721,23 @@ export const updateSystemConfig = async (req: Request, res: Response) => {
     });
   } catch (error) {
     res.status(500).json({ error: 'Failed to update system config' });
+  }
+};
+
+/**
+ * GET /api/admin/super-overview — super_admin only (route: authorize('super_admin'); plain admin → 403).
+ * Accounts, recent sign-ins, MongoDB storage, connectivity and active alarms (services/superAdminOverviewService.ts).
+ */
+export const getSuperAdminOverview = async (req: Request, res: Response) => {
+  if (req.user?.role !== 'super_admin') {
+    // Defence in depth: the route already refuses every other role.
+    return res.status(403).json({ error: 'Insufficient permissions', code: 'FORBIDDEN' });
+  }
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json({ success: true, ...(await buildSuperAdminOverview()) });
+  } catch (error) {
+    console.error('Admin getSuperAdminOverview error:', error);
+    res.status(500).json({ error: 'Failed to build the overview' });
   }
 };

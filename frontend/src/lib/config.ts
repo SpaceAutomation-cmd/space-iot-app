@@ -209,6 +209,8 @@ export const API_ENDPOINTS = {
   ADMIN_USER_ACTIVE: (id: string) => `${API_BASE_URL}/api/admin/users/${id}/active`,
   ADMIN_DELETE_USER: (id: string) => `${API_BASE_URL}/api/admin/users/${id}`,
   ADMIN_STATS: `${API_BASE_URL}/api/admin/stats`,
+  /** super_admin ONLY (backend: authorize('super_admin')); never requested for other roles. */
+  SUPER_OVERVIEW: `${API_BASE_URL}/api/admin/super-overview`,
   // Ground Monitoring site visibility (Admin Panel only): per site and per user.
   ADMIN_GROUND_SITES: `${API_BASE_URL}/api/admin/ground-sites`,
   ADMIN_GROUND_SITE_ACCESS: (id: string) => `${API_BASE_URL}/api/admin/ground-sites/${encodeURIComponent(id)}/access`,

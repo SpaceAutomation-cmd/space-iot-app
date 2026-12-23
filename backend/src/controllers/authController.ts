@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { logActivity } from '../utils/logActivity';
+import { requestMeta, type RequestMeta } from '../utils/requestMeta';
 import {
   addSession, clearRefreshCookie, familyOfToken, readRefreshToken, revokeFamily, rotateRefreshToken, setRefreshCookie,
 } from '../utils/refreshSession';
@@ -149,6 +150,27 @@ const auditAuth = (req: Request, user: any, action: string, details: Record<stri
     user ? { _id: user._id, name: user.name, email: user.email, role: user.role } : { email: String(details.email ?? 'unknown').toLowerCase().slice(0, 254) },
     action, 'auth', user?.email, user ? String(user._id) : undefined, { ip: clientIp(req), ...details },
   );
+
+/**
+ * Successful sign-in: stamp lastLogin* on the user (saved by the caller's next user.save(), i.e.
+ * attachRefreshToken) and return the request metadata for the LOGIN_SUCCESS audit entry.
+ */
+const stampLogin = (req: Request, user: any): RequestMeta => {
+  const meta = requestMeta(req);
+  user.lastLoginAt = new Date();
+  user.lastLoginIp = meta.ip ?? undefined;
+  user.lastLoginLocation = meta.location ?? undefined;
+  user.lastLoginUserAgent = meta.userAgentRaw ?? undefined;
+  return meta;
+};
+
+/** LOGIN_SUCCESS with ip, location, userAgent (summary + raw) and method. */
+const auditLoginSuccess = (req: Request, user: any, meta: RequestMeta, method: string, extra: Record<string, unknown> = {}) =>
+  auditAuth(req, user, 'LOGIN_SUCCESS', {
+    method, ...extra,
+    ...(meta.ip ? { ip: meta.ip } : {}),
+    location: meta.location, userAgent: meta.userAgent, userAgentRaw: meta.userAgentRaw,
+  });
 
 // ─── MAX_ATTEMPTS before lockout ──────────────────────────────────────────────
 const MAX_LOGIN_ATTEMPTS = 5;
@@ -338,11 +360,12 @@ export const login = async (req: Request, res: Response) => {
     // Issue tokens
     const accessToken = generateAccessToken(user._id.toString());
     const rawRefresh = generateRefreshToken(user._id.toString());
+    const meta = stampLogin(req, user);
     await attachRefreshToken(user, rawRefresh);
     setRefreshCookie(res, rawRefresh);
 
     console.log(`User logged in: ${user.email} (role: ${user.role})`);
-    auditAuth(req, user, 'LOGIN_SUCCESS', { method: 'password' });
+    auditLoginSuccess(req, user, meta, 'password');
 
     res.json({
       success: true,
@@ -437,10 +460,11 @@ export const googleAuth = async (req: Request, res: Response) => {
         await enforceSuperAdminIfNeeded(user);
         const accessToken = generateAccessToken(user._id.toString());
         const rawRefresh = generateRefreshToken(user._id.toString());
+        const meta = stampLogin(req, user);
         await attachRefreshToken(user, rawRefresh);
         setRefreshCookie(res, rawRefresh);
         console.log(`Google login (new): ${user.email}`);
-        auditAuth(req, user, 'LOGIN_SUCCESS', { method: 'google', newUser: true });
+        auditLoginSuccess(req, user, meta, 'google', { newUser: true });
         return res.json({ success: true, token: accessToken, isNewUser: true, user: buildUserResponse(user) });
       }
     } else {
@@ -457,11 +481,12 @@ export const googleAuth = async (req: Request, res: Response) => {
     await enforceSuperAdminIfNeeded(user);
     const accessToken = generateAccessToken(user._id.toString());
     const rawRefresh = generateRefreshToken(user._id.toString());
+    const meta = stampLogin(req, user);
     await attachRefreshToken(user, rawRefresh);
     setRefreshCookie(res, rawRefresh);
     console.log(`Google login: ${user.email}`);
 
-    auditAuth(req, user, 'LOGIN_SUCCESS', { method: 'google' });
+    auditLoginSuccess(req, user, meta, 'google');
     res.json({ success: true, token: accessToken, isNewUser: false, user: buildUserResponse(user) });
   } catch (error: any) {
     console.error('Google auth error:', error);
@@ -749,10 +774,12 @@ export const verifyOTP = async (req: Request, res: Response) => {
 
       const accessToken = generateAccessToken(user._id.toString());
       const rawRefresh = generateRefreshToken(user._id.toString());
+      const meta = stampLogin(req, user);
       await attachRefreshToken(user, rawRefresh);
       setRefreshCookie(res, rawRefresh);
 
       console.log(`Email verified: ${user.email}`);
+      auditLoginSuccess(req, user, meta, 'email_verification');
       return res.json({ success: true, token: accessToken, user: buildUserResponse(user) });
     }
 
@@ -1123,11 +1150,12 @@ export const login2FA = async (req: Request, res: Response) => {
 
     const accessToken = generateAccessToken(user._id.toString());
     const rawRefresh = generateRefreshToken(user._id.toString());
+    const meta = stampLogin(req, user);
     await attachRefreshToken(user, rawRefresh);
     setRefreshCookie(res, rawRefresh);
 
     console.log(`2FA verified, logged in: ${user.email}`);
-    auditAuth(req, user, 'LOGIN_SUCCESS', { method: 'password+2fa', backupCodeUsed: !valid });
+    auditLoginSuccess(req, user, meta, 'password+2fa', { backupCodeUsed: !valid });
     res.json({ success: true, token: accessToken, user: buildUserResponse(user) });
   } catch (error) {
     console.error('Login 2FA error:', error);
