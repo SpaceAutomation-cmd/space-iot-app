@@ -1,5 +1,5 @@
 import { Inter as FontSans } from 'next/font/google';
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import { Providers } from '@/components/Providers';
 import { LenisProvider } from '@/lib/smoothScroll';
@@ -18,6 +18,22 @@ export const metadata: Metadata = {
   description:
     'SpaceIoT is an industrial IoT platform for telemetry, SCADA monitoring, alerts, role-based access control, and operational reporting.',
   applicationName: 'SpaceIoT',
+  // Installable app (PWA): public/manifest.webmanifest, public/sw.js, components/PwaManager.tsx.
+  manifest: '/manifest.webmanifest',
+  appleWebApp: {
+    capable: true,
+    title: 'SpaceIoT',
+    statusBarStyle: 'black-translucent',
+  },
+  icons: {
+    icon: [
+      { url: '/icon.png', type: 'image/png', sizes: 'any' },
+      { url: '/icons/icon-192.png', type: 'image/png', sizes: '192x192' },
+      { url: '/icons/icon-512.png', type: 'image/png', sizes: '512x512' },
+    ],
+    apple: [{ url: '/icons/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
+  },
+  formatDetection: { telephone: false },
   keywords: [
     'industrial iot',
     'scada monitoring',
@@ -46,6 +62,14 @@ export const metadata: Metadata = {
   },
 };
 
+/** viewport-fit=cover: the installed app draws under the notch / home indicator; globals.css pads the safe areas. */
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+  themeColor: '#0f172a',
+};
+
 export default function RootLayout({
   children,
 }: {
@@ -53,10 +77,6 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <link rel="icon" type="image/png" href="/icon.png" sizes="any" />
-      </head>
       <body className={`${fontSans.variable} font-sans antialiased`}>
         <Providers>
           {/* Temporarily disabled Lenis to debug scrolling issues */}

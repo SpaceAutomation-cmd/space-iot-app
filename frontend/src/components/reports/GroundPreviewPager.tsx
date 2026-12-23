@@ -16,7 +16,8 @@ export interface GroundPreviewPagerProps {
   onPageSize: (pageSize: number) => void;
 }
 
-const btn = 'h-8 px-2.5 text-xs rounded-lg border border-border/60 hover:bg-muted/40 disabled:opacity-50 disabled:cursor-not-allowed';
+// Phones: 36 px touch targets, the four page buttons share the row evenly; desktop is unchanged.
+const btn = 'h-9 sm:h-8 flex-1 sm:flex-none px-2.5 text-xs rounded-lg border border-border/60 hover:bg-muted/40 disabled:opacity-50 disabled:cursor-not-allowed';
 
 export function GroundPreviewPager({ pagination, rowsOnPage, busy, onPage, onPageSize }: GroundPreviewPagerProps) {
   const s = groundPagerState(pagination, rowsOnPage);
@@ -29,14 +30,14 @@ export function GroundPreviewPager({ pagination, rowsOnPage, busy, onPage, onPag
         <span aria-hidden="true"> · </span>
         <span data-testid="gw-page">{s.pageLabel}</span>
       </p>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <label className="flex items-center gap-1.5 mr-1">
+      <div className="flex w-full sm:w-auto flex-wrap items-center gap-1.5">
+        <label className="flex w-full sm:w-auto items-center gap-1.5 mr-1">
           <span className="text-muted-foreground">Rows per page</span>
           <select
             value={pagination.pageSize}
             disabled={busy}
             onChange={(e) => onPageSize(Number(e.target.value))}
-            className="h-8 px-2 text-xs rounded-lg border border-border/60 bg-background text-foreground dark:[color-scheme:dark]"
+            className="h-9 sm:h-8 px-2 text-xs rounded-lg border border-border/60 bg-background text-foreground dark:[color-scheme:dark]"
           >
             {sizes.map((n) => <option key={n} value={n}>{n}</option>)}
           </select>

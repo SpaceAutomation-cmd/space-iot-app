@@ -126,7 +126,7 @@ export function Navbar() {
   return (
     <>
       <motion.nav
-        className={`fixed top-0 z-50 w-full transition-colors duration-300 ${
+        className={`app-safe-top fixed top-0 z-50 w-full transition-colors duration-300 ${
           isScrolled
             ? 'bg-background/80 backdrop-blur-xl border-b border-border/50 shadow-lg shadow-black/5'
             : 'bg-transparent'
@@ -373,7 +373,7 @@ export function Navbar() {
 
             {/* Menu Panel */}
             <motion.div
-              className="fixed top-0 right-0 bottom-0 w-full max-w-sm bg-background border-l border-border/50 z-50 lg:hidden overflow-y-auto"
+              className="app-safe-y fixed top-0 right-0 bottom-0 w-full max-w-sm bg-background border-l border-border/50 z-50 lg:hidden overflow-y-auto"
               initial={{ x: '100%' }}
               animate={{ x: 0 }}
               exit={{ x: '100%' }}

@@ -42,6 +42,8 @@ function GroundMonitoringView() {
   const [loaded, setLoaded] = useState(false);
   /** Bumped after a site registry change: remounts the dashboard so it re-reads its site list. */
   const [frameKey, setFrameKey] = useState(0);
+  /** iPhone Safari has no element fullscreen: the button is only shown where it works. */
+  const [canFullscreen, setCanFullscreen] = useState(false);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const socketRef = useRef<Socket | null>(null);
@@ -73,6 +75,10 @@ function GroundMonitoringView() {
       leave: () => { socketRef.current?.emit('leaveGroundSite'); },
     },
   }), []);
+
+  useEffect(() => {
+    setCanFullscreen(document.fullscreenEnabled === true && typeof boxRef.current?.requestFullscreen === 'function');
+  }, []);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => bridge.onMessage(event);
@@ -121,26 +127,28 @@ function GroundMonitoringView() {
   };
 
   return (
-    <div className="flex flex-col h-full min-h-[36rem] gap-3 px-4 py-4 md:py-5">
-      <header className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex flex-col h-full min-h-[36rem] gap-3 px-2 py-3 sm:px-4 sm:py-4 md:py-5">
+      <header className="flex flex-wrap items-center justify-between gap-3 px-1 sm:px-0">
         <div className="min-w-0">
           <h1 className="flex items-center gap-2 text-xl sm:text-2xl font-bold text-foreground">
             <Droplets className="w-5 h-5 text-brand-600 dark:text-brand-400" aria-hidden="true" /> Ground Monitoring
           </h1>
-          <p className="text-sm text-muted-foreground mt-0.5">GLT500T groundwater SCADA — water level, temperature, site calibration and events.</p>
+          <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">GLT500T groundwater SCADA — water level, temperature, site calibration and events.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <ManageGroundSitesButton onSitesChanged={reloadDashboard} />
-          <button
-            type="button"
-            onClick={fullscreen}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-xl border border-border/50 bg-card/80 hover:border-brand-500/40 transition-colors"
-          >
-            <Maximize2 className="w-4 h-4" aria-hidden="true" /> Fullscreen
-          </button>
+          {canFullscreen && (
+            <button
+              type="button"
+              onClick={fullscreen}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-xl border border-border/50 bg-card/80 hover:border-brand-500/40 transition-colors"
+            >
+              <Maximize2 className="w-4 h-4" aria-hidden="true" /> Fullscreen
+            </button>
+          )}
         </div>
       </header>
-      <div ref={boxRef} className="relative flex-1 min-h-0 rounded-2xl border border-border/50 bg-white overflow-hidden shadow-sm">
+      <div ref={boxRef} className="relative flex-1 min-h-0 rounded-xl sm:rounded-2xl border border-border/50 bg-white overflow-hidden shadow-sm">
         {!loaded && (
           <div className="absolute inset-0 flex items-center justify-center gap-2 text-sm text-slate-500" role="status">
             <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> Loading Ground Monitoring…

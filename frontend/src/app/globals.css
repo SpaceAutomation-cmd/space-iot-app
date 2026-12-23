@@ -2702,3 +2702,43 @@ select {
 @keyframes sld-flow { to { stroke-dashoffset: -22; } }
 @media (prefers-reduced-motion: reduce) { .sld-flow { animation: none; } }
 .sld-card:focus-visible > rect:first-child { stroke-width: 4; }
+
+/* ─── Installable app (PWA) and phones (360–430 px) ───────────────────────────────────────────────
+   layout.tsx sets viewport-fit=cover and apple-mobile-web-app-status-bar-style black-translucent, so
+   the installed app draws under the notch, the status bar and the home indicator. env(safe-area-*) is
+   0 on desktop and in an ordinary browser tab, so none of this changes the desktop layout. */
+.app-shell {
+  height: 100vh;
+  height: 100dvh;           /* phones: the visible viewport, not the one behind the browser toolbars */
+}
+.app-topbar {
+  height: calc(3.5rem + env(safe-area-inset-top, 0px));
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.app-menu-button {
+  top: calc(0.875rem + env(safe-area-inset-top, 0px));
+  left: calc(0.875rem + env(safe-area-inset-left, 0px));
+}
+.app-safe-top { padding-top: env(safe-area-inset-top, 0px); }
+.app-safe-y {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.app-shell-main {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pwa-banner { padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px)); }
+
+@media (max-width: 640px) {
+  /* A too-wide child must never make the whole page pan sideways (clip keeps position: sticky working). */
+  html, body { overflow-x: clip; }
+}
+
+/* iOS Safari zooms the page into any focused field under 16 px; keep phones at 16 px. */
+@supports (-webkit-touch-callout: none) {
+  @media (max-width: 640px) {
+    input:not([type='checkbox']):not([type='radio']):not([type='range']), select, textarea { font-size: 16px !important; }
+  }
+}

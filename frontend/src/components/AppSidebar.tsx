@@ -444,7 +444,7 @@ export function AppSidebar() {
 
       {/* ── Mobile hamburger ───────────────────────────────── */}
       <button
-        className="lg:hidden fixed top-3.5 left-3.5 z-50 p-2 bg-card/95 backdrop-blur-sm border border-border/50 rounded-xl shadow-md"
+        className="app-menu-button lg:hidden fixed z-50 p-2 bg-card/95 backdrop-blur-sm border border-border/50 rounded-xl shadow-md"
         onClick={() => setMobileOpen(true)}
         aria-label="Open menu"
       >
@@ -463,7 +463,7 @@ export function AppSidebar() {
               onClick={() => setMobileOpen(false)}
             />
             <motion.aside
-              className="lg:hidden fixed inset-y-0 left-0 w-60 bg-card border-r border-border/50 z-50 flex flex-col shadow-xl"
+              className="app-safe-y lg:hidden fixed inset-y-0 left-0 w-60 bg-card border-r border-border/50 z-50 flex flex-col shadow-xl"
               initial={{ x: -260 }}
               animate={{ x: 0 }}
               exit={{ x: -260 }}

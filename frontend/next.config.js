@@ -47,6 +47,7 @@ function apiOrigins(apiUrl) {
  * 'unsafe-inline' stays in script-src because Next.js emits inline bootstrap scripts and nonces
  * would force every page to render dynamically; third-party script ORIGINS are still blocked, and
  * object/base/form/frame-ancestors are locked. `next dev` also needs eval and the HMR websocket.
+ * PWA: the manifest and the service worker (public/sw.js) may only come from this origin.
  */
 function buildContentSecurityPolicy({ apiUrl, dev = false } = {}) {
   const api = apiOrigins(apiUrl || 'http://localhost:5000');
@@ -59,7 +60,8 @@ function buildContentSecurityPolicy({ apiUrl, dev = false } = {}) {
     'img-src': ["'self'", 'data:', 'blob:', 'https://*.tile.openstreetmap.org', 'https://unpkg.com', 'https://*.googleusercontent.com', ...api.slice(0, 1)],
     'connect-src': ["'self'", ...api, google, 'data:', 'blob:', ...(dev ? ['ws://localhost:*', 'http://localhost:*'] : [])],
     'frame-src': ["'self'", google],
-    'worker-src': ["'self'", 'blob:'],
+    'worker-src': ["'self'"],
+    'manifest-src': ["'self'"],
     'media-src': ["'self'", 'data:', 'blob:'],
     'object-src': ["'none'"],
     'base-uri': ["'self'"],
@@ -89,6 +91,15 @@ const GROUND_MONITORING_CSP = [
   "form-action 'none'",
   "object-src 'none'",
 ].join('; ');
+
+/**
+ * The service worker script (public/sw.js) is always re-fetched, so a fix reaches every installed app on
+ * its next visit; its scope is the whole app. Keep in sync with vercel.json.
+ */
+const SERVICE_WORKER_HEADERS = [
+  { key: 'Cache-Control', value: 'no-cache, no-store, must-revalidate' },
+  { key: 'Service-Worker-Allowed', value: '/' },
+];
 
 /** @type {(opts: { apiUrl: string, dev: boolean }) => import('next').NextConfig} */
 const makeNextConfig = ({ apiUrl, dev }) => ({
@@ -162,6 +173,11 @@ const makeNextConfig = ({ apiUrl, dev }) => ({
           },
         ],
       },
+      // PWA service worker: never cached by the browser or a CDN (see SERVICE_WORKER_HEADERS).
+      {
+        source: '/sw.js',
+        headers: SERVICE_WORKER_HEADERS,
+      },
       // public/ground-monitoring/ is embedded by /scada/ground-monitoring (same-origin iframe
       // only), sandboxed (GM-02). Keep in sync with vercel.json.
       {
@@ -191,3 +207,4 @@ module.exports = (phase) => {
 module.exports.assertProductionApiUrl = assertProductionApiUrl;
 module.exports.buildContentSecurityPolicy = buildContentSecurityPolicy;
 module.exports.GROUND_MONITORING_CSP = GROUND_MONITORING_CSP;
+module.exports.SERVICE_WORKER_HEADERS = SERVICE_WORKER_HEADERS;

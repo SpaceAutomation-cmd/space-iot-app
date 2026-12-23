@@ -226,9 +226,10 @@ function GroundwaterReportsPanel() {
           <p className="text-xs text-muted-foreground mt-0.5">GLT500T water level (m below ground), temperature, sensor voltages, signal and sensor status, from the permanent historian.</p>
         </div>
         <div className="flex flex-wrap items-end gap-3">
-          <label className="flex flex-col gap-1 min-w-0">
+          {/* Phones: the site picker fills the row next to the reload button (long site labels overflowed). */}
+          <label className="flex flex-col gap-1 min-w-0 max-sm:w-[calc(100%-3.25rem)]">
             <span className="text-xs text-muted-foreground">Site</span>
-            <select value={topic} onChange={(e) => setTopic(e.target.value)} disabled={sites === null || sites.length === 0} className={`${gwControl} max-w-[20rem]`}>
+            <select value={topic} onChange={(e) => setTopic(e.target.value)} disabled={sites === null || sites.length === 0} className={`${gwControl} max-w-[20rem] max-sm:w-full`}>
               {sites === null && <option value="">Loading sites…</option>}
               {sites !== null && sites.length === 0 && <option value="">No sites with data yet</option>}
               {(sites ?? []).map((s) => <option key={s.siteTopic} value={s.siteTopic}>{groundSiteLabel(s, (iso) => formatGroundTime(iso, tz))}</option>)}
@@ -510,7 +511,7 @@ export default function ReportsPage() {
 
   return (
     <MainLayout>
-      <div className="container mx-auto px-4 py-6 md:py-8 max-w-7xl space-y-6">
+      <div className="container mx-auto px-3 sm:px-4 py-5 md:py-8 max-w-7xl space-y-6">
 
           {/* Header */}
           <motion.div
@@ -549,13 +550,14 @@ export default function ReportsPage() {
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.15, duration: 0.4 }}
-            className="flex flex-wrap gap-2"
+            className="-mx-3 flex gap-2 overflow-x-auto px-3 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:pb-0"
           >
+            {/* Phones: one swipeable row of tabs instead of four wrapped rows. */}
             {visibleTabs.map((tab) => (
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium border transition-all duration-200 ${
+                className={`flex shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2.5 rounded-xl text-sm font-medium border transition-all duration-200 ${
                   activeTab === tab.id ? tab.activeColor : 'bg-muted/30 text-muted-foreground hover:bg-muted/50 border-transparent'
                 }`}
               >

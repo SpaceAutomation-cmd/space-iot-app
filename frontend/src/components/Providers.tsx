@@ -4,6 +4,7 @@ import { ReactNode, useEffect } from 'react';
 import { ThemeProvider } from 'next-themes';
 import { StoreProvider } from '@/store/StoreProvider';
 import { AuthGuard } from './AuthGuard';
+import { PwaManager } from './PwaManager';
 import { useAppDispatch } from '@/store/StoreProvider';
 import { fetchSystemConfig } from '@/store/slices/configSlice';
 import { logout, sessionRefreshed } from '@/store/slices/authSlice';
@@ -45,6 +46,7 @@ export function Providers({ children }: { children: ReactNode }) {
         <AuthGuard>
           {children}
         </AuthGuard>
+        <PwaManager />
       </ThemeProvider>
     </StoreProvider>
   );

@@ -34,7 +34,7 @@ export function MainLayout({ children, showFooter = true, padNavbar = true }: Ma
   // ── Authenticated App Shell (sidebar + topbar) ─────────────────────────────
   if (useAppShell) {
     return (
-      <div className="flex h-screen overflow-hidden bg-background">
+      <div className="app-shell flex overflow-hidden bg-background">
         <a
           href="#main-content"
           className="skip-link"

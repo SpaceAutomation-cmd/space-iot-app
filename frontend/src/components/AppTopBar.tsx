@@ -235,22 +235,23 @@ export function AppTopBar() {
 
   return (
     <>
-      <header className="h-14 border-b border-border/40 bg-card/75 backdrop-blur-xl flex items-center px-4 sm:px-6 gap-3 shrink-0 z-20">
+      <header className="app-topbar border-b border-border/40 bg-card/75 backdrop-blur-xl flex items-center px-4 sm:px-6 gap-3 shrink-0 z-20">
         <div className="lg:hidden w-8 shrink-0" />
 
         <div className="flex items-center gap-1.5 min-w-0">
           {meta?.parent && (
             <>
+              {/* Phones (< 640 px) show only the page title: the breadcrumb parent crowded the bar. */}
               <Link
                 href={meta.parent.href}
-                className="text-xs text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
+                className="hidden sm:inline text-xs text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
               >
                 {meta.parent.label}
               </Link>
-              <ChevronRight className="w-3 h-3 text-muted-foreground/50 shrink-0" />
+              <ChevronRight className="hidden sm:block w-3 h-3 text-muted-foreground/50 shrink-0" />
             </>
           )}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             {meta?.icon && <meta.icon className="w-3.5 h-3.5 text-muted-foreground shrink-0" />}
             <h1 className="text-sm font-semibold text-foreground truncate">
               {meta?.label ?? 'SpaceIoT'}
