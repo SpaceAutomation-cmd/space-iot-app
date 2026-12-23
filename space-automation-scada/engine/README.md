@@ -106,6 +106,19 @@ $env:SCADA_INGEST_SERVICE_TOKEN = "<32+ random characters>"   # DEVELOPMENT ONLY
 
 The gateway is `../desktop/scada_gateway`. Contract: `../contracts/api/API_CONTRACTS.md` §3C. Stop the simulator for a project while a gateway pushes real values into it, otherwise both write the same tags.
 
+### Phase 2B: trends, run-hours, shift / daily reports
+
+| Method | Path | Auth |
+|---|---|---|
+| GET | `/api/v1/scada/projects/{id}/trends?tagIds=a,b&from=&to=&bucketSeconds=` | token + page, any project role: min / max / avg / last and quality counts per time bucket (1–10 tags, ≤ 31 days, ~300 buckets per tag by default) |
+| GET | `/api/v1/scada/projects/{id}/run-hours?from=&to=` | as above: cumulative run-hours and starts per run-feedback tag; with a window also period hours / starts from history |
+| GET | `/api/v1/scada/projects/{id}/reports/shift?mode=shift_a\|shift_b\|shift_c\|daily\|custom&date=&tz=&format=json\|csv` | as above: analog KPIs, pump run-hours and alarm summary for a shift (06–14, 14–22, 22–06), a day or a custom window; CSV with formula-injection guard |
+
+- **Run-feedback tags:** boolean tags named `*.Run`, `*.Running` or `*.RunFeedback`, or with `trackRunHours: true` (PLC tag create / update). Starts are rising edges; running time adds up between GOOD samples, never across a gap longer than `SCADA_TAG_STALE_SECONDS`.
+- **Persistence:** `scada_run_hours` (unique `(projectId, tagId)`), written every `SCADA_RUN_HOURS_FLUSH_SECONDS` (5) off the event loop, reloaded at start-up.
+- **Report zone:** `SCADA_REPORT_TIMEZONE` (default `Asia/Kolkata`). No `tzdata` dependency: a fixed-offset table covers common zones when the system has no zone database.
+- Full contract: `../contracts/api/API_CONTRACTS.md` §3G.
+
 ### Phase 2A: alarms, acknowledgement and events
 
 | Method | Path | Auth |

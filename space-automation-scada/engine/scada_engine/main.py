@@ -25,11 +25,13 @@ from .api_alarms import alarms
 from .api_gateways import gateways
 from .api_members import members
 from .api_plc import plc
+from .api_reports import reports
 from .config import Settings, load_settings
 from .db import OwnedDatabase, database_name
 from .gateways import GatewayCredentials, MongoGatewayStore
 from .health import HealthMonitor
 from .live_runtime import LiveRuntime
+from .run_hours import RunHoursTracker
 from .simulator import SimulatorManager
 from .sweeper import StaleSweeper
 
@@ -80,6 +82,13 @@ def create_app(settings: Settings | None = None, db: OwnedDatabase | None = None
         if settings.ingest_auth_enabled:
             log.warning("SCADA_INGEST_SERVICE_TOKEN (shared, development only) is accepted for EVERY project: "
                         "use project-bound gateway tokens outside development")
+        run_hours = app.state.run_hours
+        try:   # restore isRunning so a pump still running after a restart is not counted as a new start
+            await asyncio.to_thread(run_hours.load)
+        except Exception as e:   # retried by the background task
+            log.warning("run-hours state not loaded at start-up (%s); retrying in the background", type(e).__name__)
+        run_hours_task = asyncio.get_running_loop().create_task(run_hours.run(settings.SCADA_RUN_HOURS_FLUSH_SECONDS),
+                                                                name="scada-run-hours")
         sweep = None
         if settings.SCADA_ALARM_SWEEP_SECONDS > 0:
             sweep = asyncio.get_running_loop().create_task(app.state.sweeper.run(settings.SCADA_ALARM_SWEEP_SECONDS),
@@ -90,6 +99,12 @@ def create_app(settings: Settings | None = None, db: OwnedDatabase | None = None
             with suppress(asyncio.CancelledError):
                 await sweep
         await app.state.simulator.stop_all()
+        run_hours_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await run_hours_task
+        if run_hours.pending():   # last attempt to store run-hours increments
+            with suppress(Exception):
+                await asyncio.to_thread(run_hours.flush)
         writer.cancel()
         with suppress(asyncio.CancelledError):
             await writer
@@ -111,6 +126,8 @@ def create_app(settings: Settings | None = None, db: OwnedDatabase | None = None
     app.state.simulator = SimulatorManager(app.state.live)
     app.state.alarms = AlarmEngine(MongoAlarmRepository(lambda: app.state.db), clock=lambda: app.state.live.clock())
     app.state.live.listeners.append(app.state.alarms.evaluate)
+    app.state.run_hours = RunHoursTracker(settings, lambda: app.state.db, app.state.live.config, clock=lambda: app.state.live.clock())
+    app.state.live.listeners.append(app.state.run_hours.observe)
     app.state.sweeper = StaleSweeper(app.state.live, app.state.alarms)
     app.state.gateways = GatewayCredentials(MongoGatewayStore(lambda: app.state.db), clock=lambda: app.state.live.clock())
 
@@ -140,4 +157,5 @@ def create_app(settings: Settings | None = None, db: OwnedDatabase | None = None
     app.include_router(alarms)
     app.include_router(gateways)
     app.include_router(members)
+    app.include_router(reports)
     return app

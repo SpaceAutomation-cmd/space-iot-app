@@ -26,6 +26,7 @@ SCADA_OWNED_COLLECTIONS: frozenset[str] = frozenset({
     "scada_alarm_rules",   # Phase 2A: alarm rules
     "scada_alarm_events",  # Phase 2A: alarm journal (RAISED / ACKNOWLEDGED / CLEARED); scada_alarms holds instances
     "scada_gateways",      # Phase 2A hardening: per-gateway, project-bound credentials (token hash only)
+    "scada_run_hours",     # Phase 2B: cumulative pump / motor run-hours and start counters per tag
 })
 
 # Core-owned collections the engine may READ. Anything else (refresh tokens live inside users,
@@ -147,6 +148,8 @@ class OwnedDatabase:
             # Batch 2: projects shared with a member (P1-7); journal sequence seeding at start-up (P2-7)
             self.scada("scada_projects").create_index([("members.userId", ASCENDING)], name="members_user"),
             self.scada("scada_alarm_events").create_index([("seq", DESCENDING)], name="seq_desc"),
+            # Phase 2B: one run-hours record per tracked tag
+            self.scada("scada_run_hours").create_index([("projectId", ASCENDING), ("tagId", ASCENDING)], name="project_tag_unique", unique=True),
         ]
         days = {**DEFAULT_RETENTION_DAYS, **(retention_days or {})}
         for kind, (coll, field, name, partial) in TTL_INDEXES.items():

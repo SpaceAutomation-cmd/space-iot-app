@@ -13,15 +13,16 @@ afterEach(cleanup);
 function fakeApi() {
   const fetchImpl = vi.fn(async (url: RequestInfo | URL, _init?: RequestInit) => {
     const u = String(url);
-    if (u.includes('/history?')) {
-      const tagId = new URL(u).searchParams.get('tagId');
+    if (u.includes('/trends?')) {
+      const tagId = new URL(u).searchParams.get('tagIds');
+      const b = (ts: string, v: number) => ({ ts, min: v - 0.5, max: v + 0.5, avg: v, last: v, count: 2, goodCount: 2, uncertainCount: 0, badCount: 0 });
       return new Response(JSON.stringify({
-        projectId: PROJECT, tagId, from: '2026-12-20T07:00:00Z', to: '2026-12-20T08:00:00Z', count: 3, truncated: false,
-        points: [
-          { ts: '2026-12-20T07:50:00Z', value: 10, quality: 'GOOD', qualityReason: null, simulation: true },
-          { ts: '2026-12-20T07:55:00Z', value: 12, quality: 'GOOD', qualityReason: null, simulation: true },
-          { ts: '2026-12-20T07:58:00Z', value: 11, quality: 'GOOD', qualityReason: null, simulation: true },
-        ],
+        projectId: PROJECT, from: '2026-12-20T07:00:00.000Z', to: '2026-12-20T08:00:00.000Z', bucketSeconds: 15, autoBucket: true, targetBuckets: 300,
+        series: [{
+          tagId, name: A.pressure, description: null, unit: 'bar', dataType: 'number', euMin: 0, euMax: 10, truncated: false,
+          buckets: [b('2026-12-20T07:50:00.000Z', 10), b('2026-12-20T07:55:00.000Z', 12), b('2026-12-20T07:58:00.000Z', 11)],
+          summary: { min: 9.5, max: 12.5, avg: 11, last: 11, samples: 6, goodSamples: 6, uncertainSamples: 0, badSamples: 0 },
+        }],
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
     return new Response(JSON.stringify({ detail: { code: 'NOT_MOCKED', message: u } }), { status: 404 });
@@ -74,14 +75,15 @@ describe('Pump House mimic -> Equipment popup', () => {
     expect(screen.queryByTestId('equipment-popup')).toBeNull();
   });
 
-  it('Trends tab fetches history (Bearer header, tagId query) and appends live points', async () => {
+  it('Trends tab fetches downsampled /trends (Bearer header, tagIds query) and appends live points', async () => {
     const { api, fetchImpl } = fakeApi();
     const { rerender } = render(<Harness live={baseLive()} api={api} />);
     fireEvent.click(screen.getByTestId('equip-PT-101'));
     fireEvent.click(screen.getByTestId('tab-trends'));
     await waitFor(() => expect(screen.getByTestId('trend-chart')).toBeTruthy());
     const [url, init] = fetchImpl.mock.calls[0];
-    expect(String(url)).toContain(`/api/v1/scada/projects/${PROJECT}/history?tagId=${encodeURIComponent(`modbus:${DEVICE}:ai:1`)}`);
+    expect(String(url)).toContain(`/api/v1/scada/projects/${PROJECT}/trends?tagIds=${encodeURIComponent(`modbus:${DEVICE}:ai:1`)}`);
+    expect(String(url)).toMatch(/&from=.+&to=/);
     expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer tok.en.value');
     const circlesBefore = screen.getByTestId('trend-chart').querySelector('path.trend-line')!.getAttribute('d')!;
     const next = applyUpdate(baseLive(), [liveTag(A.pressure, { value: 5.1, sourceTime: '2026-12-20T08:00:05Z' })]);

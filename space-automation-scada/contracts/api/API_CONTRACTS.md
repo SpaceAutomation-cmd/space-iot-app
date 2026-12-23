@@ -501,6 +501,64 @@ Too low a role answers 403 `ROLE_FORBIDDEN`; a project the caller cannot open an
 
 All three need the `owner` project role. `GET /projects` lists owned and shared projects with `role`, `shared` and `memberCount`. Capabilities add `projectMembers`, `modbusDataTypes`, `uncertainQuality`, `alarmOutbox`, `projectRoles`, `quality`, `wordOrders`.
 
+## 3G. Phase 2B: trends, pump run-hours, shift / daily reports
+
+Read-only. Any project member (`viewer`, `operator`, `engineer`, `owner`) may read trends and run-hours and export reports; a caller who cannot open the project gets 404 `PROJECT_NOT_FOUND`, and without Core's `scada` page 403 `PAGE_FORBIDDEN`. Times are ISO-8601 with a zone (`Z` or an offset); a naive time answers 422 `INVALID_TIME`. MongoDB down answers 503 `DB_UNAVAILABLE`. Capabilities add `trends`, `runHours`, `shiftReports`.
+
+### Trends: `GET /projects/{pid}/trends`
+
+| Parameter | Rule |
+|---|---|
+| `tagIds` | 1 to 10 tag ids, comma-separated, no duplicates (422 `INVALID_TAG_IDS`); an unknown id answers 404 `TAG_NOT_FOUND` |
+| `from`, `to` | default: the last hour up to now. `from` must be before `to` (422 `INVALID_TIME`); more than 31 days answers 422 `RANGE_TOO_LARGE` |
+| `bucketSeconds` | optional, 5..86400. Omitted: the smallest of 5 s, 10 s, 15 s, 30 s, 1, 2, 5, 10, 15, 30 min, 1, 2, 3, 6, 12, 24 h that gives each tag at most ~300 buckets (`autoBucket: true`). An explicit value that gives more than 2000 buckets answers 422 `TOO_MANY_BUCKETS` |
+
+Buckets come from stored `scada_history` samples. They are aligned to the Unix epoch, and empty buckets are left out (gaps stay gaps). A boolean counts as 0 / 1, so `avg` is the ON share. BAD samples count in `count` / `badCount` but not in `min` / `max` / `avg` / `last`. At most 200 000 samples are read per tag; more sets `truncated: true`.
+
+```json
+{"projectId": "...", "from": "2026-12-20T07:00:00.000Z", "to": "2026-12-20T08:00:00.000Z",
+ "bucketSeconds": 15, "autoBucket": true, "targetBuckets": 300,
+ "series": [{"tagId": "modbus:<device>:ai:1", "name": "PH01.Discharge.Pressure", "description": "...", "unit": "bar",
+             "dataType": "number", "euMin": 0, "euMax": 10, "truncated": false,
+             "buckets": [{"ts": "2026-12-20T07:00:00.000Z", "min": 4.1, "max": 4.3, "avg": 4.2, "last": 4.25,
+                          "count": 3, "goodCount": 3, "uncertainCount": 0, "badCount": 0}],
+             "summary": {"min": 3.9, "max": 5.2, "avg": 4.4, "last": 4.2, "samples": 240,
+                         "goodSamples": 238, "uncertainSamples": 0, "badSamples": 2}}]}
+```
+
+### Pump run-hours: `GET /projects/{pid}/run-hours`
+
+Tracked tags are boolean (DI / bool) tags whose alias ends in `Run`, `Running` or `RunFeedback` (`.`, `_` or `-` before it; for example `PH01.P01.Run`), or any boolean tag with `trackRunHours: true`. `trackRunHours: false` turns a matching alias off. The PLC tag create / update bodies accept `trackRunHours` (422 `INVALID_TAG` on a non-boolean tag); tag responses add `trackRunHours` and `runHoursTracked`.
+
+The live tracker reads every GOOD sample: a rising edge (OFF to ON) counts a start, and the time between two GOOD samples while ON is added to the running time. A gap longer than `SCADA_TAG_STALE_SECONDS`, or a non-GOOD sample in between, is not counted. Totals are kept in `scada_run_hours` (§ DATABASE_AND_INDEXES) and survive restarts.
+
+| Parameter | Rule |
+|---|---|
+| `from`, `to` | optional. With either, the answer adds `periodRunHours`, `periodRunSeconds` and `periodStarts`, computed from `scada_history` transitions in the window (the other bound defaults to 24 h / now; at most 31 days). Here a gap counts as an outage only beyond `SCADA_HISTORY_HEARTBEAT_SECONDS + SCADA_TAG_STALE_SECONDS` (`gapLimitSeconds`), because a steady value is written only at the history heartbeat. |
+
+```json
+{"projectId": "...", "generatedAt": "...", "from": null, "to": null, "gapLimitSeconds": 390, "staleLimitSeconds": 90,
+ "pumps": [{"tagId": "modbus:<device>:di:0", "name": "PH01.P01.Run", "description": "...", "deviceId": "...",
+            "liveState": "RUNNING", "liveQuality": "GOOD", "totalRunHours": 1234.25, "totalRunSeconds": 4443300,
+            "totalStarts": 310, "isRunning": true, "lastStartAt": "...", "lastStopAt": "..."}]}
+```
+
+`liveState` is RUNNING / STOPPED from the live value when it is GOOD, otherwise UNKNOWN.
+
+### Shift / daily report: `GET /projects/{pid}/reports/shift`
+
+| Parameter | Rule |
+|---|---|
+| `mode` | default `daily`. `shift_a` (06:00–14:00), `shift_b` (14:00–22:00), `shift_c` (22:00–06:00 next day), `daily` (00:00–24:00) or `custom` |
+| `date` | `YYYY-MM-DD` in the report zone, for every mode but `custom`; default today in that zone (422 `INVALID_DATE`) |
+| `from`, `to` | `custom` only, both required, at most 31 days (422 `INVALID_TIME` / `RANGE_TOO_LARGE`) |
+| `tz` | IANA zone, default `SCADA_REPORT_TIMEZONE` (`Asia/Kolkata`); 422 `UNKNOWN_TIMEZONE`. Without the zone database (Windows without `tzdata`) a built-in table of fixed offsets is used. |
+| `format` | `json` (default) or `csv` |
+
+JSON: `project {id, name, description}`, `mode`, `date`, `timezone`, `windowStart`, `windowEnd`, `generatedAt`, `analogSummary[]` (every number tag, at most 200, `analogTruncated`: `{tagId, name, description, unit, min, max, avg, last, samples, goodSamples, uncertainSamples, badSamples}`), `pumpRunHours[]` (`{tagId, name, periodRunHours, periodStarts, totalRunHours, totalStarts, isRunning, liveState}`) and `alarmSummary` (`totalEvents`, `raisedCount`, `ackCount`, `clearedCount`, `activeUnackCount` (open now), `bySeverity {CRITICAL, HIGH, MEDIUM, LOW}` (RAISED events), `recentEvents` (the 20 newest journal events in the window, §3D shape)).
+
+CSV: `Content-Type: text/csv; charset=utf-8` (UTF-8 BOM), `Content-Disposition: attachment; filename="scada-report-<mode>-<YYYY-MM-DD>.csv"`. Sections, separated by a blank line: **Report Header**, **Analog Summary**, **Pump Run-Hours**, **Alarm Summary** (counts, then the recent events). Times are `DD/MM/YYYY HH:mm:ss` in the report zone. A text cell starting with `=`, `+`, `-`, `@`, tab or carriage return gets a leading `'` so spreadsheets do not run it as a formula.
+
 ## 4. Engine → Core calls (`scada_engine/integrations/spaceiot_client.py`)
 
 Only existing Core routes are used:

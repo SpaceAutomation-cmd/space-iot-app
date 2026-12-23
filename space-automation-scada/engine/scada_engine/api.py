@@ -85,6 +85,9 @@ CAPABILITIES = {
     "modbusDataTypes": True,     # Batch 2: uint16 / int16 / uint32 / int32 / float32 / bit AI tags
     "uncertainQuality": True,    # Batch 2: 4-20 mA under_range / over_range are UNCERTAIN (clamped)
     "alarmOutbox": True,         # Batch 2: alarm state persisted in the background; acknowledgements only when stored
+    "trends": True,              # Phase 2B: GET /projects/{id}/trends (downsampled multi-tag buckets)
+    "runHours": True,            # Phase 2B: GET /projects/{id}/run-hours (pump run-hours and starts)
+    "shiftReports": True,        # Phase 2B: GET /projects/{id}/reports/shift (JSON / CSV)
     "mqtt": False,               # the engine has no MQTT connection
 }
 

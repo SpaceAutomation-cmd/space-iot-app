@@ -172,6 +172,8 @@ class PlcTagEdit(_Strict):
     dataType: ModbusDataType | None = Field(default=None, description="AI register encoding (default uint16); 32-bit types use address and address + 1")
     wordOrder: WordOrder | None = Field(default=None, description="Byte order of a 32-bit value (default ABCD, big-endian)")
     bitIndex: int | None = Field(default=None, ge=0, le=15, description="Bit of the register (0 = least significant); dataType bit only")
+    trackRunHours: bool | None = Field(default=None, description="Phase 2B: count run-hours / starts of this boolean tag "
+                                                                  "(null = automatic: aliases ending in .Run / .Running / .RunFeedback)")
 
 
 class PlcTagCreate(PlcTagEdit):

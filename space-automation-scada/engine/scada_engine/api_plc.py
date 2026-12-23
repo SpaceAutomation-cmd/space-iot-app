@@ -41,6 +41,7 @@ from .plc import (AREAS, DEFAULT_ENCODING, MAX_DEVICES_PER_PROJECT, MAX_TAGS_PER
                   Scaling, Diagnostics, address_in_device, check_bit_tag, check_tag_fields, default_alias, encoding_of,
                   merge_encoding, parse_tag_id, registers_of, tag_id, value_kind)
 from .scope import NotFound, TenantScope, role_allows
+from .run_hours import is_run_tag
 from .simulator import SimulatorLimit, SimulatorManager
 
 plc = APIRouter(prefix=API_PREFIX, tags=["plc"])
@@ -197,7 +198,8 @@ def _tag_out(t: dict[str, Any]) -> dict[str, Any]:
     out = {"tagId": t["tagId"], "alias": t["alias"], "deviceId": str(t["deviceId"]), "area": t["area"],
            "address": int(t["address"]), "dataType": value_kind(t),
            "access": "read", "description": t.get("description"), "engineeringUnit": t.get("engineeringUnit"),
-           "createdAt": iso(t.get("createdAt")), "updatedAt": iso(t.get("updatedAt"))}
+           "createdAt": iso(t.get("createdAt")), "updatedAt": iso(t.get("updatedAt")),
+           "trackRunHours": t.get("trackRunHours"), "runHoursTracked": is_run_tag(t)}
     if t["area"] == "ai":
         out.update(scaling=t.get("scaling"), diagnostics=t.get("diagnostics"), historyDeadband=t.get("historyDeadband"),
                    encoding=encoding_of(t), registers=registers_of(t))
@@ -221,7 +223,14 @@ def _new_tag(scope: TenantScope, project: dict[str, Any], device: dict[str, Any]
         doc["diagnostics"] = (edit.diagnostics or Diagnostics()).model_dump()
         doc["historyDeadband"] = edit.historyDeadband
         doc["encoding"] = merge_encoding(dict(DEFAULT_ENCODING), edit, edit.model_fields_set)
+    if edit.trackRunHours is not None:
+        doc["trackRunHours"] = edit.trackRunHours
     return doc
+
+
+def _check_run_hours(tag: dict[str, Any], track: bool | None) -> None:
+    if track and value_kind(tag) != "bool":
+        raise err(422, "INVALID_TAG", "trackRunHours applies to boolean tags (DI / DO, or an AI bit tag)")
 
 
 @plc.get("/projects/{project_id}/plc-tags")
@@ -255,6 +264,7 @@ def create_plc_tag(project_id: str, body: PlcTagCreate, request: Request, user: 
         raise err(422, "INVALID_TAG", str(e))
     if body.area == "ai":
         _check_encoding_fits(device, body.address, encoding)
+    _check_run_hours({"area": body.area, "encoding": encoding if body.area == "ai" else None}, body.trackRunHours)
     coll = db.scada("scada_plc_tags")
     if coll.count_documents(scope.project_filter(project["_id"])) >= MAX_TAGS_PER_PROJECT:
         raise err(409, "TAG_LIMIT", f"A project can have at most {MAX_TAGS_PER_PROJECT} PLC tags")
@@ -307,6 +317,9 @@ def update_plc_tag(project_id: str, tag_ref: str, body: PlcTagEdit, request: Req
     for f in ("description", "engineeringUnit", "historyDeadband"):
         if f in fields:
             update[f] = getattr(body, f)
+    if "trackRunHours" in fields:
+        _check_run_hours({**tag, **({"encoding": update["encoding"]} if "encoding" in update else {})}, body.trackRunHours)
+        update["trackRunHours"] = body.trackRunHours
     if "scaling" in fields:
         update["scaling"] = (body.scaling or Scaling()).model_dump()
     if "diagnostics" in fields:

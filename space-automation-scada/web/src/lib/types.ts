@@ -280,3 +280,141 @@ export type StreamMessage =
   | { type: 'alarm_snapshot'; projectId: string; serverTime: string; alarms: Alarm[]; counts: AlarmCounts }
   | { type: 'alarm_update'; serverTime: string; event: AlarmEventType; alarm: Alarm; counts: AlarmCounts }
   | { type: 'error'; code: string; message: string };
+
+// ─── Phase 2B: trends, run-hours, shift / daily reports (API_CONTRACTS §3G) ───
+
+/** One time bucket of GET /projects/{id}/trends (stored history samples; booleans count as 0 / 1). */
+export interface TrendBucket {
+  ts: string;
+  min: number | null;
+  max: number | null;
+  avg: number | null;
+  last: number | boolean | null;
+  count: number;
+  goodCount: number;
+  uncertainCount: number;
+  badCount: number;
+}
+
+export interface TrendSummary {
+  min: number | null;
+  max: number | null;
+  avg: number | null;
+  last: number | boolean | null;
+  samples: number;
+  goodSamples: number;
+  uncertainSamples: number;
+  badSamples: number;
+}
+
+export interface TrendSeries {
+  tagId: string;
+  name: string;
+  description: string | null;
+  unit: string | null;
+  dataType: 'bool' | 'number';
+  euMin: number | null;
+  euMax: number | null;
+  buckets: TrendBucket[];
+  summary: TrendSummary;
+  truncated: boolean;
+}
+
+export interface TrendsResponse {
+  projectId: string;
+  from: string;
+  to: string;
+  bucketSeconds: number;
+  autoBucket: boolean;
+  targetBuckets: number;
+  series: TrendSeries[];
+}
+
+export interface PumpRunHours {
+  tagId: string;
+  name: string;
+  description: string | null;
+  deviceId: string;
+  liveState: 'RUNNING' | 'STOPPED' | 'UNKNOWN';
+  liveQuality: Quality | null;
+  totalRunHours: number;
+  totalRunSeconds: number;
+  totalStarts: number;
+  isRunning: boolean;
+  lastStartAt: string | null;
+  lastStopAt: string | null;
+  /** Only when from / to were sent. */
+  periodRunHours?: number;
+  periodRunSeconds?: number;
+  periodStarts?: number;
+}
+
+export interface RunHoursResponse {
+  projectId: string;
+  generatedAt: string;
+  from: string | null;
+  to: string | null;
+  gapLimitSeconds: number;
+  staleLimitSeconds: number;
+  pumps: PumpRunHours[];
+}
+
+export type ReportMode = 'shift_a' | 'shift_b' | 'shift_c' | 'daily' | 'custom';
+
+export interface ReportQuery {
+  mode: ReportMode;
+  date?: string;   // YYYY-MM-DD (shift_* / daily)
+  from?: string;   // ISO-8601 (custom)
+  to?: string;
+  tz?: string;
+}
+
+export interface AnalogSummaryRow {
+  tagId: string;
+  name: string;
+  description: string | null;
+  unit: string | null;
+  min: number | null;
+  max: number | null;
+  avg: number | null;
+  last: number | null;
+  samples: number;
+  goodSamples: number;
+  uncertainSamples: number;
+  badSamples: number;
+}
+
+export interface ReportPumpRow {
+  tagId: string;
+  name: string;
+  periodRunHours: number;
+  periodStarts: number;
+  totalRunHours: number;
+  totalStarts: number;
+  isRunning: boolean;
+  liveState: PumpRunHours['liveState'];
+}
+
+export interface AlarmSummary {
+  totalEvents: number;
+  raisedCount: number;
+  ackCount: number;
+  clearedCount: number;
+  activeUnackCount: number;
+  bySeverity: Record<Severity, number>;
+  recentEvents: AlarmEvent[];
+}
+
+export interface ShiftReport {
+  project: { id: string; name: string; description: string | null };
+  mode: ReportMode;
+  date: string;
+  timezone: string;
+  windowStart: string;
+  windowEnd: string;
+  generatedAt: string;
+  analogSummary: AnalogSummaryRow[];
+  analogTruncated: boolean;
+  pumpRunHours: ReportPumpRow[];
+  alarmSummary: AlarmSummary;
+}

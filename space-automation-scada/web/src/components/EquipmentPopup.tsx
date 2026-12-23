@@ -4,7 +4,8 @@ import type { EngineApi } from '../lib/api';
 import { formatRaw, formatTime, formatValue } from '../lib/format';
 import { tagByAlias, type LiveState } from '../lib/liveStore';
 import { loopCurrentMa, pumpState, valveState, wireBreakStatus, type Equipment } from '../lib/pumpHouse';
-import type { LiveTag, PlcTag } from '../lib/types';
+import { bucketQuality, bucketValue, formatBucketSize, rangeWindow, TREND_RANGES, type TrendRange } from '../lib/trends';
+import type { LiveTag, PlcTag, TrendSeries } from '../lib/types';
 import { QualityBadge } from './QualityBadge';
 import { TrendChart, type TrendPoint } from './TrendChart';
 
@@ -113,14 +114,29 @@ function toPoint(tag: LiveTag): TrendPoint | null {
   return { t: new Date(when).getTime(), v: tag.value, quality: tag.quality };
 }
 
+const POPUP_RANGES: TrendRange[] = ['15m', '1h', '6h', '24h'];
+
+/** /trends buckets as chart points: bucket centre, avg (numbers) or last state (booleans), worst quality. */
+export function bucketsToPoints(series: TrendSeries, bucketSeconds: number): TrendPoint[] {
+  const half = (bucketSeconds * 1000) / 2;
+  const out: TrendPoint[] = [];
+  for (const b of series.buckets) {
+    const v = bucketValue(b, series.dataType);
+    if (v === null) continue;
+    out.push({ t: Date.parse(b.ts) + half, v: series.dataType === 'bool' ? v === 1 : v, quality: bucketQuality(b) });
+  }
+  return out;
+}
+
 function TrendsTab({ equipment, live, registry, api, projectId }: {
   equipment: Equipment; live: LiveState; registry: Record<string, PlcTag>; api: EngineApi; projectId: string;
 }) {
   const [alias, setAlias] = useState(equipment.primaryAlias);
+  const [range, setRange] = useState<TrendRange>('1h');
   const [points, setPoints] = useState<TrendPoint[]>([]);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState<string | null>(null);
-  const [truncated, setTruncated] = useState(false);
+  const [meta, setMeta] = useState<{ bucketSeconds: number; truncated: boolean } | null>(null);
   const tag = tagByAlias(live, alias);
   const tagId = tag?.tagId ?? registry[alias]?.tagId ?? null;
   const isBool = (tag?.dataType ?? registry[alias]?.dataType) === 'bool';
@@ -131,18 +147,19 @@ function TrendsTab({ equipment, live, registry, api, projectId }: {
     if (!tagId) { setStatus('error'); setError('This signal has no tag in the project.'); return; }
     setStatus('loading');
     let cancelled = false;
-    api.history(projectId, tagId, { limit: MAX_TREND_POINTS }).then(
-      (h) => {
+    api.trends(projectId, [tagId], rangeWindow(range, Date.now())).then(
+      (r) => {
         if (cancelled) return;
-        const hist = h.points.map((p) => ({ t: new Date(p.ts).getTime(), v: p.value, quality: p.quality }));
+        const s = r.series[0];
+        const hist = s ? bucketsToPoints(s, r.bucketSeconds) : [];
         setPoints((live) => mergePoints(hist, live));
-        setTruncated(h.truncated);
+        setMeta({ bucketSeconds: r.bucketSeconds, truncated: Boolean(s?.truncated) });
         setStatus('ready');
       },
       (e: Error) => { if (!cancelled) { setStatus('error'); setError(e.message); } },
     );
     return () => { cancelled = true; };
-  }, [api, projectId, tagId]);
+  }, [api, projectId, tagId, range]);
 
   // Append live WebSocket points as they arrive.
   const livePoint = tag ? toPoint(tag) : null;
@@ -158,7 +175,15 @@ function TrendsTab({ equipment, live, registry, api, projectId }: {
         <select id="trend-signal" value={alias} onChange={(e) => setAlias(e.target.value)} data-testid="trend-select">
           {equipment.tags.map((r) => <option key={r.alias} value={r.alias}>{r.label} ({r.alias})</option>)}
         </select>
-        <span className="muted small">Last hour from history + live stream{truncated ? ' (history truncated)' : ''}</span>
+        <div className="seg" role="group" aria-label="Time range">
+          {POPUP_RANGES.map((k) => (
+            <button key={k} className={range === k ? 'seg-btn active' : 'seg-btn'} aria-pressed={range === k} onClick={() => setRange(k)}
+                    data-testid={`popup-range-${k}`}>{TREND_RANGES.find((r) => r.key === k)!.label}</button>
+          ))}
+        </div>
+        <span className="muted small">
+          History{meta ? ` (${formatBucketSize(meta.bucketSeconds)} averages)` : ''} + live stream{meta?.truncated ? ' (history truncated)' : ''}
+        </span>
       </div>
       {status === 'loading' && <div className="muted" data-testid="trend-loading">Loading history…</div>}
       {status === 'error' && <div className="error-text">{error}</div>}

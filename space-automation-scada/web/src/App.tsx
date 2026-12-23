@@ -6,7 +6,9 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveTagTable } from './components/LiveTagTable';
 import { ProjectMembers } from './components/ProjectMembers';
 import { PumpHouseMimic } from './components/PumpHouseMimic';
+import { ReportsView } from './components/ReportsView';
 import { SessionBar } from './components/SessionBar';
+import { TrendsView } from './components/TrendsView';
 import { useLive } from './hooks/useLive';
 import { equipmentAlarms, projectPermissions } from './lib/alarms';
 import { ApiError, EngineApi } from './lib/api';
@@ -15,6 +17,11 @@ import { simulationActive } from './lib/liveStore';
 import { DEMO_PROJECT_NAME, equipmentById } from './lib/pumpHouse';
 import { clearToken, getToken, setToken } from './lib/session';
 import type { EngineHealth, Me, PlcTag, Project } from './lib/types';
+
+type View = 'mimic' | 'tags' | 'alarms' | 'trends' | 'reports';
+const VIEW_AREAS: Record<View, string> = {
+  mimic: 'Process mimic', tags: 'Live Tags', alarms: 'Alarms & Events', trends: 'Trends', reports: 'Reports',
+};
 
 const AUTH_CODES = new Set(['NO_TOKEN', 'TOKEN_EXPIRED', 'INVALID_TOKEN', 'INVALID_TOKEN_TYPE', 'USER_NOT_FOUND']);
 
@@ -27,7 +34,7 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [registry, setRegistry] = useState<Record<string, PlcTag>>({});
-  const [view, setView] = useState<'mimic' | 'tags' | 'alarms'>('mimic');
+  const [view, setView] = useState<View>('mimic');
   const [ackBusy, setAckBusy] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -210,6 +217,8 @@ export default function App() {
               Alarms &amp; Events
               {alarms.counts.unacked > 0 && <span className="badge badge-alarm" data-testid="alarms-badge">{alarms.counts.unacked}</span>}
             </button>
+            <button className={view === 'trends' ? 'tab active' : 'tab'} onClick={() => setView('trends')} data-testid="view-trends">Trends</button>
+            <button className={view === 'reports' ? 'tab active' : 'tab'} onClick={() => setView('reports')} data-testid="view-reports">Reports</button>
           </nav>
         </div>
       )}
@@ -252,13 +261,15 @@ export default function App() {
             <p className="muted">Create the demo Pump House to get a ready-to-run Modbus TCP PLC profile with scaled, diagnosed tags.</p>
           </div>
         ) : (
-          <ErrorBoundary area={view === 'mimic' ? 'Process mimic' : view === 'tags' ? 'Live Tags' : 'Alarms & Events'} resetKey={`${projectId}:${view}`}>
+          <ErrorBoundary area={VIEW_AREAS[view]} resetKey={`${projectId}:${view}`}>
             {view === 'mimic' && <PumpHouseMimic live={live} registry={registry} onSelect={setSelected} alarmed={alarmedEquipment} />}
             {view === 'tags' && <LiveTagTable live={live} registry={registry} />}
             {view === 'alarms' && (
               <AlarmsView api={api} projectId={projectId} role={me?.role} permissions={perms} alarms={alarms} registry={registry}
                           simulatorRunning={live.simulatorRunning} onAck={ackAlarm} onAckAll={ackAll} onError={handle} />
             )}
+            {view === 'trends' && <TrendsView api={api} projectId={projectId} registry={registry} />}
+            {view === 'reports' && <ReportsView api={api} projectId={projectId} />}
           </ErrorBoundary>
         )}
       </main>

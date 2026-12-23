@@ -6,7 +6,7 @@ The engine shares SpaceIoT Core's MongoDB (`MONGODB_URI`, default database `iot-
 
 | Class | Collections | Engine may |
 |---|---|---|
-| **Engine-owned** | `scada_projects`, `scada_screens`, `scada_tag_bindings`, `scada_alarms`, `scada_events`, `scada_history`, `scada_plc_devices`, `scada_plc_tags` (Phase 1A), `scada_alarm_rules`, `scada_alarm_events` (Phase 2A), `scada_gateways` (Phase 2A hardening) | Read and write. |
+| **Engine-owned** | `scada_projects`, `scada_screens`, `scada_tag_bindings`, `scada_alarms`, `scada_events`, `scada_history`, `scada_plc_devices`, `scada_plc_tags` (Phase 1A), `scada_alarm_rules`, `scada_alarm_events` (Phase 2A), `scada_gateways` (Phase 2A hardening), `scada_run_hours` (Phase 2B) | Read and write. |
 | **Core, read-only allow-list** | `users` (safe projection only), `systemconfigs`, `projects`, `plants`, `sites`, `teams`, `networkdevices`, `controllertelemetries`, `controllercommands`, `alarms`, `groundsites`, `groundtelemetries`, `devices`, `devicedatas` | Read only: `find`, `find_one`, `count_documents`, `aggregate` (`$out`/`$merge` refused). Any other attribute raises `CollectionOwnershipError`. |
 | **Everything else** | e.g. `otps`, `provisioningtokens`, `wificonfigs`, `activitylogs`, `roles`, `setuplocks`, `pendingcontrollers` | Unreachable (`CollectionOwnershipError`). |
 
@@ -80,6 +80,9 @@ Created by `OwnedDatabase.ensure_indexes()` when `SCADA_ENSURE_INDEXES=true`, an
 | scada_projects | `members_user` | members.userId | Batch 2: projects shared with a user |
 | scada_alarm_events | `seq_desc` | seq desc | Batch 2: seed the journal sequence at start-up |
 | scada_gateways | `token_hash_unique` | tokenHash (unique) | Phase 2A hardening: one record per gateway token (SHA-256 hex; the plaintext is never stored). Look-ups go by `_id` (the gateway id inside the token). |
+| scada_run_hours | `project_tag_unique` | projectId, tagId (unique) | Phase 2B: one run-hours record per tracked tag |
+
+`scada_run_hours` document (Phase 2B): `{owner, projectId, tagId, alias, isRunning, totalRunSeconds, totalStarts, lastStartAt, lastStopAt, createdAt, updatedAt}`. The engine keeps increments in memory and a background task writes them every `SCADA_RUN_HOURS_FLUSH_SECONDS` (5) with `$inc` (seconds, starts), `$max` (last start / stop) and `$set` (state), in a worker thread so the live path never waits on MongoDB. A failed write keeps the increments for the next flush; shutdown flushes once more. Start-up reloads `isRunning` so a restart neither counts a false start nor the downtime. No TTL: these are cumulative totals. Trends and reports read `scada_history` and `scada_alarm_events` through the existing indexes (`owner_project_tag_ts` and `owner_project_ts`).
 
 ## 5. Retention and start-up (Phase 2A hardening, Batch 2)
 

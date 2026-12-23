@@ -2,7 +2,8 @@
 import { API_PREFIX, ENGINE_URL } from './config';
 import type {
   Alarm, AlarmEventsResponse, AlarmRule, AlarmRuleInput, AlarmsResponse, EngineHealth, HistoryResponse, LiveSnapshot, Me, MemberRole,
-  MembersResponse, PlcDevice, PlcTag, Project, ProjectMember, SimulatorFaults,
+  MembersResponse, PlcDevice, PlcTag, Project, ProjectMember, ReportQuery, RunHoursResponse, ShiftReport, SimulatorFaults,
+  TrendsResponse,
 } from './types';
 
 export class ApiError extends Error {
@@ -39,6 +40,15 @@ async function parseError(res: Response): Promise<ApiError> {
 
 export class EngineApi {
   constructor(private getToken: TokenGetter, private baseUrl: string = ENGINE_URL, private fetchImpl: typeof fetch = (...a) => fetch(...a)) {}
+
+  /** GET with the Bearer token; the raw Response (for downloads). Non-2xx throws ApiError. */
+  private async raw(path: string): Promise<Response> {
+    const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      method: 'GET', headers: authHeaders(this.getToken()), credentials: 'omit', cache: 'no-store',
+    });
+    if (!res.ok) throw await parseError(res);
+    return res;
+  }
 
   private async request<T>(method: string, path: string, body?: unknown, auth = true): Promise<T> {
     const headers: Record<string, string> = auth ? authHeaders(this.getToken()) : {};
@@ -119,8 +129,44 @@ export class EngineApi {
     this.request<{ projectId: string; member: ProjectMember }>('POST', `${API_PREFIX}/projects/${enc(pid)}/members`, { email, role });
   removeMember = (pid: string, userId: string) =>
     this.request<{ removed: boolean }>('DELETE', `${API_PREFIX}/projects/${enc(pid)}/members/${enc(userId)}`);
+  // ─── Phase 2B: trends, run-hours, shift / daily reports ───────────────────
+  trends = (pid: string, tagIds: string[], opts: { from?: string; to?: string; bucketSeconds?: number } = {}) => {
+    const q = new URLSearchParams({ tagIds: tagIds.join(',') });
+    if (opts.from) q.set('from', opts.from);
+    if (opts.to) q.set('to', opts.to);
+    if (opts.bucketSeconds) q.set('bucketSeconds', String(opts.bucketSeconds));
+    return this.request<TrendsResponse>('GET', `${API_PREFIX}/projects/${enc(pid)}/trends?${q.toString()}`);
+  };
+  runHours = (pid: string, opts: { from?: string; to?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.from) q.set('from', opts.from);
+    if (opts.to) q.set('to', opts.to);
+    const qs = q.toString();
+    return this.request<RunHoursResponse>('GET', `${API_PREFIX}/projects/${enc(pid)}/run-hours${qs ? `?${qs}` : ''}`);
+  };
+  shiftReport = (pid: string, query: ReportQuery) =>
+    this.request<ShiftReport>('GET', `${API_PREFIX}/projects/${enc(pid)}/reports/shift?${reportParams(query, 'json')}`);
+  /** CSV export: the file body and the server's file name (Content-Disposition). */
+  shiftReportCsv = async (pid: string, query: ReportQuery): Promise<{ blob: Blob; filename: string }> => {
+    const res = await this.raw(`${API_PREFIX}/projects/${enc(pid)}/reports/shift?${reportParams(query, 'csv')}`);
+    const disposition = res.headers.get('Content-Disposition') ?? '';
+    const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `scada-report-${query.mode}-${query.date ?? 'custom'}.csv`;
+    return { blob: await res.blob(), filename };
+  };
   setSimulatorFaults = (pid: string, faults: SimulatorFaults) =>
     this.request<{ running: boolean; faults: SimulatorFaults }>('POST', `${API_PREFIX}/projects/${enc(pid)}/simulator/faults`, faults);
+}
+
+function reportParams(q: ReportQuery, format: 'json' | 'csv'): string {
+  const p = new URLSearchParams({ mode: q.mode, format });
+  if (q.mode === 'custom') {
+    if (q.from) p.set('from', q.from);
+    if (q.to) p.set('to', q.to);
+  } else if (q.date) {
+    p.set('date', q.date);
+  }
+  if (q.tz) p.set('tz', q.tz);
+  return p.toString();
 }
 
 function enc(v: string): string {

@@ -71,6 +71,9 @@ class Settings(BaseSettings):
     # ── Phase 2A hardening ──
     # Period of the background sweep that raises COMM_LOSS for PLCs that went silent (0 = off).
     SCADA_ALARM_SWEEP_SECONDS: float = Field(default=5, ge=0, le=300)
+    # Phase 2B: run-hours write period (s) and the default report time zone (IANA name)
+    SCADA_RUN_HOURS_FLUSH_SECONDS: float = Field(default=5, ge=0.5, le=3600)
+    SCADA_REPORT_TIMEZONE: str = Field(default="Asia/Kolkata", min_length=1, max_length=64)
     # ── Phase 2A hardening Batch 2 (P1-5): MongoDB retention through TTL indexes (0 = keep forever) ──
     SCADA_HISTORY_RETENTION_DAYS: int = Field(default=90, ge=0, le=36500)          # scada_history, by ts
     SCADA_ALARM_EVENTS_RETENTION_DAYS: int = Field(default=365, ge=0, le=36500)    # scada_alarm_events, by ts
