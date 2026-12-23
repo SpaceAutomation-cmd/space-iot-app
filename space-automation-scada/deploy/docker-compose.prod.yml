@@ -1,0 +1,90 @@
+# Space Automation SCADA (SpaceIoT): on-premise production stack (runbook Option B).
+#
+#   cd space-automation-scada/deploy
+#   cp .env.prod.example .env.prod        # fill in real values; .env.prod is git-ignored
+#   docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+#   # with a MongoDB container on this host as well:
+#   docker compose --env-file .env.prod -f docker-compose.prod.yml --profile local-db up -d --build
+#
+# The HMI (scada-web, port 8080) serves the browser app and proxies /api/v1/scada/ (REST + WebSocket),
+# /health and /ready to scada-engine, so browsers and site gateway PCs need only http(s)://<server>:8080.
+# Put a TLS terminator (IIS/ARR, Caddy, a hardware load balancer) in front for HTTPS.
+name: spaceiot-scada
+
+services:
+  scada-engine:
+    build:
+      context: ../engine
+      dockerfile: Dockerfile
+    image: spaceiot-scada-engine:latest
+    restart: unless-stopped
+    env_file: .env.prod
+    environment:
+      SCADA_ENV: production
+      SCADA_SERVICE_HOST: 0.0.0.0
+      PORT: "8001"
+    # Engine port for direct access (e.g. a gateway PC that does not go through the HMI proxy).
+    # Default: this host only. Set SCADA_ENGINE_PUBLISH=0.0.0.0:8001 to open it on the plant LAN.
+    ports:
+      - "${SCADA_ENGINE_PUBLISH:-127.0.0.1:8001}:8001"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+        required: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  scada-web:
+    build:
+      context: ../web
+      dockerfile: Dockerfile
+      args:
+        # The browser reaches the engine through this HMI's own origin (nginx proxy).
+        VITE_SCADA_ENGINE_URL: ${SCADA_HMI_ORIGIN:?set SCADA_HMI_ORIGIN in .env.prod}
+        VITE_SPACEIOT_CORE_URL: ${SPACEIOT_CORE_PUBLIC_URL:-}
+    image: spaceiot-scada-web:latest
+    restart: unless-stopped
+    ports:
+      - "${SCADA_WEB_PUBLISH:-0.0.0.0:8080}:8080"
+    depends_on:
+      scada-engine:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  # Optional MongoDB on this host (only with --profile local-db). Without it, MONGODB_URI in
+  # .env.prod points at the shared SpaceIoT MongoDB (Atlas or the plant database server).
+  mongodb:
+    image: mongo:7
+    profiles: ["local-db"]
+    restart: unless-stopped
+    command: ["--bind_ip_all"]
+    volumes:
+      - scada-mongo-data:/data/db
+    # Not published: only the engine (same Docker network) talks to it.
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 5
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+volumes:
+  scada-mongo-data:

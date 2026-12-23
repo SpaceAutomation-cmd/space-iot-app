@@ -10,7 +10,9 @@ from scada_engine.main import create_app
 
 PROD = dict(SCADA_ENV="production", SPACEIOT_JWT_SECRET="tEst-Only-jwt-9f8e7d6c5b4a3210-QwErTyUiOp",
             SPACEIOT_INTERNAL_SERVICE_TOKEN="tEst-Only-int-0a1b2c3d4e5f6789-AsDfGhJkLz",
-            SPACEIOT_API_BASE_URL="https://api.example.invalid")
+            SPACEIOT_API_BASE_URL="https://api.example.invalid",
+            # Phase 3B: production requires an explicit MONGODB_URI (no silent local default).
+            MONGODB_URI="mongodb://db.example.invalid:27017/iot-space")
 
 
 def test_production_requires_strong_secrets_and_core_url():

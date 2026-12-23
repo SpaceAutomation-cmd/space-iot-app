@@ -13,6 +13,7 @@ Everything for Space Automation SCADA lives in this folder. Phase 0 changes noth
 | `contracts/` | Shared project format and the four integration contracts (JSON Schemas, examples, `api/API_CONTRACTS.md`) |
 | `desktop/` | Phase 1C local Modbus TCP gateway (`scada_gateway`, read-only FC 01–04) and the virtual Pump House PLC (`scada_gateway.mock_plc`). The PySide6 client comes later. See `desktop/README.md` |
 | `web/` | Phase 1B standalone web Pump House HMI (React + TypeScript + Vite, port 5174, read-only supervision). See `web/README.md` |
+| `deploy/` | Phase 3B production packaging: `docker-compose.prod.yml` (on-premise), `.env.prod.example` and `DEPLOYMENT_RUNBOOK.md` (Railway + Vercel or on-premise, security and commissioning checklists). Engine: `engine/Dockerfile`, `engine/railway.json`; web: `web/Dockerfile`, `web/nginx.conf`, `web/vercel.json`; site gateway PC: `desktop/deploy/windows/` |
 
 Phase 0 status: foundation only. There is no device or PLC communication and no remote control.
 

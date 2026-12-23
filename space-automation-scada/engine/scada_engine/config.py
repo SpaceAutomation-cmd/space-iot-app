@@ -10,13 +10,20 @@ Shared MongoDB (Phase 0 Task 4):
 Auth:
   SPACEIOT_JWT_SECRET              the SpaceIoT Core backend's JWT_SECRET (same value). The engine only
                                    VERIFIES SpaceIoT access tokens; it never issues tokens and has no login.
+Environment:
+  SCADA_ENV                        development (default) | test | production. Production refuses to start
+                                   (fail fast, before serving) when MONGODB_URI is not set explicitly, when
+                                   SPACEIOT_JWT_SECRET / SPACEIOT_INTERNAL_SERVICE_TOKEN are missing or weak
+                                   (< 32 characters, repetitive or placeholders), when SCADA_CORS_ORIGINS
+                                   contains *, when SPACEIOT_API_BASE_URL is missing, or when the shared
+                                   development SCADA_INGEST_SERVICE_TOKEN is set.
 """
 from __future__ import annotations
 
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 MIN_SECRET_LENGTH = 32
@@ -105,6 +112,9 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _production_rules(self) -> "Settings":
         if self.SCADA_ENV == "production":
+            # Phase 3B: never fall back to the local development database in production.
+            if "MONGODB_URI" not in self.model_fields_set or not self.MONGODB_URI.strip():
+                raise ValueError("MONGODB_URI must be set explicitly in production (the shared SpaceIoT MongoDB)")
             for name in ("SPACEIOT_JWT_SECRET", "SPACEIOT_INTERNAL_SERVICE_TOKEN"):
                 reason = weak_secret_reason(getattr(self, name))
                 if reason:
@@ -149,3 +159,17 @@ class Settings(BaseSettings):
 
 def load_settings() -> Settings:
     return Settings()
+
+
+def config_error_lines(exc: ValidationError) -> list[str]:
+    """Settings errors as `FIELD: message` lines WITHOUT the input values.
+
+    pydantic's own text ends each error with input_value=..., which for the production rules is the
+    whole settings dict (secrets and the MongoDB URI included): never print or log str(exc).
+    """
+    lines = []
+    for err in exc.errors(include_input=False, include_url=False):
+        loc = ".".join(str(p) for p in err.get("loc", ())) or "settings"
+        msg = str(err.get("msg", "invalid value")).removeprefix("Value error, ")
+        lines.append(f"{loc}: {msg}")
+    return lines

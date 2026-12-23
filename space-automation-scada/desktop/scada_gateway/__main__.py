@@ -2,16 +2,22 @@
 
 Configuration comes from the environment / .env (see .env.example). The token is accepted only via
 SCADA_GATEWAY_TOKEN, never as an argument.
+
+    python -m scada_gateway --check-config [--env-file gateway.env] [--no-engine-check]
+        pre-flight check of the configuration (exit 0 = OK); never prints the token.
+Logs go to stdout and, with SCADA_GATEWAY_LOG_FILE, to a rotating file (logsetup.py).
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 import logging
+import os
 import sys
 
 from .config import GatewaySettings, load_dotenv_file
 from .gateway import Gateway
+from .logsetup import configure_logging, log_settings_from_env
 
 log = logging.getLogger("scada_gateway")
 
@@ -28,7 +34,36 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--once", action="store_true", help="poll and push one cycle, then exit")
     p.add_argument("--env-file", default=".env", help="optional env file (default .env)")
     p.add_argument("--log-level", default="INFO")
+    p.add_argument("--check-config", action="store_true",
+                   help="check the configuration (and, unless --no-engine-check, the engine) and exit: 0 = OK")
+    p.add_argument("--no-engine-check", action="store_true", help="with --check-config: do not contact the engine")
+    p.add_argument("--check-timeout", type=float, default=5.0, help="with --check-config: engine timeout in seconds (default 5)")
     return p.parse_args(argv)
+
+
+# CLI flags that stand for an environment variable (the token never does).
+_FLAG_ENV = {"engine_url": "SCADA_ENGINE_URL", "project_id": "SCADA_PROJECT_ID", "interval_ms": "SCADA_POLL_INTERVAL_MS",
+             "config": "SCADA_GATEWAY_CONFIG", "plc_map": "SCADA_PLC_ADDRESS_MAP"}
+
+
+def check_config(args: argparse.Namespace) -> int:
+    from .preflight import report, run_checks
+    load_dotenv_file(args.env_file)
+    env = dict(os.environ)
+    for attr, name in _FLAG_ENV.items():
+        value = getattr(args, attr)
+        if value:
+            env[name] = str(value)
+
+    def overrides(s: GatewaySettings) -> None:
+        if args.offline:
+            s.offline = True
+
+    timeout = min(max(args.check_timeout, 0.5), 60.0)
+    checks = run_checks(env, engine_check=not args.no_engine_check, timeout_s=timeout, overrides=overrides)
+    text, code = report(checks, token=env.get("SCADA_GATEWAY_TOKEN", "").strip())
+    print(text)
+    return code
 
 
 def settings_from(args: argparse.Namespace) -> GatewaySettings:
@@ -71,14 +106,21 @@ async def amain(s: GatewaySettings, once: bool) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    for noisy in ("httpx", "httpcore", "pymodbus"):
-        logging.getLogger(noisy).setLevel(logging.CRITICAL if noisy == "pymodbus" else logging.WARNING)
+    if args.check_config:
+        return check_config(args)
     try:
         s = settings_from(args)
+        log_settings = log_settings_from_env()
     except ValueError as e:
         print(f"configuration error: {e}", file=sys.stderr)
         return 2
+    try:
+        log_file = configure_logging(args.log_level, log_settings, secrets=[s.token])
+    except OSError as e:
+        print(f"configuration error: cannot open SCADA_GATEWAY_LOG_FILE ({type(e).__name__}: {e.strerror or e})", file=sys.stderr)
+        return 2
+    if log_file is not None:
+        log.info("logging to %s (rotates at %d MB, keeps %d files)", log_file.baseFilename, log_settings.max_mb, log_settings.backups)
     log.info("SpaceIoT SCADA gateway %s -> %s project %s (read-only Modbus TCP, every %d ms)",
              s.gateway_id, s.engine_url, s.project_id or "(local config)", s.poll_interval_ms)
     if not s.uses_gateway_token:

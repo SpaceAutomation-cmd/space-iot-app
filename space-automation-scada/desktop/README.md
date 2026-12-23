@@ -169,6 +169,10 @@ $env:SCADA_PLC_ADDRESS_MAP = "192.168.10.20:502=127.0.0.1:5020"   # all four VID
 
 All 105 tags arrive GOOD with `simulation: false`; the **Electrical & Health** tab shows the HT single-line diagram, power against the 2.15 MW cap, the PT100 matrix, DCDB and lube status. Scenario names: `power_cap`, `low_pf`, `capacitor_earth_fault`, `vcb_trip`, `trip_circuit_unhealthy`, `interlock_violation`, `winding_overtemp`, `bearing_overtemp`, `thrust_oil_low`, `lube_no_flow`, `booster_trip`, `filter_high_dp`, `oht_low`, `dc_undervoltage`, `dc_overvoltage`, `dc_earth_fault`, `charger_fail`, `mbfv_torque_trip`.
 
+## Production on a Windows site PC (Phase 3B)
+
+Rotating file logs (`SCADA_GATEWAY_LOG_FILE`, `SCADA_GATEWAY_LOG_MAX_MB` 1–100, default 10, `SCADA_GATEWAY_LOG_BACKUPS` 1–30, default 5), a pre-flight check (`python -m scada_gateway --check-config [--no-engine-check]`: PASS / WARN / FAIL per setting, exit 0 only when nothing fails, the token is never printed) and start-at-boot install scripts (Scheduled Task or NSSM): see `deploy/windows/README.md` and `../deploy/DEPLOYMENT_RUNBOOK.md`.
+
 ## Security
 
 - **Read-only Modbus.** `ReadOnlyModbusClient` exposes only `read(table, start, count)` for FC 01/02/03/04; `assert_read_only` rejects any other function code. The pymodbus client is private to it, so no code path can issue FC 05/06/15/16. `tests/test_modbus_map.py` and `tests/test_poller.py` check this.

@@ -26,3 +26,10 @@ desktop/**/__pycache__/
 desktop/.env*
 !desktop/.env.example
 desktop/gateway*.json
+# Phase 3B deployment packaging: real env files stay local, templates are committed
+desktop/deploy/windows/gateway.env
+desktop/deploy/windows/logs/
+**/gateway.env
+deploy/.env.prod
+!**/.env.*.example
+!**/*.template
