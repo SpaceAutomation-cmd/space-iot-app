@@ -556,7 +556,8 @@ describe('P3 — cleanups', () => {
     assert.equal(describeFailedLoads([['users', { ok: false, status: 500 }], ['stats', { ok: true, status: 200 }], ['roles', { ok: false, status: 403 }]]), 'users (500), roles (403)');
     const admin = read('frontend/src/app/admin/page.tsx');
     const fetchData = admin.slice(admin.indexOf('const fetchData = useCallback'), admin.indexOf('const fetchLogs = useCallback'));
-    assert.match(fetchData, /describeFailedLoads\(\[\['users', usersRes\], \['stats', statsRes\], \['roles', rolesRes\], \['teams', teamsRes\]\]\)/);
+    // Users and custom role names always; stats only for the standard Overview (teams are no longer loaded).
+    assert.match(fetchData, /describeFailedLoads\(\[\['users', usersRes\], \['roles', rolesRes\], \.\.\.\(statsRes \? \[\['stats', statsRes\] as \[string, Response\]\] : \[\]\)\]\)/);
     assert.match(fetchData, /if \(failed\) showToast\(`Could not load \$\{failed\}`, 'error'\);/);
   });
 

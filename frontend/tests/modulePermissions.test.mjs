@@ -303,7 +303,8 @@ describe('every SCADA screen is behind its module', () => {
 });
 
 describe('Admin Panel create and edit save the module toggles', () => {
-  const admin = src('../src/app/admin/page.tsx');
+  // The Create / Edit User forms live in components/admin/AdminUserForms.tsx.
+  const admin = src('../src/components/admin/AdminUserForms.tsx');
 
   test('one categorized grid, labels and descriptions from the shared catalogue', () => {
     assert.match(admin, /from '@\/lib\/modulePermissions'/);
@@ -312,7 +313,11 @@ describe('Admin Panel create and edit save the module toggles', () => {
     assert.match(admin, /MODULE_DESCRIPTIONS\[k\]/);
     assert.doesNotMatch(admin, /const SUBPAGE_LABELS/, 'no local label copy');
     assert.doesNotMatch(admin, /HierarchicalPermissionGrid|function PermissionGrid/);
-    assert.equal(admin.match(/<CategorizedPermissionGrid\b/g)?.length, 2, 'create modal and edit drawer');
+    // Create modal and edit drawer, each as C Page Permissions + D SCADA Module Permissions.
+    assert.equal(admin.match(/<CategorizedPermissionGrid\b/g)?.length, 4, 'create modal and edit drawer, two scopes each');
+    assert.equal(admin.match(/scope="pages"/g)?.length, 2);
+    assert.equal(admin.match(/scope="scada"/g)?.length, 2);
+    assert.doesNotMatch(src('../src/app/admin/page.tsx'), /CategorizedPermissionGrid|PERMISSION_CATEGORIES/, 'the page holds no copy of the grid');
     assert.match(admin, /aria-checked=\{moduleOn\}/);
   });
 

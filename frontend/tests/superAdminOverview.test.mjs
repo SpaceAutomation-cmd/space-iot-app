@@ -94,14 +94,31 @@ describe('super_admin-only visibility', () => {
       (e) => e.status === 403 && /Insufficient permissions/.test(e.message));
   });
 
-  test('admin page: the tab, the component and its default exist only for super_admin', () => {
-    const page = read('src/app/admin/page.tsx');
-    assert.match(page, /const showSuperOverview = canViewSuperOverview\(currentUser\?\.role\);/);
-    assert.match(page, /\.\.\.\(showSuperOverview \? \[\{ id: 'superOverview' as const, label: 'Super Admin Overview'/);
-    assert.match(page, /\{activeTab === 'superOverview' && showSuperOverview && <SuperAdminOverview role=\{currentUser\?\.role\} \/>\}/);
-    assert.match(page, /\(\) => \(showSuperOverview \? 'superOverview' : 'overview'\)/, 'regular admins keep the Overview default');
-    assert.ok(!/isSuperAdmin[^\n]*superOverview/.test(page), 'gated on the role itself, not on isSuperAdmin / access mode');
+  test('admin page: the single Overview tab shows SuperAdminOverview for super_admin only, and is the default', async () => {
+    // Mounted for real (tests/helpers/adminPageHarness.mjs); SuperAdminOverview is a stand-in there.
+    const page = await import('./helpers/adminPageHarness.mjs');
+    const AdminPage = await page.loadAdminPage();
+    const user = (role) => ({ _id: `u-${role}`, name: role, email: `${role}@example.com`, role });
+    for (const role of ['super_admin', 'admin', 'engineer', 'operator', 'viewer', null]) {
+      const calls = page.stubAdminApi();
+      const h = mount(AdminPage, page.adminStore(role ? user(role) : null));
+      const tree = await h.settle();
+      const overview = page.byType(tree, page.fakes.SuperAdminOverview);
+      const tabs = page.tabIds(tree);
+      assert.equal(tabs.filter((t) => t === 'overview').length, role === 'super_admin' || role === 'admin' ? 1 : 0, `${role}: one Overview tab`);
+      assert.ok(!tabs.includes('superOverview'), 'no separate Super Admin Overview tab');
+      if (role === 'super_admin') {
+        assert.deepEqual(page.selectedTab(tree), ['overview'], 'default tab');
+        assert.equal(overview.length, 1);
+        assert.equal(overview[0].props.role, 'super_admin');
+      } else {
+        assert.equal(overview.length, 0, `${role}: never rendered`);
+      }
+      assert.ok(!calls.some((c) => c.path.endsWith('/super-overview')), `${role}: the page never calls it itself`);
+      h.unmount();
+    }
     assert.equal(read('src/lib/config.ts').includes('SUPER_OVERVIEW: `${API_BASE_URL}/api/admin/super-overview`'), true);
+    assert.ok(!/isSuperAdmin\b[^\n]*SuperAdminOverview/.test(read('src/app/admin/page.tsx')), 'gated on the stored role, not on useRole / access mode');
   });
 });
 

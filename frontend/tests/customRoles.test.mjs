@@ -38,13 +38,9 @@ describe('role matrix catalogue', () => {
     assert.deepEqual(keys, [...fe.ROLE_MATRIX_KEYS]);
   });
 
-  test('every module row has a parent row in the Admin Panel matrix', () => {
-    const admin = src('../src/app/admin/page.tsx');
-    const block = admin.match(/const PERMISSION_MODULES:[^=]*= \[([\s\S]*?)\n\];/);
-    assert.ok(block, 'PERMISSION_MODULES in the admin page');
-    const rows = [...block[1].matchAll(/id: '([a-z_]+)'/g)].map((m) => m[1]);
-    for (const k of NEW_MODULES) assert.ok(rows.includes(fe.parentPageOf(k)), `${k} → ${fe.parentPageOf(k)} row`);
-    for (const r of rows) assert.ok(r in fe.ROLE_ROW_PAGES, `row ${r} is a matrix row the backend accepts`);
+  test('every module row has a parent row the backend accepts (the stored matrices stay valid)', () => {
+    // The Admin Panel no longer edits role matrices; stored ones still apply through applyRoleMatrix.
+    for (const k of NEW_MODULES) assert.ok(fe.parentPageOf(k) in fe.ROLE_ROW_PAGES, `${k} → ${fe.parentPageOf(k)} row`);
   });
 });
 
@@ -120,26 +116,22 @@ describe('role form cell rules', () => {
 });
 
 describe('Admin Panel wiring', () => {
-  const admin = src('../src/app/admin/page.tsx');
+  const page = src('../src/app/admin/page.tsx');
+  const forms = src('../src/components/admin/AdminUserForms.tsx');
 
-  test('Create / Edit Role matrix and the role list show the module rows, indented under their page', () => {
-    assert.match(admin, /const ROLE_MATRIX_ROWS: RoleMatrixRow\[\] = PERMISSION_MODULES\.flatMap\(m => \[/);
-    assert.match(admin, /\.\.\.roleMatrixChildren\(m\.id\)\.map\(k => \(\{ id: k, label: SUBPAGE_LABELS\[k\] \?\? k/);
-    assert.equal(admin.match(/ROLE_MATRIX_ROWS\.map\(row =>/g)?.length, 1, 'matrix table');
-    assert.match(admin, /ROLE_MATRIX_ROWS\.filter\(m => role\.permissions\[m\.id\]\?\.\[ACCESS_ACTION\] === true\)\.map\(m => \(/, 'role list chips (screens opened by View)');
-    assert.match(admin, /\{m\.parent \? `\$\{m\.parentLabel\} › \$\{m\.label\}` : m\.label\}/);
-    assert.match(admin, /permissions: toggleRoleMatrixCell\(prev\.permissions, row, action\)/);
-    assert.match(admin, /aria-label=\{`\$\{row\.label\}: \$\{act\.label\}\$\{referenceOnly \? ' \(reference only\)' : ''\}`\}/);
-    assert.match(admin, /const unset = !!row\.parent && act\.id === 'view' && value === undefined && !!editingRole\?\.isSystem;/);
-    assert.doesNotMatch(admin, /PERMISSION_MODULES\.map\(mod =>/, 'the matrix no longer lists page rows only');
+  test('no role matrix editor in the Admin Panel; custom roles are only read', () => {
+    for (const admin of [page, forms]) {
+      assert.doesNotMatch(admin, /ROLE_MATRIX_ROWS|toggleRoleMatrixCell|renderRolesTab|ROLE_DETAIL/);
+    }
+    assert.match(page, /apiFetch\(API_ENDPOINTS\.ROLES, \{ headers: JSON_HEADERS \}\)/);
   });
 
-  test('users get a custom role from the Edit User drawer; members are refreshed after a role update', () => {
-    assert.match(admin, /\/api\/admin\/users\/\$\{targetUser\._id\}\/custom-role/);
-    assert.match(admin, /body: JSON\.stringify\(\{ customRole: customRoleSel \|\| null \}\)/);
-    assert.match(admin, /customRoles=\{dynamicRoles\.filter\(r => !r\.isSystem\)\}/);
-    assert.match(admin, /subpagePermissions: effectiveSubpages\(updated\)/);
-    assert.match(admin, /if \(synced\) void fetchData\(\);/);
+  test('users keep and get a custom role from the Edit User drawer; the list shows its name', () => {
+    assert.match(forms, /\/api\/admin\/users\/\$\{targetUser\._id\}\/custom-role/);
+    assert.match(forms, /body: JSON\.stringify\(\{ customRole: customRoleSel \|\| null \}\)/);
+    assert.match(page, /customRoles=\{customRoles\}/);
+    assert.match(forms, /subpagePermissions: effectiveSubpages\(updated\)/);
+    assert.match(page, /customRoles\.find\(r => r\.slug === u\.customRole\)\?\.name \?\? u\.customRole/, 'unknown slugs are shown as-is');
     assert.match(src('../../backend/src/routes/adminRoutes.ts'), /router\.patch\('\/users\/:id\/custom-role',\s+updateUserCustomRole\);/);
   });
 });

@@ -256,12 +256,13 @@ describe('Admin Panel › Edit User › Ground Sites (per user)', () => {
 describe('placement: site visibility is managed in the Admin Panel only', () => {
   test('Admin Panel: Site Access tab and an Edit User › Ground Sites section', () => {
     const page = src('../src/app/admin/page.tsx');
+    const forms = src('../src/components/admin/AdminUserForms.tsx');
     assert.match(page, /import \{ GroundSiteAccessPanel \} from '@\/components\/admin\/GroundSiteAccessPanel';/);
-    assert.match(page, /import \{ UserGroundSitesSection \} from '@\/components\/admin\/UserGroundSitesSection';/);
-    assert.match(page, /\{ id: 'siteAccess'\s+as const, label: 'Site Access'/);
+    assert.match(forms, /import \{ UserGroundSitesSection \} from '@\/components\/admin\/UserGroundSitesSection';/);
+    assert.match(src('../src/lib/adminPanel.ts'), /\{ id: 'siteAccess', label: 'Site Access' \}/);
     assert.match(page, /activeTab === 'siteAccess'\s+&& <GroundSiteAccessPanel users=\{users\} showToast=\{showToast\} \/>/);
-    assert.match(page, /\{ id: 'groundSites' as const, label: 'Ground Sites', icon: MapPin \}/);
-    assert.match(page, /activeSection === 'groundSites' && \(\s*<UserGroundSitesSection userId=\{targetUser\._id\} role=\{targetUser\.role\}/);
+    assert.match(forms, /\{ id: 'groundSites' as const, label: 'Ground Sites', icon: MapPin \}/);
+    assert.match(forms, /activeSection === 'groundSites' && \(\s*<UserGroundSitesSection userId=\{targetUser\._id\} role=\{targetUser\.role\}/);
   });
 
   test('SCADA › Ground Monitoring: no user assignment controls, only the Admin Panel note', () => {

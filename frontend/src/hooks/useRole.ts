@@ -101,7 +101,7 @@ const MODULE_PERMISSION_MAP: Record<PermissionModule, PagePermission> = {
 export interface RoleHelpers {
   role: string;
   /**
-   * Custom role (Admin Panel › Roles) the user follows, or null. Its matrix is already applied to
+   * Custom role (assigned under Admin Panel › Users › Edit User › Role) the user follows, or null. Its matrix is already applied to
    * the user's page / module lists, which every check below reads (sidebar, Ctrl+K, RoleGuard).
    */
   customRole: string | null;
