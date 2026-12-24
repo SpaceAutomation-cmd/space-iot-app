@@ -189,6 +189,9 @@ export const googleLogin = createAsyncThunk(
         return rejectWithValue(data.message || 'Google login failed');
       }
 
+      // 2FA required — no session yet; caller shows the code prompt and calls login2FA
+      if (data.require2FA) return data;
+
       saveAuthData(data.token, data.user);
       return data;
     } catch (error) {
@@ -400,7 +403,8 @@ export const setup2FA = createAsyncThunk(
  */
 export const verify2FA = createAsyncThunk(
   'auth/verify2FA',
-  async (payload: { code: string; backupCodes?: string[] }, { getState, rejectWithValue }) => {
+  // Backup codes are stored by the server at setup; only the TOTP code is sent.
+  async (payload: { code: string }, { getState, rejectWithValue }) => {
     try {
       if (!hasSession(getState)) return rejectWithValue('Not authenticated');
       const response = await apiFetch(API_ENDPOINTS.VERIFY_2FA, {
@@ -423,7 +427,8 @@ export const verify2FA = createAsyncThunk(
  */
 export const disable2FA = createAsyncThunk(
   'auth/disable2FA',
-  async (payload: { password: string; code?: string }, { getState, rejectWithValue }) => {
+  // `code` (authenticator or backup code) is required; `password` only for email/password accounts.
+  async (payload: { password?: string; code: string }, { getState, rejectWithValue }) => {
     try {
       if (!hasSession(getState)) return rejectWithValue('Not authenticated');
       const response = await apiFetch(API_ENDPOINTS.DISABLE_2FA, {
@@ -592,6 +597,8 @@ const authSlice = createSlice({
       })
       .addCase(googleLogin.fulfilled, (state, action) => {
         state.loading = false;
+        state.error = null;
+        if (action.payload.require2FA) return;
         state.user = action.payload.user;
         state.token = action.payload.token;
         state.isAuthenticated = true;

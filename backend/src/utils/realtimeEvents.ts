@@ -9,7 +9,8 @@
  *   deviceTelemetry  device_{id} + manifold-{code}   sensor readings for the SCADA / manifold / console
  *                                                   screens (frontend DeviceSensorData)
  *   manifoldOnline   manifold-{code}                 { manifoldId, isOnline, status, timestamp }
- *   controlAck       device_{id}                     { deviceId, payload, timestamp }
+ *   controlAck       device_{id}                     { deviceId, payload, timestamp, commandId, status,
+ *                                                   message? } — on the device ACK or expiry only
  *
  * Manifold rooms are named after the manifold CODE (manifold.manifoldId, the MQTT topic segment),
  * so clients must join with that code, not the document _id.
@@ -84,9 +85,21 @@ export const manifoldOnlineEvent = (manifoldId: string, isOnline: boolean, at: D
   timestamp: at,
 });
 
-/** `controlAck`: the control payload the backend published for a device. */
-export const controlAckEvent = (deviceId: string, payload: Record<string, unknown>, at: Date = new Date()) => ({
+/**
+ * `controlAck`: the outcome of a control command for a device (services/deviceCommands.ts).
+ * Emitted when the DEVICE acknowledges (status ACKNOWLEDGED, or FAILED when it reports an error)
+ * or when the command EXPIRES without an ACK — never merely because it was published. Listeners
+ * apply `payload` only when status is ACKNOWLEDGED. `commandId` / `status` / `message` are
+ * additive: callers that pass no `outcome` get the original { deviceId, payload, timestamp }.
+ */
+export interface ControlAckOutcome {
+  commandId: string;
+  status: 'ACKNOWLEDGED' | 'FAILED' | 'EXPIRED';
+  message?: string;
+}
+export const controlAckEvent = (deviceId: string, payload: Record<string, unknown>, at: Date = new Date(), outcome?: ControlAckOutcome) => ({
   deviceId,
   payload,
   timestamp: at,
+  ...(outcome ? { commandId: outcome.commandId, status: outcome.status, ...(outcome.message ? { message: outcome.message } : {}) } : {}),
 });

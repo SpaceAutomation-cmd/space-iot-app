@@ -42,6 +42,7 @@ import { handleMqttListenError } from './services/mqttListenError';
 import { TTNApplication } from './models/TTNApplication';
 import { syncAllTTNApplications } from './services/ttnSync';
 import { AUTO_OFF_SWEEP_INTERVAL_MS, expireValveCommands, handleManifoldAck, runValveAutoOffSweep, validStatusEntries } from './services/valveCommands';
+import { expireDeviceCommands, handleDeviceAck } from './services/deviceCommands';
 import { DEVICE_OFFLINE_SWEEP_INTERVAL_MS, markSilentDevicesOffline } from './services/deviceOfflineSweep';
 import { auth } from './middleware/auth';
 import { authorize } from './middleware/authorize';
@@ -197,6 +198,15 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
   try {
     // Device liveness is `lastSeen` in MongoDB (written below); the offline sweep reads it (OPS-05).
     if (prefix === 'devices') {
+      if (type === 'ack') {
+        // Control ACK (H-02): { commandId, success?, message? } for a devices/{_id}/control command.
+        // Closes only an open command of this device and emits controlAck; never touches lastSeen.
+        const outcome = await handleDeviceAck(deviceId, message, { emit: emitToRoom });
+        if (outcome.result !== 'acknowledged' && outcome.result !== 'failed') {
+          console.warn(`[Device ACK] ${deviceId}: ${outcome.result}`);
+        }
+        return;
+      }
       if (type === 'online') {
         const isOnline = message.toString() === 'true';
         mqttDebugLog(`Processing online status for device ${deviceId}: ${isOnline}`);
@@ -472,6 +482,7 @@ async function setupMqtt() {
 
     await awsIotService.subscribe('devices/+/data');
     await awsIotService.subscribe('devices/+/online');
+    await awsIotService.subscribe('devices/+/ack');
     await awsIotService.subscribe('manifolds/+/status');
     await awsIotService.subscribe('manifolds/+/online');
     await awsIotService.subscribe('manifolds/+/ack');
@@ -512,6 +523,7 @@ async function setupMqtt() {
       const topics = [
         'devices/+/data',
         'devices/+/online',
+        'devices/+/ack',
         'manifolds/+/status',
         'manifolds/+/online',
         'manifolds/+/ack',
@@ -968,6 +980,8 @@ console.log('[GSM] Separate MQTT service initialized');
   intervals.push(setInterval(offlineSweep, DEVICE_OFFLINE_SWEEP_INTERVAL_MS));
   // Valve commands without an ACK → EXPIRED, announced with `commandStatus`.
   intervals.push(setInterval(guarded('ValveCommands', () => expireValveCommands({ emit: emitToRoom })), 60_000));
+  // Device relay/setpoint commands without an ACK → EXPIRED, announced with `controlAck` (H-02).
+  intervals.push(setInterval(guarded('DeviceCommands', () => expireDeviceCommands({ emit: emitToRoom })), 15_000));
   // Valve auto-off (SCADA-01): DB-backed, never an in-memory timer. The first run, shortly after
   // startup (once the MQTT publisher is connected), reconciles timed ONs that fell due while the
   // server was down.

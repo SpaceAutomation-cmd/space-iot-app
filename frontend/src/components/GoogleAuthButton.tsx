@@ -31,12 +31,15 @@ declare global {
 interface GoogleAuthButtonProps {
   onSuccess?: () => void;
   onError?: (error: string) => void;
+  /** Called when the account has 2FA on: show the code prompt and finish with login2FA. */
+  onRequire2FA?: (tempToken: string) => void;
   redirectTo?: string;
 }
 
 export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
   onSuccess,
   onError,
+  onRequire2FA,
   redirectTo = '/dashboard',
 }) => {
   const dispatch = useDispatch<AppDispatch>();
@@ -49,6 +52,15 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
     setIsLoading(true);
     try {
       const result = await dispatch(googleLogin({ credential: response.credential })).unwrap();
+      if (result.require2FA) {
+        // No session yet: the second factor must be entered on the login page.
+        if (onRequire2FA) onRequire2FA(result.tempToken);
+        else {
+          onError?.('Two-factor authentication is required. Please sign in from the login page.');
+          router.push(`/login?redirect=${encodeURIComponent(redirectTo)}`);
+        }
+        return;
+      }
       onSuccess?.();
       // New Google users without userType go to onboarding
       if (result.isNewUser) {
@@ -63,7 +75,7 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
     } finally {
       setIsLoading(false);
     }
-  }, [dispatch, onSuccess, onError, router, redirectTo]);
+  }, [dispatch, onSuccess, onError, onRequire2FA, router, redirectTo]);
 
   const renderGoogleButton = React.useCallback(() => {
     if (window.google && buttonContainerRef.current && !buttonContainerRef.current.hasChildNodes()) {

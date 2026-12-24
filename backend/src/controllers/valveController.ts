@@ -263,7 +263,11 @@ export const updateValveMode = async (req: Request, res: Response): Promise<void
           valveNumber: valve.valveNumber,
           mode,
           timestamp: Date.now()
-        })
+        }),
+        // Same delivery as valve commands: QoS 0, never retained (one topic carries every valve).
+        // Devices subscribe to manifolds/{code}/config (services/mqttAcl.ts, esp32/manifold_controller.ino).
+        { qos: 0, retain: false },
+        (err?: Error) => { if (err) console.error('Valve config publish failed:', err.message); }
       );
     }
 
@@ -351,7 +355,11 @@ export const configureValveAlarm = async (req: Request, res: Response): Promise<
           valveNumber: valve.valveNumber,
           alarmConfig: valve.alarmConfig,
           timestamp: Date.now()
-        })
+        }),
+        // Same delivery as valve commands: QoS 0, never retained (one topic carries every valve).
+        // Devices subscribe to manifolds/{code}/config (services/mqttAcl.ts, esp32/manifold_controller.ino).
+        { qos: 0, retain: false },
+        (err?: Error) => { if (err) console.error('Valve config publish failed:', err.message); }
       );
     }
 
@@ -419,7 +427,9 @@ export const configureValveTimer = async (req: Request, res: Response): Promise<
           valveNumber: valve.valveNumber,
           autoOffDurationSec: valve.operationalData.autoOffDurationSec,
           timestamp: Date.now()
-        })
+        }),
+        { qos: 0, retain: false },
+        (err?: Error) => { if (err) console.error('Valve config publish failed:', err.message); }
       );
     }
 

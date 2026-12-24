@@ -42,6 +42,11 @@ const envSchema: Record<string, EnvConfig> = {
     pattern: /^[0-9a-fA-F]{64}$/,
     description: 'WiFi encryption key (exactly 64 hex characters for AES-256)'
   },
+  TOTP_ENCRYPTION_KEY: {
+    required: false,
+    pattern: /^[0-9a-fA-F]{64}$/,
+    description: 'Optional key for 2FA secrets at rest (exactly 64 hex characters). If unset, a key derived from WIFI_ENCRYPTION_KEY is used.'
+  },
   GOOGLE_CLIENT_ID: {
     required: true,
     description: 'Google OAuth Client ID'

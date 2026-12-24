@@ -324,6 +324,10 @@ describe('P2-4 — realtime event payloads', () => {
     assert.deepEqual(manifoldOnlineEvent('M-1', true, at), { manifoldId: 'M-1', isOnline: true, status: 'Active', timestamp: at });
     assert.deepEqual(manifoldOnlineEvent('M-1', false, at), { manifoldId: 'M-1', isOnline: false, status: 'Offline', timestamp: at });
     assert.deepEqual(controlAckEvent('dev1', { relay: 2, state: true }, at), { deviceId: 'dev1', payload: { relay: 2, state: true }, timestamp: at });
+    assert.deepEqual(
+      controlAckEvent('dev1', { setpoint: 3 }, at, { commandId: 'c1', status: 'ACKNOWLEDGED' }),
+      { deviceId: 'dev1', payload: { setpoint: 3 }, timestamp: at, commandId: 'c1', status: 'ACKNOWLEDGED' },
+    );
   });
 
   test('emit sites use the shared payloads and the shared CORS check', () => {
@@ -337,6 +341,8 @@ describe('P2-4 — realtime event payloads', () => {
     assert.match(server, /cors: socketCorsOptions\(process\.env, isProduction\)/);
     assert.match(server, /origin: createCorsOriginCheck\(process\.env, isProduction\)/);
     assert.match(server, /app\.get\('\/api\/health', healthHandler\(/);
-    assert.match(src('controllers/deviceController.ts'), /\.emit\('controlAck', controlAckEvent\(/);
+    // H-02: controlAck comes from the device ACK / expiry (services/deviceCommands.ts), never from the send.
+    assert.doesNotMatch(src('controllers/deviceController.ts'), /'controlAck'/);
+    assert.match(src('services/deviceCommands.ts'), /'controlAck', controlAckEvent\(/);
   });
 });

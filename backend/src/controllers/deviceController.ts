@@ -5,7 +5,7 @@ import { Device } from '../models/Device';
 import { DeviceData } from '../models/DeviceData';
 import { logActivity } from '../utils/logActivity';
 import { generateApiKey, hashApiKey, verifyApiKey } from '../utils/apiKeys';
-import { controlAckEvent } from '../utils/realtimeEvents';
+import { issueDeviceCommand, parseDeviceControl } from '../services/deviceCommands';
 import { getRedis } from '../services/redis';
 
 // ─── Pair Code Store ──────────────────────────────────────────────────────────
@@ -221,7 +221,12 @@ export const deleteDevice = async (req: Request, res: Response) => {
 
 export const controlDevice = async (req: Request, res: Response) => {
   try {
-    const { value, relay, state, setpoint } = req.body;
+    // Tracked command lifecycle (services/deviceCommands.ts, audit H-02): validated payload,
+    // QoS 0 / no retain on devices/{_id}/control with a commandId, expiry, and `controlAck`
+    // only when the device acknowledges. Sending never touches lastSeen / lastData.
+    const parsed = parseDeviceControl(req.body);
+    if (!parsed.ok) return res.status(400).json({ error: 'Invalid control command', message: parsed.message });
+
     const device = await Device.findOne({
       _id: req.params.id,
       owner: req.user._id
@@ -236,44 +241,29 @@ export const controlDevice = async (req: Request, res: Response) => {
       return res.status(503).json({ error: 'MQTT service unavailable' });
     }
 
-    // Build the control payload — support relay toggle, setpoint, and legacy value
-    let payload: Record<string, unknown>;
-    if (relay !== undefined && state !== undefined) {
-      payload = { relay, state };
-    } else if (setpoint !== undefined) {
-      payload = { setpoint };
-    } else {
-      payload = { value };
-    }
-
-    // Use devices/{deviceId}/control topic pattern for SCADA devices
-    const controlTopic = device.macAddress
-      ? `devices/${device._id}/control`
-      : `${device.mqttTopic}/control`;
-
-    mqttClient.publish(
-      controlTopic,
-      JSON.stringify(payload),
-      { qos: 1 },
-      (err?: Error) => {
-        if (err) console.error('Error publishing MQTT control message:', err);
-      }
-    );
-
-    device.lastSeen = new Date();
-    if (value !== undefined) {
-      device.lastData = { timestamp: new Date(), value: Number(value) || 0 };
-      device.settings = { ...device.settings, value: Number(value) || 0 };
-    }
-    await device.save();
-    void logActivity(req.user, 'DEVICE_CONTROL_SENT', 'devices', device.name, String(device._id), { topic: controlTopic, payload });
-
     const io = req.app.get('io');
-    if (io) {
-      io.to(`device_${device._id}`).emit('controlAck', controlAckEvent(String(device._id), payload));
-    }
+    const command = await issueDeviceCommand({
+      device,
+      payload: parsed.payload,
+      issuedBy: req.user._id,
+      publisher: mqttClient,
+      emit: io ? (room, event, data) => io.to(room).emit(event, data) : undefined,
+    });
+    void logActivity(req.user, command.status === 'SENT' ? 'DEVICE_CONTROL_SENT' : 'DEVICE_CONTROL_FAILED', 'devices', device.name, String(device._id), {
+      topic: command.topic, payload: parsed.payload, commandId: command.commandId,
+      ...(command.errorMessage ? { reason: command.errorMessage } : {}),
+    });
 
-    res.json({ message: 'Control command sent successfully' });
+    if (command.status !== 'SENT') {
+      return res.status(503).json({ error: 'Command not sent', message: 'The MQTT broker did not accept the command', commandId: command.commandId, status: command.status });
+    }
+    // 202: accepted, not yet executed — the device's ACK arrives as the `controlAck` socket event.
+    res.status(202).json({
+      message: 'Control command sent; waiting for device acknowledgment',
+      commandId: command.commandId,
+      status: command.status,
+      expiresAt: command.expiresAt,
+    });
   } catch (error) {
     res.status(500).json({ error: 'Error controlling device' });
   }

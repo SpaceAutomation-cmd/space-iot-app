@@ -22,6 +22,7 @@ import ttnRoutes from '../routes/ttnRoutes';
 import wifiRoutes from '../routes/wifiRoutes';
 import { User } from '../models/User';
 import { Device } from '../models/Device';
+import { DeviceCommand } from '../models/DeviceCommand';
 import { Valve } from '../models/Valve';
 import { ValveCommand } from '../models/ValveCommand';
 import { Manifold } from '../models/Manifold';
@@ -53,6 +54,7 @@ const ttnApps = memoryCollection();
 const wifi = memoryCollection([['apiKey']]);
 const sysConfigs = memoryCollection();
 const logs = memoryCollection();
+const deviceCommands = memoryCollection([['commandId']]);
 const restores: Array<() => void> = [];
 const published: string[] = [];
 let server: http.Server;
@@ -89,6 +91,7 @@ before(async () => {
     installStubs(User, users), installStubs(Device, devices), installStubs(Valve, valves), installStubs(ValveCommand, valveCommands),
     installStubs(Manifold, manifolds), installStubs(TTNDevice, ttnDevices), installStubs(TTNApplication, ttnApps),
     installStubs(WiFiConfig, wifi), installStubs(SystemConfig, sysConfigs), installStubs(ActivityLog, logs),
+    installStubs(DeviceCommand, deviceCommands),
   );
   // Documents built with `new Model()` are saved in memory.
   const protoSaves: Array<[any, any]> = [[ValveCommand, valveCommands], [TTNDownlink, null], [WiFiConfig, wifi], [SystemConfig, sysConfigs]];
@@ -289,7 +292,7 @@ describe('H2/H3 — valves: commands audited, automation refused', () => {
 describe('H2 — relay control and TTN downlinks are audited', () => {
   test('POST /api/devices/:id/control', async () => {
     const dev = withDocMethods(await seed(devices, { name: 'Relay', type: 'switch', mqttTopic: 'devices/r1', owner: engineer._id }));
-    assert.equal((await call('POST', `/api/devices/${dev._id}/control`, engineer, { relay: 2, state: true })).status, 200);
+    assert.equal((await call('POST', `/api/devices/${dev._id}/control`, engineer, { relay: 2, state: true })).status, 202);
     const e = logsFor('DEVICE_CONTROL_SENT').find((l) => l.targetId === String(dev._id));
     assert.deepEqual(e.details.payload, { relay: 2, state: true });
   });

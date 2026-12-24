@@ -72,6 +72,22 @@ describe('ACL decision table', () => {
     assert.ok(!decideForward(dev, `devices/${other}/control`));
   });
 
+  test('ESP32 device: control ACKs on its own ack topic; manifold config reaches only its manifolds (H-02, M-07)', () => {
+    const dev = { kind: 'device' as const, deviceId: 'a'.repeat(24), manifoldIds: ['MAN-1'] };
+    const other = 'b'.repeat(24);
+    assert.ok(decidePublish(dev, `devices/${dev.deviceId}/ack`));
+    assert.ok(!decidePublish(dev, `devices/${other}/ack`), 'no ACKs for another device');
+    assert.ok(!decidePublish({ kind: 'anonymous' }, `devices/${dev.deviceId}/ack`, 'telemetry-only'), 'anonymous clients cannot ACK');
+    assert.ok(decideSubscribe(dev, 'manifolds/MAN-1/config'));
+    assert.ok(decideForward(dev, 'manifolds/MAN-1/config'));
+    for (const t of ['manifolds/MAN-2/config', 'manifolds/+/config']) {
+      assert.ok(!decideSubscribe(dev, t), t);
+      assert.ok(!decideForward(dev, t), t);
+    }
+    assert.ok(!decidePublish(dev, 'manifolds/MAN-1/config'), 'devices cannot publish config');
+    assert.ok(!decideSubscribe({ kind: 'anonymous' }, 'manifolds/MAN-1/config'));
+  });
+
   test('internal publisher may send commands but not fake controller state', () => {
     assert.ok(decidePublish(internal, `controllers/${A}/cmd`));
     assert.ok(!decidePublish(internal, `controllers/${A}/state`));

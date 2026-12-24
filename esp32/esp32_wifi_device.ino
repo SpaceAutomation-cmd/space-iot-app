@@ -39,14 +39,30 @@ const char* DEFAULT_PASSWORD = "YOUR_HOTSPOT_PASSWORD";  // <-- Change this loca
 
 const char* MQTT_SERVER = "192.168.137.1";  // Windows Mobile Hotspot IP
 const int MQTT_PORT = 1883;
-const char* MQTT_USER = "";
-const char* MQTT_PASSWORD = "";
 
 // ============================================================
-// ===== DEVICE CONFIGURATION =====
+// ===== DEVICE IDENTITY (MQTT authentication) =====
 // ============================================================
+// The broker refuses anonymous clients (backend services/mqttAcl.ts). Register the device
+// (POST /api/devices/register) and put the returned values in device_secrets.h next to this
+// sketch (git-ignored, never commit it):
+//   #define SPACEIOT_DEVICE_ID      "<24-hex device id>"   // MQTT client ID = username
+//   #define SPACEIOT_DEVICE_API_KEY "<api key>"            // MQTT password
+#if __has_include("device_secrets.h")
+#include "device_secrets.h"
+#endif
+#ifndef SPACEIOT_DEVICE_ID
+#define SPACEIOT_DEVICE_ID "YOUR_24_HEX_DEVICE_ID___"
+#endif
+#ifndef SPACEIOT_DEVICE_API_KEY
+#define SPACEIOT_DEVICE_API_KEY ""
+#endif
+static_assert(sizeof(SPACEIOT_DEVICE_ID) == 25 && SPACEIOT_DEVICE_ID[0] != 'Y', "Set SPACEIOT_DEVICE_ID (24-hex Device _id) in device_secrets.h");
+static_assert(sizeof(SPACEIOT_DEVICE_API_KEY) > 1, "Set SPACEIOT_DEVICE_API_KEY in device_secrets.h");
 
-const char* DEVICE_ID = "esp32-devkit-v1";
+const char* DEVICE_ID = SPACEIOT_DEVICE_ID;            // topics: devices/{DEVICE_ID}/...
+const char* MQTT_USER = SPACEIOT_DEVICE_ID;
+const char* MQTT_PASSWORD = SPACEIOT_DEVICE_API_KEY;
 
 // Pin configuration
 #define DHTPIN 4
@@ -73,6 +89,8 @@ DHT dht(DHTPIN, DHTTYPE);
 String dataTopic;
 String controlTopic;
 String statusTopic;
+String ackTopic;
+void publishAck(const String& commandId, bool success, const char* message);  // defined below
 
 // Wi-Fi credentials
 String currentSSID = "";
@@ -389,6 +407,8 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 
   StaticJsonDocument<256> doc;
   if (deserializeJson(doc, message)) return;
+  String commandId = doc["commandId"] | "";
+  bool handled = false;
 
   if (doc.containsKey("value")) {
     int value = doc["value"];
@@ -396,6 +416,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     digitalWrite(LED_PIN, ledState);
     Serial.print("LED: ");
     Serial.println(ledState ? "ON" : "OFF");
+    handled = true;
   }
 
   if (doc.containsKey("activatePins") && doc["activatePins"] == true && !pinsActive) {
@@ -405,7 +426,22 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     }
     pinsActive = true;
     pinsStartTime = millis();
+    handled = true;
   }
+
+  publishAck(commandId, handled, handled ? "" : "unsupported command");
+}
+
+// devices/{id}/ack: closes the backend's tracked command (ACKNOWLEDGED / FAILED, else it EXPIRES).
+void publishAck(const String& commandId, bool success, const char* message) {
+  if (commandId.length() == 0 || !mqttClient.connected()) return;
+  StaticJsonDocument<192> ack;
+  ack["commandId"] = commandId;
+  ack["success"] = success;
+  if (message[0] != '\0') ack["message"] = message;
+  char buf[192];
+  serializeJson(ack, buf, sizeof(buf));
+  mqttClient.publish(ackTopic.c_str(), buf, false);
 }
 
 void connectMQTT() {
@@ -413,12 +449,11 @@ void connectMQTT() {
 
   Serial.print("Connecting to MQTT... ");
 
-  String clientId = "ESP32-" + String(DEVICE_ID) + "-" + String(random(0xffff), HEX);
-
-  if (mqttClient.connect(clientId.c_str(), MQTT_USER, MQTT_PASSWORD,
+  // client ID = username = DEVICE_ID (the ACL binds the session to this device)
+  if (mqttClient.connect(DEVICE_ID, MQTT_USER, MQTT_PASSWORD,
                          statusTopic.c_str(), 1, true, "false")) {
     Serial.println("Connected!");
-    mqttClient.subscribe(controlTopic.c_str(), 1);
+    mqttClient.subscribe(controlTopic.c_str(), 0);
     mqttClient.publish(statusTopic.c_str(), "true", true);
     Serial.print("Subscribed to: ");
     Serial.println(controlTopic);
@@ -573,6 +608,7 @@ void setup() {
   dataTopic = "devices/" + String(DEVICE_ID) + "/data";
   controlTopic = "devices/" + String(DEVICE_ID) + "/control";
   statusTopic = "devices/" + String(DEVICE_ID) + "/online";
+  ackTopic = "devices/" + String(DEVICE_ID) + "/ack";
 
   // Initialize pins
   pinMode(LED_PIN, OUTPUT);

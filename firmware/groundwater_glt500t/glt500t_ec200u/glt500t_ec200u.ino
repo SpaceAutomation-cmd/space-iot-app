@@ -68,11 +68,23 @@
 #define MQTT_TOPIC_ROOT     "capuf/glt500t/replace-with-unique-site-id"
 #endif
 
-// TLS server verification. 0 = encrypted but the broker certificate is NOT checked (quick bring-up).
-// Production: #define MQTT_TLS_VERIFY_SERVER 1 in glt500t_secrets.h. The root CA (below, or MQTT_ROOT_CA
-// from glt500t_secrets.h for another broker) is uploaded to the modem (UFS) and seclevel=1 is used.
+// TLS server verification (audit M-08). Default 1: the root CA (below, or MQTT_ROOT_CA from
+// glt500t_secrets.h for another broker) is uploaded to the modem (UFS) and seclevel=1 is used.
+// Development override only: encrypted but the broker certificate is NOT checked (seclevel 0) needs
+// BOTH lines in glt500t_secrets.h, so it can never be switched off by accident:
+//   #define MQTT_TLS_VERIFY_SERVER        0
+//   #define MQTT_TLS_INSECURE_DEV_ONLY    1
 #ifndef MQTT_TLS_VERIFY_SERVER
-#define MQTT_TLS_VERIFY_SERVER  0
+#define MQTT_TLS_VERIFY_SERVER  1
+#endif
+#ifndef MQTT_TLS_INSECURE_DEV_ONLY
+#define MQTT_TLS_INSECURE_DEV_ONLY  0
+#endif
+#if MQTT_TLS_VERIFY_SERVER == 0 && MQTT_TLS_INSECURE_DEV_ONLY != 1
+#error "MQTT_TLS_VERIFY_SERVER 0 (broker certificate not verified) also needs #define MQTT_TLS_INSECURE_DEV_ONLY 1 - development only"
+#endif
+#if MQTT_TLS_VERIFY_SERVER == 0
+#warning "MQTT_TLS_VERIFY_SERVER 0: the MQTT broker certificate is NOT verified. Development builds only."
 #endif
 // Default root CA: ISRG Root X1 (Let's Encrypt), which HiveMQ Cloud (*.s1.eu.hivemq.cloud:8883) chains to.
 // Public certificate, not a secret: https://letsencrypt.org/certs/isrgrootx1.pem, valid to 2035-06-04,

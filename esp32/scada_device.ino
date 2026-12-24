@@ -156,6 +156,7 @@ bool          resetHolding   = false;
 char topicData[64];
 char topicOnline[64];
 char topicControl[64];
+char topicAck[64];      // devices/{id}/ack — acknowledges each control command (commandId)
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SECTION 1 — WiFi config portal (AP mode)
@@ -428,11 +429,41 @@ void buildTopics() {
   snprintf(topicData,    sizeof(topicData),    "devices/%s/data",    deviceId.c_str());
   snprintf(topicOnline,  sizeof(topicOnline),  "devices/%s/online",  deviceId.c_str());
   snprintf(topicControl, sizeof(topicControl), "devices/%s/control", deviceId.c_str());
+  snprintf(topicAck,     sizeof(topicAck),     "devices/%s/ack",     deviceId.c_str());
+}
+
+// Acknowledge a control command so the backend can close it (ACKNOWLEDGED / FAILED) instead of
+// letting it EXPIRE. Commands without a commandId (older backends) are not acknowledged.
+void publishAck(const char* commandId, bool success, const char* message) {
+  if (commandId == nullptr || commandId[0] == '\0') return;
+  StaticJsonDocument<192> ack;
+  ack["commandId"] = commandId;
+  ack["success"]   = success;
+  if (message != nullptr) ack["message"] = message;
+  char buf[192];
+  size_t n = serializeJson(ack, buf, sizeof(buf));
+  mqttClient.publish(topicAck, (const uint8_t*)buf, n, false);   // QoS 0, never retained
 }
 
 void onMqttMessage(char* topic, byte* payload, unsigned int len) {
   StaticJsonDocument<256> doc;
   if (deserializeJson(doc, payload, len) != DeserializationError::Ok) return;
+  // Copy: the doc's strings point into `payload`, which the next publish may reuse.
+  char commandId[65] = {0};
+  strlcpy(commandId, doc["commandId"] | "", sizeof(commandId));
+
+  // Relay index out of range: report failure instead of silently ignoring it.
+  if (doc.containsKey("relay") && doc["relay"] != "all") {
+    int idx = doc["relay"].as<int>();
+    if (idx < 0 || idx >= 8) { publishAck(commandId, false, "relay index out of range"); return; }
+  }
+
+  // Restarting commands must ACK first: nothing runs after ESP.restart().
+  if (doc["cmd"] == "reset_wifi" || doc["cmd"] == "reboot" || doc["cmd"] == "change_wifi") {
+    publishAck(commandId, true, nullptr);
+    mqttClient.loop();
+    delay(100);
+  }
 
   // Relay control: {"relay": 0, "state": true}
   if (doc.containsKey("relay")) {
@@ -501,6 +532,11 @@ void onMqttMessage(char* topic, byte* payload, unsigned int len) {
     mqttClient.publish(topicOnline, "false", true);
     delay(200);
     ESP.restart();
+  }
+
+  // Relay / setpoint / value commands were applied above.
+  if (doc.containsKey("relay") || doc.containsKey("setpoint") || doc.containsKey("value")) {
+    publishAck(commandId, true, nullptr);
   }
 }
 

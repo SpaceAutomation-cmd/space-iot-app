@@ -21,6 +21,7 @@ import valveRoutes from '../routes/valveRoutes';
 import ttnRoutes from '../routes/ttnRoutes';
 import { User } from '../models/User';
 import { Device } from '../models/Device';
+import { DeviceCommand } from '../models/DeviceCommand';
 import { Valve } from '../models/Valve';
 import { Manifold } from '../models/Manifold';
 import { TTNDevice } from '../models/TTNDevice';
@@ -38,6 +39,7 @@ const manifolds = memoryCollection();
 const ttnDevices = memoryCollection();
 const ttnApps = memoryCollection();
 const logs = memoryCollection();
+const deviceCommands = memoryCollection([['commandId']]);
 const restores: Array<() => void> = [];
 const published: string[] = [];
 let server: http.Server;
@@ -84,6 +86,7 @@ before(async () => {
   restores.push(
     installStubs(User, users), installStubs(Device, devices), installStubs(Valve, valves), installStubs(Manifold, manifolds),
     installStubs(TTNDevice, ttnDevices), installStubs(TTNApplication, ttnApps), installStubs(ActivityLog, logs),
+    installStubs(DeviceCommand, deviceCommands),
   );
   owner = await mkUser('engineer');
   attacker = await mkUser('engineer');
@@ -269,8 +272,8 @@ describe('C4 — control roles on valve, relay and TTN downlink routes', () => {
     const dev = await seed(devices, { name: 'Eng relay', type: 'switch', mqttTopic: 'devices/er', owner: engineer._id });
     (dev as any).save = async () => dev;
     const r = await call('POST', `/api/devices/${dev._id}/control`, engineer, { relay: 1, state: true });
-    assert.equal(r.status, 200);
-    assert.ok(published.includes('devices/er/control'));
+    assert.equal(r.status, 202, 'accepted; the device ACK closes the command (H-02)');
+    assert.ok(published.includes(`devices/${dev._id}/control`), 'strict devices/{_id}/control topic, not the legacy mqttTopic');
     // Valve: invalid action → handler validation (400), i.e. the role guard let it through.
     assert.equal((await call('POST', `/api/valves/${valveId}/command`, engineer, { action: 'BAD' })).status, 400);
     // TTN: handler runs and reports the unknown device (404), not 403.

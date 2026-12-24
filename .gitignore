@@ -43,3 +43,6 @@ certs/
 
 # Firmware: local credentials next to a sketch (see firmware/groundwater_glt500t/README.md)
 firmware/**/glt500t_secrets.h
+# ESP32 sketches: device id + API key (see the header comment of each esp32/*.ino)
+esp32/**/device_secrets.h
+esp32/device_secrets.h

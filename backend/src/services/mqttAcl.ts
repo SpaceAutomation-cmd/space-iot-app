@@ -8,9 +8,9 @@
  *     publish or subscribe to command topics (devices/{x}/control, manifolds/{x}/command) or
  *     anything in controllers/.
  *   - An ESP32 device (models/Device) authenticates with client ID = username = its deviceId
- *     (24 hex) and password = its apiKey. It may publish only devices/{self}/data|online|status and
- *     the status/online/ack topics of manifolds linked to it (Manifold.esp32DeviceId), and
- *     subscribe/receive only devices/{self}/control and those manifolds' command topics.
+ *     (24 hex) and password = its apiKey. It may publish only devices/{self}/data|online|status|ack
+ *     and the status/online/ack topics of manifolds linked to it (Manifold.esp32DeviceId), and
+ *     subscribe/receive only devices/{self}/control and those manifolds' command + config topics.
  *   - A controller authenticates with username = clientId = its controllerId plus its own
  *     password; it may publish only controllers/{self}/state and controllers/{self}/ack
  *     (firmware v2 command acknowledgements) and subscribe/receive only
@@ -90,15 +90,20 @@ export function isLegacyTelemetryTopic(topic: string): boolean {
 function devicePublishAllowed(identity: { deviceId: string; manifoldIds: string[] }, topic: string): boolean {
   const p = topic.split('/');
   if (p.length !== 3) return false;
-  if (p[0] === 'devices') return p[1] === identity.deviceId && (p[2] === 'data' || p[2] === 'online' || p[2] === 'status');
+  // `ack`: acknowledgement of a devices/{self}/control command (services/deviceCommands.ts).
+  if (p[0] === 'devices') return p[1] === identity.deviceId && (p[2] === 'data' || p[2] === 'online' || p[2] === 'status' || p[2] === 'ack');
   if (p[0] === 'manifolds') return identity.manifoldIds.includes(p[1]) && (p[2] === 'status' || p[2] === 'online' || p[2] === 'ack');
   return false;
 }
 
-/** The only topics a device may subscribe to and receive: its own command topics. */
+/**
+ * The only topics a device may subscribe to and receive: its own command topics —
+ * devices/{self}/control, and manifolds/{m}/command (valve ON/OFF) + manifolds/{m}/config
+ * (valve MODE / ALARM_CONFIG, controllers/valveController.ts) of the manifolds it drives.
+ */
 function deviceCommandTopic(identity: { deviceId: string; manifoldIds: string[] }, topic: string): boolean {
   if (topic === `devices/${identity.deviceId}/control`) return true;
-  return identity.manifoldIds.some((m) => topic === `manifolds/${m}/command`);
+  return identity.manifoldIds.some((m) => topic === `manifolds/${m}/command` || topic === `manifolds/${m}/config`);
 }
 
 // ─── Pure decisions ───────────────────────────────────────────────────────────

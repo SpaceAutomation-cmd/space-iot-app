@@ -24,11 +24,22 @@
  * - Valve Solenoids → Relay NO (Normally Open)
  * - 12V Supply → Common terminal on relays
  *
- * MQTT Topics:
- * - Subscribe: manifolds/{MANIFOLD_ID}/command
+ * MQTT authentication (backend services/mqttAcl.ts — anonymous clients are refused):
+ * - client ID = username = DEVICE_ID: the 24-hex Device _id returned by POST /api/devices/register
+ * - password = the device apiKey returned once by the same call
+ * - the manifold must be linked to this device (Manifold.esp32DeviceId = DEVICE_ID)
+ * Put the values in device_secrets.h next to this sketch (never commit it):
+ *   #define SPACEIOT_DEVICE_ID      "<24-hex device id>"
+ *   #define SPACEIOT_DEVICE_API_KEY "<api key>"
+ *   #define SPACEIOT_MANIFOLD_CODE  "<manifold code, e.g. MANIFOLD-A1>"
+ * or store them in Preferences ("manifold" namespace: device_id, api_key, manifold_code).
+ *
+ * MQTT Topics (MANIFOLD_ID = the manifold CODE, Manifold.manifoldId):
+ * - Subscribe: manifolds/{MANIFOLD_ID}/command   valve ON/OFF (+ duration), ACKed on /ack
+ * - Subscribe: manifolds/{MANIFOLD_ID}/config    {type:"MODE"|"ALARM_CONFIG"|"AUTO_OFF_TIMER", valveNumber, ...}
  * - Publish: manifolds/{MANIFOLD_ID}/status
  * - Publish: manifolds/{MANIFOLD_ID}/ack
- * - Publish: manifolds/{MANIFOLD_ID}/online
+ * - Publish: manifolds/{MANIFOLD_ID}/online      "true" (retained), last will "false"
  */
 
 #include <WiFi.h>
@@ -41,9 +52,23 @@
 // Configuration
 // ============================
 
+#if __has_include("device_secrets.h")
+#include "device_secrets.h"
+#endif
+#ifndef SPACEIOT_DEVICE_ID
+#define SPACEIOT_DEVICE_ID ""          // 24-hex Device _id (POST /api/devices/register)
+#endif
+#ifndef SPACEIOT_DEVICE_API_KEY
+#define SPACEIOT_DEVICE_API_KEY ""     // apiKey from the same registration (MQTT password)
+#endif
+#ifndef SPACEIOT_MANIFOLD_CODE
+#define SPACEIOT_MANIFOLD_CODE ""      // manifold code; the server config may also supply it
+#endif
+
 // Device Identification
-String DEVICE_ID = "";  // Loaded from preferences
-String MANIFOLD_ID = "";  // Loaded from server
+String DEVICE_ID = "";       // Mongo Device _id: MQTT client ID and username
+String DEVICE_API_KEY = "";  // MQTT password (never printed)
+String MANIFOLD_ID = "";     // manifold CODE (topic segment)
 
 // Network Configuration
 String WIFI_SSID = "";
@@ -65,6 +90,18 @@ struct Valve {
   bool manualOverride;
   bool autoOffArmed;            // true while a timed ON is running
   unsigned long autoOffDeadline; // millis() at which the valve must turn OFF
+  bool autoMode;                // MODE from manifolds/{id}/config: true = AUTO, false = MANUAL
+  // ALARM_CONFIG from manifolds/{id}/config. Evaluated locally for metric "runtime"
+  // (seconds ON) and "status"; other metrics are evaluated by the backend.
+  bool alarmEnabled;
+  bool alarmThresholdRule;      // ruleType THRESHOLD (else STATUS)
+  bool alarmMetricRuntime;      // metric "runtime"
+  char alarmOperator[3];        // > < >= <= == !=
+  float alarmThreshold;
+  bool alarmTriggerOff;         // triggerStatus "OFF" (else "FAULT")
+  bool alarmActive;
+  unsigned long timerSec;       // AUTO_OFF_TIMER from config (the backend's per-valve default;
+                                // each ON command still carries its own "duration")
 };
 
 Valve valves[4];
@@ -244,33 +281,117 @@ void connectMQTT() {
     return;
   }
 
+  if (!isDeviceObjectId(DEVICE_ID) || DEVICE_API_KEY.length() == 0) {
+    // The broker refuses anonymous / unregistered clients (backend services/mqttAcl.ts).
+    Serial.println("✗ Cannot connect to MQTT - set SPACEIOT_DEVICE_ID (24-hex) and SPACEIOT_DEVICE_API_KEY");
+    return;
+  }
+
   Serial.print("Connecting to MQTT broker: ");
   Serial.println(MQTT_SERVER);
 
-  String clientId = "ESP32_" + DEVICE_ID;
+  String onlineTopic = "manifolds/" + MANIFOLD_ID + "/online";
 
   int attempts = 0;
   while (!mqttClient.connected() && attempts < 5) {
-    if (mqttClient.connect(clientId.c_str())) {
+    // client ID = username = DEVICE_ID, password = apiKey; last will marks the manifold offline.
+    if (mqttClient.connect(DEVICE_ID.c_str(), DEVICE_ID.c_str(), DEVICE_API_KEY.c_str(),
+                           onlineTopic.c_str(), 0, true, "false")) {
       Serial.println("✓ MQTT Connected");
 
-      // Subscribe to command topic
+      // Valve commands and valve MODE / ALARM_CONFIG changes
       String commandTopic = "manifolds/" + MANIFOLD_ID + "/command";
+      String configTopic  = "manifolds/" + MANIFOLD_ID + "/config";
       mqttClient.subscribe(commandTopic.c_str());
+      mqttClient.subscribe(configTopic.c_str());
       Serial.print("✓ Subscribed to: ");
-      Serial.println(commandTopic);
+      Serial.print(commandTopic);
+      Serial.print(", ");
+      Serial.println(configTopic);
 
       // Publish online status
       publishHeartbeat();
       publishStatus();
 
     } else {
+      // rc 4/5 = bad credentials / not authorized: check DEVICE_ID, API key and the manifold link.
       Serial.print("✗ MQTT Connection failed, rc=");
       Serial.println(mqttClient.state());
       delay(2000);
       attempts++;
     }
   }
+}
+
+bool isDeviceObjectId(const String& id) {
+  if (id.length() != 24) return false;
+  for (unsigned int i = 0; i < id.length(); i++) {
+    if (!isxdigit((unsigned char)id[i])) return false;
+  }
+  return true;
+}
+
+bool topicEndsWith(const char* topic, const char* suffix) {
+  size_t t = strlen(topic), s = strlen(suffix);
+  return t >= s && strcmp(topic + t - s, suffix) == 0;
+}
+
+/** manifolds/{id}/config: {"type":"MODE","valveNumber":n,"mode":"AUTO"|"MANUAL"} or
+ *  {"type":"ALARM_CONFIG","valveNumber":n,"alarmConfig":{enabled,ruleType,metric,operator,threshold,triggerStatus}} */
+void handleConfigMessage(JsonDocument& doc) {
+  String type = doc["type"] | "";
+  int valveNumber = doc["valveNumber"] | 0;
+  if (valveNumber < 1 || valveNumber > 4) {
+    Serial.println("✗ Config ignored: invalid valve number");
+    return;
+  }
+  Valve& v = valves[valveNumber - 1];
+  char key[16];
+
+  if (type == "MODE") {
+    String mode = doc["mode"] | "";
+    if (mode != "AUTO" && mode != "MANUAL") { Serial.println("✗ Config ignored: invalid mode"); return; }
+    v.autoMode = (mode == "AUTO");
+    v.manualOverride = !v.autoMode;
+    snprintf(key, sizeof(key), "mode%d", valveNumber);
+    preferences.putBool(key, v.autoMode);
+    Serial.printf("✓ Valve %d mode → %s\n", valveNumber, mode.c_str());
+
+  } else if (type == "ALARM_CONFIG") {
+    JsonObject a = doc["alarmConfig"];
+    if (a.isNull()) { Serial.println("✗ Config ignored: no alarmConfig"); return; }
+    String ruleType = a["ruleType"] | "STATUS";
+    String metric = a["metric"] | "status";
+    String op = a["operator"] | "==";
+    String trigger = a["triggerStatus"] | "FAULT";
+    if (op != ">" && op != "<" && op != ">=" && op != "<=" && op != "==" && op != "!=") {
+      Serial.println("✗ Config ignored: invalid operator");
+      return;
+    }
+    v.alarmEnabled = a["enabled"] | false;
+    v.alarmThresholdRule = (ruleType == "THRESHOLD");
+    v.alarmMetricRuntime = (metric == "runtime");
+    strlcpy(v.alarmOperator, op.c_str(), sizeof(v.alarmOperator));
+    v.alarmThreshold = a["threshold"] | 0.0f;
+    v.alarmTriggerOff = (trigger == "OFF");
+    v.alarmActive = false;
+    Serial.printf("✓ Valve %d alarm → %s %s %s %.1f\n", valveNumber,
+                  v.alarmEnabled ? "on" : "off", metric.c_str(), v.alarmOperator, v.alarmThreshold);
+
+  } else if (type == "AUTO_OFF_TIMER") {
+    long sec = doc["autoOffDurationSec"] | -1L;
+    if (sec < 0) { Serial.println("✗ Config ignored: invalid autoOffDurationSec"); return; }
+    v.timerSec = (unsigned long)sec > MAX_VALVE_DURATION_S ? MAX_VALVE_DURATION_S : (unsigned long)sec;
+    snprintf(key, sizeof(key), "timer%d", valveNumber);
+    preferences.putULong(key, v.timerSec);
+    Serial.printf("✓ Valve %d auto-off timer → %lu s\n", valveNumber, v.timerSec);
+
+  } else {
+    Serial.println("✗ Config ignored: unknown type");
+    return;
+  }
+
+  publishStatus();  // report the applied mode / alarm / timer state
 }
 
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
@@ -286,6 +407,12 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     Serial.println(error.c_str());
     return;
   }
+
+  if (topicEndsWith(topic, "/config")) {
+    handleConfigMessage(doc);
+    return;
+  }
+  if (!topicEndsWith(topic, "/command")) return;
 
   // Extract command details
   String commandId = doc["commandId"] | "";
@@ -343,6 +470,18 @@ void initializeValves() {
     valves[i].manualOverride = false;
     valves[i].autoOffArmed = false;
     valves[i].autoOffDeadline = 0;
+    char key[16];
+    snprintf(key, sizeof(key), "mode%d", i + 1);
+    valves[i].autoMode = preferences.getBool(key, false);   // last MODE received (default MANUAL)
+    valves[i].alarmEnabled = false;
+    valves[i].alarmThresholdRule = false;
+    valves[i].alarmMetricRuntime = false;
+    strlcpy(valves[i].alarmOperator, "==", sizeof(valves[i].alarmOperator));
+    valves[i].alarmThreshold = 0;
+    valves[i].alarmTriggerOff = false;
+    valves[i].alarmActive = false;
+    snprintf(key, sizeof(key), "timer%d", i + 1);
+    valves[i].timerSec = preferences.getULong(key, 0);
 
     // Configure GPIO as output
     pinMode(valves[i].pin, OUTPUT);
@@ -456,6 +595,30 @@ void checkValveHealth() {
   // For example, check if valve is stuck, measure current, etc.
 
   for (int i = 0; i < 4; i++) {
+    // ALARM_CONFIG runtime threshold (seconds ON), evaluated locally so it works offline.
+    Valve& v = valves[i];
+    if (v.alarmEnabled && v.alarmThresholdRule && v.alarmMetricRuntime && v.status == ON) {
+      float onSec = (millis() - v.lastToggleTime) / 1000.0f;
+      const char* op = v.alarmOperator;
+      bool hit = (!strcmp(op, ">") && onSec > v.alarmThreshold) || (!strcmp(op, ">=") && onSec >= v.alarmThreshold) ||
+                 (!strcmp(op, "<") && onSec < v.alarmThreshold) || (!strcmp(op, "<=") && onSec <= v.alarmThreshold) ||
+                 (!strcmp(op, "==") && (long)onSec == (long)v.alarmThreshold) || (!strcmp(op, "!=") && (long)onSec != (long)v.alarmThreshold);
+      if (hit && !v.alarmActive) {
+        v.alarmActive = true;
+        Serial.printf("⚠ Alarm: Valve %d runtime %.0f s\n", i + 1, onSec);
+        if (v.alarmTriggerOff) {
+          digitalWrite(v.pin, HIGH);  // Active LOW relay → OFF
+          v.status = OFF;
+          v.autoOffArmed = false;
+          v.lastToggleTime = millis();
+        } else {
+          v.status = FAULT;
+        }
+        publishStatus();
+      }
+    }
+    if (v.status == OFF) v.alarmActive = false;
+
     // Check if valve has been ON for too long (> 24 hours)
     if (valves[i].status == ON) {
       unsigned long onDuration = millis() - valves[i].lastToggleTime;
@@ -490,6 +653,9 @@ void publishStatus() {
     valve["status"] = valves[i].status == ON ? "ON" : (valves[i].status == FAULT ? "FAULT" : "OFF");
     valve["cycleCount"] = valves[i].cycleCount;
     valve["pin"] = valves[i].pin;
+    valve["mode"] = valves[i].autoMode ? "AUTO" : "MANUAL";
+    valve["alarmActive"] = valves[i].alarmActive;
+    valve["timerSec"] = valves[i].timerSec;
   }
 
   String jsonString;
@@ -528,19 +694,10 @@ void publishAcknowledgment(String commandId, int valveNumber, String action, boo
 void publishHeartbeat() {
   if (!mqttClient.connected()) return;
 
-  StaticJsonDocument<256> doc;
-  doc["manifoldId"] = MANIFOLD_ID;
-  doc["deviceId"] = DEVICE_ID;
-  doc["status"] = "online";
-  doc["timestamp"] = millis();
-  doc["ip"] = WiFi.localIP().toString();
-  doc["rssi"] = WiFi.RSSI();
-
-  String jsonString;
-  serializeJson(doc, jsonString);
-
+  // The backend reads manifolds/{id}/online as the literal "true" / "false" (anything else is
+  // treated as offline); the last will set in connectMQTT() publishes "false".
   String topic = "manifolds/" + MANIFOLD_ID + "/online";
-  mqttClient.publish(topic.c_str(), jsonString.c_str());
+  mqttClient.publish(topic.c_str(), "true", true);
 }
 
 // ============================
@@ -548,21 +705,19 @@ void publishHeartbeat() {
 // ============================
 
 void loadDeviceID() {
+  // Identity issued by the backend (POST /api/devices/register). A MAC-derived ID (older
+  // firmware) can never authenticate, so it is ignored in favour of the configured one.
   DEVICE_ID = preferences.getString("device_id", "");
-
-  if (DEVICE_ID.length() == 0) {
-    // Generate a unique device ID based on MAC address
-    uint8_t mac[6];
-    WiFi.macAddress(mac);
-    DEVICE_ID = String(mac[0], HEX) + String(mac[1], HEX) +
-                String(mac[2], HEX) + String(mac[3], HEX) +
-                String(mac[4], HEX) + String(mac[5], HEX);
-    DEVICE_ID.toUpperCase();
-    preferences.putString("device_id", DEVICE_ID);
-  }
+  if (!isDeviceObjectId(DEVICE_ID)) DEVICE_ID = SPACEIOT_DEVICE_ID;
+  DEVICE_ID.toLowerCase();
+  DEVICE_API_KEY = preferences.getString("api_key", "");
+  if (DEVICE_API_KEY.length() == 0) DEVICE_API_KEY = SPACEIOT_DEVICE_API_KEY;
+  MANIFOLD_ID = preferences.getString("manifold_code", "");
+  if (MANIFOLD_ID.length() == 0) MANIFOLD_ID = SPACEIOT_MANIFOLD_CODE;
 
   Serial.print("Device ID: ");
-  Serial.println(DEVICE_ID);
+  Serial.println(isDeviceObjectId(DEVICE_ID) ? DEVICE_ID : String("(not set — see device_secrets.h)"));
+  Serial.println(DEVICE_API_KEY.length() > 0 ? "API key: set" : "API key: NOT SET");
 }
 
 void fetchManifoldConfig() {
@@ -590,8 +745,13 @@ void fetchManifoldConfig() {
     DeserializationError error = deserializeJson(doc, payload);
 
     if (!error) {
-      // Update manifold ID
-      MANIFOLD_ID = doc["manifoldId"].as<String>();
+      // Update manifold ID (keep the configured one if the server sends none)
+      String code = doc["manifoldId"] | "";
+      if (code.length() > 0 && code != MANIFOLD_ID) {
+        MANIFOLD_ID = code;
+        preferences.putString("manifold_code", MANIFOLD_ID);
+        if (mqttClient.connected()) mqttClient.disconnect();  // resubscribe under the new code
+      }
       Serial.print("Manifold ID: ");
       Serial.println(MANIFOLD_ID);
 

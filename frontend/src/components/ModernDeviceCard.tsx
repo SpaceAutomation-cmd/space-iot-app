@@ -846,10 +846,12 @@ export const ModernDeviceCard = ({ device }: ModernDeviceCardProps) => {
       }
     });
 
-    // The backend published a control command for this device (from this or another session):
-    // { deviceId, payload: { value } | { relay, state } | { setpoint }, timestamp }
-    socket.on('controlAck', (ack: { deviceId: string; payload?: Record<string, unknown> }) => {
+    // The device acknowledged (or never confirmed) a control command, from this or another session:
+    // { deviceId, payload: { value } | { relay, state } | { setpoint }, timestamp, commandId, status }.
+    // Only an ACKNOWLEDGED value is applied.
+    socket.on('controlAck', (ack: { deviceId: string; payload?: Record<string, unknown>; status?: string }) => {
       if (ack.deviceId !== device._id || ack.payload?.value === undefined) return;
+      if (ack.status && ack.status !== 'ACKNOWLEDGED') return;
       const value = Number(ack.payload.value);
       if (!Number.isFinite(value)) return;
       setLastValue(value);

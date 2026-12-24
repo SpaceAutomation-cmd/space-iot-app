@@ -178,9 +178,13 @@ export default function SettingsPage() {
   const [twoFASetupData, setTwoFASetupData] = useState<{ secret: string; qrCodeUrl: string; backupCodes: string[] } | null>(null);
   const [twoFACode, setTwoFACode] = useState('');
   const [twoFADisablePwd, setTwoFADisablePwd] = useState('');
+  const [twoFADisableCode, setTwoFADisableCode] = useState('');
   const [twoFAMsg, setTwoFAMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [twoFALoading, setTwoFALoading] = useState(false);
   const [backupCodesCopied, setBackupCodesCopied] = useState(false);
+  // Disabling 2FA always needs a second-factor code; email/password accounts also confirm the password.
+  const needs2FADisablePwd = user?.authProvider !== 'google';
+  const canDisable2FA = twoFADisableCode.trim().length >= 6 && (!needs2FADisablePwd || !!twoFADisablePwd);
 
   // Sync user data into form when user changes
   useEffect(() => {
@@ -497,7 +501,7 @@ export default function SettingsPage() {
                           if (twoFACode.length !== 6) return;
                           setTwoFAMsg(null); setTwoFALoading(true);
                           try {
-                            await dispatch(verify2FA({ code: twoFACode, backupCodes: twoFASetupData.backupCodes })).unwrap();
+                            await dispatch(verify2FA({ code: twoFACode })).unwrap();
                             setTwoFAMsg({ type: 'success', text: '2FA enabled successfully! Your account is now protected.' });
                             setTwoFAStep('idle'); setTwoFACode(''); setTwoFASetupData(null);
                           } catch (err) {
@@ -531,29 +535,40 @@ export default function SettingsPage() {
                 {/* Disable confirmation */}
                 {twoFAStep === 'disable' && (
                   <motion.div className="space-y-4" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
-                    <p className="text-sm text-muted-foreground">Enter your password to disable two-factor authentication:</p>
-                    <div className="space-y-1.5">
-                      <PasswordField label="Current Password" value={twoFADisablePwd} onChange={setTwoFADisablePwd} placeholder="Your account password" autoComplete="current-password" />
-                    </div>
+                    <p className="text-sm text-muted-foreground">
+                      {needs2FADisablePwd
+                        ? 'Enter your password and a code from your authenticator app (or a backup code) to disable two-factor authentication:'
+                        : 'Enter a code from your authenticator app (or a backup code) to disable two-factor authentication:'}
+                    </p>
+                    {needs2FADisablePwd && (
+                      <div className="space-y-1.5">
+                        <PasswordField label="Current Password" value={twoFADisablePwd} onChange={setTwoFADisablePwd} placeholder="Your account password" autoComplete="current-password" />
+                      </div>
+                    )}
+                    <Field label="Authenticator or backup code" icon={KeyRound} value={twoFADisableCode} onChange={setTwoFADisableCode} placeholder="123456 or abc123-def456" />
                     <div className="flex items-center gap-3">
                       <button
                         onClick={async () => {
-                          if (!twoFADisablePwd) return;
+                          if (!canDisable2FA) return;
                           setTwoFAMsg(null); setTwoFALoading(true);
                           try {
-                            await dispatch(disable2FA({ password: twoFADisablePwd })).unwrap();
+                            await dispatch(disable2FA({
+                              code: twoFADisableCode.trim(),
+                              ...(needs2FADisablePwd ? { password: twoFADisablePwd } : {}),
+                            })).unwrap();
                             setTwoFAMsg({ type: 'success', text: '2FA has been disabled.' });
-                            setTwoFAStep('idle'); setTwoFADisablePwd('');
+                            setTwoFAStep('idle'); setTwoFADisablePwd(''); setTwoFADisableCode('');
                           } catch (err) {
                             setTwoFAMsg({ type: 'error', text: typeof err === 'string' ? err : 'Failed to disable 2FA' });
+                            setTwoFADisableCode('');
                           } finally { setTwoFALoading(false); }
                         }}
-                        disabled={!twoFADisablePwd || twoFALoading}
+                        disabled={!canDisable2FA || twoFALoading}
                         className="px-4 py-2 rounded-xl text-sm font-medium text-white bg-destructive/80 hover:bg-destructive disabled:opacity-50 transition-colors"
                       >
                         {twoFALoading ? 'Disabling…' : 'Disable 2FA'}
                       </button>
-                      <button onClick={() => { setTwoFAStep('idle'); setTwoFADisablePwd(''); }} className="text-xs text-muted-foreground/50 hover:text-muted-foreground transition-colors">
+                      <button onClick={() => { setTwoFAStep('idle'); setTwoFADisablePwd(''); setTwoFADisableCode(''); }} className="text-xs text-muted-foreground/50 hover:text-muted-foreground transition-colors">
                         Cancel
                       </button>
                     </div>

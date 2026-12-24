@@ -7,6 +7,7 @@ import {
 import crypto from 'crypto';
 import speakeasy from 'speakeasy';
 import QRCode from 'qrcode';
+import { encryptTotpSecret, readTotpSecret } from '../utils/totpSecret';
 import {
   User, ADMIN_EMAIL_CONST, UserRole, SUBPAGE_DEFINITIONS,
   DEFAULT_SIGNUP_ROLE, requiresEmailVerification,
@@ -55,6 +56,39 @@ const generateTempToken = (userId: string): string => signTotpChallengeToken(use
 /** SHA-256 hash a raw token string for safe DB storage */
 const hashToken = (raw: string): string =>
   crypto.createHash('sha256').update(raw).digest('hex');
+
+const BACKUP_CODE_COUNT = 8;
+const newBackupCode = () => `${crypto.randomBytes(3).toString('hex')}-${crypto.randomBytes(3).toString('hex')}`;
+
+/**
+ * Checks a second factor: a TOTP code from the stored (encrypted or legacy) secret, or an
+ * unused backup code, which is consumed. A legacy plaintext secret is re-encrypted after a
+ * valid TOTP. Mutates `user` (caller saves when `changed`). Never logs the secret.
+ */
+function checkSecondFactor(user: any, code: unknown): { ok: boolean; backupCodeUsed: boolean; changed: boolean } {
+  if (typeof code !== 'string' || code.trim().length === 0 || code.length > 64) {
+    return { ok: false, backupCodeUsed: false, changed: false };
+  }
+  const token = code.trim();
+  if (user.twoFactorSecret) {
+    try {
+      const { secret, legacy } = readTotpSecret(user.twoFactorSecret);
+      if (/^\d{6}$/.test(token) && speakeasy.totp.verify({ secret, encoding: 'base32', token, window: 1 })) {
+        if (legacy) user.twoFactorSecret = encryptTotpSecret(secret);
+        return { ok: true, backupCodeUsed: false, changed: legacy };
+      }
+    } catch (err) {
+      // Unreadable secret (wrong key / corrupt row). Backup codes still work.
+      console.error(`2FA secret unreadable for user ${String(user._id)}: ${(err as Error).message}`);
+    }
+  }
+  const codes: string[] = Array.isArray(user.twoFactorBackupCodes) ? user.twoFactorBackupCodes : [];
+  const idx = codes.indexOf(hashToken(token.toLowerCase()));
+  if (idx === -1) return { ok: false, backupCodeUsed: false, changed: false };
+  codes.splice(idx, 1);
+  user.twoFactorBackupCodes = codes;
+  return { ok: true, backupCodeUsed: true, changed: true };
+}
 
 /** Password rules — at least 8 chars, 1 upper, 1 lower, 1 digit */
 function validatePassword(password: string): string | null {
@@ -435,6 +469,9 @@ export const googleAuth = async (req: Request, res: Response) => {
         if (user.authProvider === 'local') {
           return res.status(400).json({ error: 'Email already registered', message: 'An account with this email exists. Please login with email and password.' });
         }
+        if (user.isActive === false) {
+          return res.status(403).json({ error: 'Account disabled', message: 'Your account has been disabled. Please contact the administrator.' });
+        }
         user.googleId = googleId;
         user.avatar = avatar || user.avatar;
         user.name = name || user.name;
@@ -479,6 +516,15 @@ export const googleAuth = async (req: Request, res: Response) => {
     }
 
     await enforceSuperAdminIfNeeded(user);
+
+    // ── 2FA challenge (same gate as password login): no session until login-2fa ──
+    if (user.twoFactorEnabled) {
+      const tempToken = generateTempToken(user._id.toString());
+      console.log(`2FA challenge issued (google): ${user.email}`);
+      auditAuth(req, user, 'LOGIN_2FA_CHALLENGE', { method: 'google' });
+      return res.json({ success: true, require2FA: true, tempToken, isNewUser: false });
+    }
+
     const accessToken = generateAccessToken(user._id.toString());
     const rawRefresh = generateRefreshToken(user._id.toString());
     const meta = stampLogin(req, user);
@@ -968,17 +1014,17 @@ export const setup2FA = async (req: Request, res: Response) => {
       length: 20,
     });
 
-    // Persist the pending secret (enabled=false until user confirms with a code)
-    user.twoFactorSecret = secret.base32;
+    // Generate 8 one-time backup codes. Only their hashes are stored, bound to this
+    // pending secret; verify-2fa enables exactly these (never codes sent by the client).
+    const backupCodes = Array.from({ length: BACKUP_CODE_COUNT }, newBackupCode);
+
+    // Persist the pending secret, encrypted at rest (enabled=false until user confirms with a code)
+    user.twoFactorSecret = encryptTotpSecret(secret.base32);
+    user.twoFactorBackupCodes = backupCodes.map(c => hashToken(c));
     await user.save();
 
     // Generate QR code as data URL
     const qrCodeUrl = await QRCode.toDataURL(secret.otpauth_url!);
-
-    // Generate 8 one-time backup codes
-    const backupCodes = Array.from({ length: 8 }, () =>
-      `${crypto.randomBytes(3).toString('hex')}-${crypto.randomBytes(3).toString('hex')}`
-    );
 
     res.json({
       success: true,
@@ -1000,20 +1046,36 @@ export const setup2FA = async (req: Request, res: Response) => {
  */
 export const verify2FA = async (req: Request, res: Response) => {
   try {
-    const { code, backupCodes } = req.body as { code: string; backupCodes?: string[] };
-    if (!code) return res.status(400).json({ error: 'Missing code', message: '6-digit authenticator code is required' });
+    // Any client-supplied `backupCodes` are ignored: the codes were generated and stored by setup-2fa.
+    const { code } = req.body as { code?: unknown };
+    if (typeof code !== 'string' || !code) return res.status(400).json({ error: 'Missing code', message: '6-digit authenticator code is required' });
 
     const user = await User.findById(req.user._id);
     if (!user) return res.status(404).json({ error: 'User not found', message: 'Account not found' });
 
+    if (user.twoFactorEnabled) {
+      return res.status(400).json({ error: '2FA already enabled', message: 'Two-factor authentication is already enabled on your account' });
+    }
     if (!user.twoFactorSecret) {
       return res.status(400).json({ error: 'Not set up', message: 'Please start 2FA setup first' });
     }
+    // A setup started before backup codes were stored server-side has none: restart it.
+    if (!Array.isArray(user.twoFactorBackupCodes) || user.twoFactorBackupCodes.length === 0) {
+      return res.status(400).json({ error: 'Setup expired', message: 'Please restart 2FA setup to get new backup codes' });
+    }
 
-    const valid = speakeasy.totp.verify({
-      secret: user.twoFactorSecret,
+    let secret: string;
+    let legacy: boolean;
+    try {
+      ({ secret, legacy } = readTotpSecret(user.twoFactorSecret));
+    } catch {
+      return res.status(400).json({ error: 'Setup expired', message: 'Please restart 2FA setup' });
+    }
+
+    const valid = /^\d{6}$/.test(code.trim()) && speakeasy.totp.verify({
+      secret,
       encoding: 'base32',
-      token: code,
+      token: code.trim(),
       window: 1, // ±30s tolerance
     });
 
@@ -1021,11 +1083,8 @@ export const verify2FA = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Invalid code', message: 'Incorrect authenticator code. Please try again.' });
     }
 
-    // Hash and store backup codes
-    const hashedBackups = (backupCodes || []).map(c => hashToken(c));
-
+    if (legacy) user.twoFactorSecret = encryptTotpSecret(secret);
     user.twoFactorEnabled = true;
-    user.twoFactorBackupCodes = hashedBackups;
     await user.save();
 
     console.log(`2FA enabled: ${user.email}`);
@@ -1040,12 +1099,12 @@ export const verify2FA = async (req: Request, res: Response) => {
 
 /**
  * POST /api/auth/disable-2fa  [protected]
- * Disables 2FA. Requires current password confirmation.
+ * Disables 2FA. Always requires a valid authenticator or backup code; local accounts
+ * must also confirm their current password.
  */
 export const disable2FA = async (req: Request, res: Response) => {
   try {
-    const { password, code } = req.body;
-    if (!password) return res.status(400).json({ error: 'Missing password', message: 'Current password is required to disable 2FA' });
+    const { password, code } = req.body ?? {};
 
     const user = await User.findById(req.user._id);
     if (!user) return res.status(404).json({ error: 'User not found', message: 'Account not found' });
@@ -1054,29 +1113,22 @@ export const disable2FA = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Not enabled', message: 'Two-factor authentication is not enabled on your account' });
     }
 
-    // Confirm password
+    // Confirm password (local accounts only: Google accounts have none)
     if (user.authProvider === 'local') {
+      if (typeof password !== 'string' || !password) {
+        return res.status(400).json({ error: 'Missing password', message: 'Current password is required to disable 2FA' });
+      }
       const isMatch = await user.comparePassword(password);
       if (!isMatch) return res.status(401).json({ error: 'Wrong password', message: 'Current password is incorrect' });
     }
 
-    // Optionally verify current TOTP code as second factor
-    if (code && user.twoFactorSecret) {
-      const valid = speakeasy.totp.verify({
-        secret: user.twoFactorSecret,
-        encoding: 'base32',
-        token: code,
-        window: 1,
-      });
-      if (!valid) {
-        // Also allow backup code
-        const codeHash = hashToken(code);
-        const backupIdx = user.twoFactorBackupCodes.findIndex(h => h === codeHash);
-        if (backupIdx === -1) {
-          return res.status(400).json({ error: 'Invalid code', message: 'Incorrect authenticator or backup code' });
-        }
-        user.twoFactorBackupCodes.splice(backupIdx, 1);
-      }
+    // The second factor is mandatory: a stolen session (or password) alone cannot remove 2FA.
+    if (typeof code !== 'string' || !code.trim()) {
+      return res.status(400).json({ error: 'Missing code', message: 'An authenticator or backup code is required to disable 2FA' });
+    }
+    if (!checkSecondFactor(user, code).ok) {
+      auditAuth(req, user, 'TWO_FACTOR_DISABLE_FAILED', { reason: 'bad_2fa_code' });
+      return res.status(400).json({ error: 'Invalid code', message: 'Incorrect authenticator or backup code' });
     }
 
     user.twoFactorEnabled = false;
@@ -1127,26 +1179,13 @@ export const login2FA = async (req: Request, res: Response) => {
       return res.status(400).json({ error: '2FA not enabled', message: '2FA is not enabled on this account' });
     }
 
-    // Verify TOTP
-    const valid = speakeasy.totp.verify({
-      secret: user.twoFactorSecret,
-      encoding: 'base32',
-      token: code,
-      window: 1,
-    });
-
-    if (!valid) {
-      // Try backup code
-      const codeHash = hashToken(code);
-      const backupIdx = user.twoFactorBackupCodes.findIndex(h => h === codeHash);
-      if (backupIdx === -1) {
-        auditAuth(req, user, 'LOGIN_FAILED', { reason: 'bad_2fa_code' });
-        return res.status(401).json({ error: 'Invalid code', message: 'Incorrect authenticator code. Please try again.' });
-      }
-      // Consume the backup code (one-time use)
-      user.twoFactorBackupCodes.splice(backupIdx, 1);
-      await user.save();
+    // Verify TOTP, else consume a one-time backup code
+    const factor = checkSecondFactor(user, code);
+    if (!factor.ok) {
+      auditAuth(req, user, 'LOGIN_FAILED', { reason: 'bad_2fa_code' });
+      return res.status(401).json({ error: 'Invalid code', message: 'Incorrect authenticator code. Please try again.' });
     }
+    if (factor.changed) await user.save();
 
     const accessToken = generateAccessToken(user._id.toString());
     const rawRefresh = generateRefreshToken(user._id.toString());
@@ -1155,7 +1194,7 @@ export const login2FA = async (req: Request, res: Response) => {
     setRefreshCookie(res, rawRefresh);
 
     console.log(`2FA verified, logged in: ${user.email}`);
-    auditLoginSuccess(req, user, meta, 'password+2fa', { backupCodeUsed: !valid });
+    auditLoginSuccess(req, user, meta, `${user.authProvider === 'google' ? 'google' : 'password'}+2fa`, { backupCodeUsed: factor.backupCodeUsed });
     res.json({ success: true, token: accessToken, user: buildUserResponse(user) });
   } catch (error) {
     console.error('Login 2FA error:', error);

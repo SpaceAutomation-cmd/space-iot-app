@@ -205,10 +205,15 @@ export default function DeviceScadaPage() {
       if (pt.inputs.length)  setInputs(pt.inputs);
     });
 
-    // A control command was published for this device (from this or another session):
-    // { deviceId, payload: { relay, state } | { setpoint } | { value }, timestamp }
-    socket.on('controlAck', (ack: { deviceId: string; payload?: Record<string, unknown> }) => {
+    // Outcome of a control command for this device (from this or another session), sent when the
+    // DEVICE acknowledges or the command expires: { deviceId, payload, timestamp, commandId, status }.
+    // Only an ACKNOWLEDGED command changes the shown state; the next deviceData corrects the rest.
+    socket.on('controlAck', (ack: { deviceId: string; payload?: Record<string, unknown>; status?: string; message?: string }) => {
       if (String(ack.deviceId) !== id || !ack.payload) return;
+      if (ack.status && ack.status !== 'ACKNOWLEDGED') {
+        showToast(ack.status === 'EXPIRED' ? 'The device did not confirm the command.' : `The device rejected the command${ack.message ? `: ${ack.message}` : '.'}`);
+        return;
+      }
       const { relay, state, setpoint: sp } = ack.payload;
       if (typeof state === 'boolean') {
         if (relay === 'all') setRelays(prev => prev.map(() => state));
@@ -223,7 +228,7 @@ export default function DeviceScadaPage() {
       socket.emit('leaveDevice', id);
       socket.disconnect();
     };
-  }, [id]);
+  }, [id, showToast]);
 
   // ── Control ───────────────────────────────────────────────────────────────
   const sendControl = useCallback(async (payload: Record<string, unknown>) => {

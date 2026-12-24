@@ -358,11 +358,29 @@ const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 // MQTT Broker
 const char* MQTT_SERVER = "192.168.1.100";
 const int MQTT_PORT = 1883;
-const char* MQTT_USER = "";
-const char* MQTT_PASSWORD = "";
 
-// Device ID
-const char* DEVICE_ID = "esp32-01";
+// Device identity (MQTT authentication). The broker refuses anonymous clients (backend
+// services/mqttAcl.ts). Register the device (POST /api/devices/register) and put the returned
+// values in device_secrets.h next to this sketch (git-ignored, never commit it):
+//   #define SPACEIOT_DEVICE_ID      "<24-hex device id>"   // MQTT client ID = username
+//   #define SPACEIOT_DEVICE_API_KEY "<api key>"            // MQTT password
+#if __has_include("device_secrets.h")
+#include "device_secrets.h"
+#endif
+#ifndef SPACEIOT_DEVICE_ID
+#define SPACEIOT_DEVICE_ID "YOUR_24_HEX_DEVICE_ID___"
+#endif
+#ifndef SPACEIOT_DEVICE_API_KEY
+#define SPACEIOT_DEVICE_API_KEY ""
+#endif
+static_assert(sizeof(SPACEIOT_DEVICE_ID) == 25 && SPACEIOT_DEVICE_ID[0] != 'Y', "Set SPACEIOT_DEVICE_ID (24-hex Device _id) in device_secrets.h");
+static_assert(sizeof(SPACEIOT_DEVICE_API_KEY) > 1, "Set SPACEIOT_DEVICE_API_KEY in device_secrets.h");
+
+const char* MQTT_USER = SPACEIOT_DEVICE_ID;
+const char* MQTT_PASSWORD = SPACEIOT_DEVICE_API_KEY;
+
+// Device ID (topics: devices/{DEVICE_ID}/...)
+const char* DEVICE_ID = SPACEIOT_DEVICE_ID;
 
 // DHT Sensor
 #define DHTPIN 4
@@ -377,6 +395,8 @@ const int OUTPUT_PINS[6] = { 13, 14, 25, 26, 27, 33 };
 String dataTopic = "devices/" + String(DEVICE_ID) + "/data";
 String controlTopic = "devices/" + String(DEVICE_ID) + "/control";
 String statusTopic = "devices/" + String(DEVICE_ID) + "/online";
+String ackTopic = "devices/" + String(DEVICE_ID) + "/ack";
+void publishAck(const String& commandId, bool success, const char* message);  // defined below
 
 // Clients
 WiFiClient espClient;
@@ -514,6 +534,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 
   StaticJsonDocument<256> doc;
   if (deserializeJson(doc, message)) return;
+  String commandId = doc["commandId"] | "";
 
   if (doc.containsKey("value")) {
     int value = doc["value"];
@@ -528,17 +549,31 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
       pinsActive = true;
       pinsStartTime = millis();
     }
+    publishAck(commandId, true, "");
+  } else {
+    publishAck(commandId, false, "unsupported command");
   }
+}
+
+// devices/{id}/ack: closes the backend's tracked command (ACKNOWLEDGED / FAILED, else it EXPIRES).
+void publishAck(const String& commandId, bool success, const char* message) {
+  if (commandId.length() == 0 || !mqttClient.connected()) return;
+  StaticJsonDocument<192> ack;
+  ack["commandId"] = commandId;
+  ack["success"] = success;
+  if (message[0] != '\0') ack["message"] = message;
+  char buf[192];
+  serializeJson(ack, buf, sizeof(buf));
+  mqttClient.publish(ackTopic.c_str(), buf, false);
 }
 
 void reconnectMQTT() {
   int retries = 0;
 
   while (!mqttClient.connected() && retries < MAX_MQTT_RETRIES) {
-    String clientId = "ESP32-" + String(DEVICE_ID) + "-" + String(random(0xffff), HEX);
-
+    // client ID = username = DEVICE_ID (the ACL binds the session to this device)
     if (mqttClient.connect(
-          clientId.c_str(),
+          DEVICE_ID,
           MQTT_USER,
           MQTT_PASSWORD,
           statusTopic.c_str(),
@@ -546,7 +581,7 @@ void reconnectMQTT() {
           true,
           "false")) {
 
-      mqttClient.subscribe(controlTopic.c_str(), 1);
+      mqttClient.subscribe(controlTopic.c_str(), 0);
       mqttClient.publish(statusTopic.c_str(), "true", true);
       Serial.println("MQTT Connected");
 

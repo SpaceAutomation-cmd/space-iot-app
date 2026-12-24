@@ -1,17 +1,37 @@
 import { NextFunction, Request, Response } from 'express';
 import helmet from 'helmet';
 
-function appendCookieFlag(cookie: string, flag: string) {
-  return cookie.toLowerCase().includes(flag.toLowerCase()) ? cookie : `${cookie}; ${flag}`;
+/** Attributes (names lower-cased) of a Set-Cookie value; the leading `name=value` pair is skipped. */
+function cookieAttributes(cookie: string): Map<string, string> {
+  const attrs = new Map<string, string>();
+  for (const part of cookie.split(';').slice(1)) {
+    const [rawName, ...rest] = part.split('=');
+    const name = rawName.trim().toLowerCase();
+    if (name) attrs.set(name, rest.join('=').trim().toLowerCase());
+  }
+  return attrs;
 }
 
-function hardenCookie(cookie: string, isProduction: boolean) {
-  let hardened = appendCookieFlag(cookie, 'HttpOnly');
-  hardened = appendCookieFlag(hardened, 'SameSite=Lax');
-  if (isProduction) {
-    hardened = appendCookieFlag(hardened, 'Secure');
-  }
-  return hardened;
+/** COOKIE_SECURE explicitly turned off ('false' / '0' / 'no'), read as in utils/refreshSession.ts. */
+function secureDisabled(env: NodeJS.ProcessEnv): boolean {
+  return ['false', '0', 'no'].includes(String(env.COOKIE_SECURE ?? '').trim().toLowerCase());
+}
+
+/**
+ * Adds only the attributes a cookie lacks. An explicit SameSite (e.g. SameSite=None on a
+ * cross-site refresh cookie) is never overridden or duplicated, and COOKIE_SECURE=false is
+ * honoured. Attribute names are matched exactly, so a cookie *value* containing "secure" or
+ * "samesite" does not count. Exported for tests.
+ */
+export function hardenCookie(cookie: string, isProduction: boolean, env: NodeJS.ProcessEnv = process.env): string {
+  const attrs = cookieAttributes(cookie);
+  const add: string[] = [];
+  if (!attrs.has('httponly')) add.push('HttpOnly');
+  if (!attrs.has('samesite')) add.push('SameSite=Lax');
+  // Browsers reject SameSite=None without Secure, so None always gets it.
+  const wantsSecure = attrs.get('samesite') === 'none' || (isProduction && !secureDisabled(env));
+  if (wantsSecure && !attrs.has('secure')) add.push('Secure');
+  return add.length ? `${cookie}; ${add.join('; ')}` : cookie;
 }
 
 export function securityHeaders(isProduction: boolean) {
@@ -58,12 +78,13 @@ export function forceHttps(enabled: boolean) {
 }
 
 /**
- * If cookies are ever set, enforce secure defaults centrally:
- * - HttpOnly
- * - SameSite=Lax
- * - Secure (production)
+ * If cookies are ever set, enforce secure defaults centrally, without overriding what the
+ * cookie already states:
+ * - HttpOnly (if missing)
+ * - SameSite=Lax (only if no SameSite attribute at all)
+ * - Secure (production unless COOKIE_SECURE=false; always for SameSite=None)
  */
-export function secureCookieFlags(isProduction: boolean) {
+export function secureCookieFlags(isProduction: boolean, env: NodeJS.ProcessEnv = process.env) {
   return (req: Request, res: Response, next: NextFunction) => {
     const originalSetHeader = res.setHeader.bind(res);
 
@@ -73,7 +94,7 @@ export function secureCookieFlags(isProduction: boolean) {
       }
 
       const cookies = Array.isArray(value) ? value : [String(value)];
-      const hardenedCookies = cookies.map((cookie) => hardenCookie(cookie, isProduction));
+      const hardenedCookies = cookies.map((cookie) => hardenCookie(String(cookie), isProduction, env));
       return originalSetHeader(name, hardenedCookies);
     }) as typeof res.setHeader;
 

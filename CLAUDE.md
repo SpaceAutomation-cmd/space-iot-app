@@ -49,8 +49,9 @@ docs/       Architecture and deployment docs
 - `cloud` — External broker (HiveMQ, EMQX) via `services/ttnMqttService.ts`
 
 **MQTT topic patterns:**
-- `devices/{deviceId}/online|data` — ESP32/Wi-Fi devices
-- `manifolds/{manifoldId}/status|online|ack` — valve manifolds
+- `devices/{deviceId}/online|data|ack` — ESP32/Wi-Fi devices; commands go down on `devices/{_id}/control`. Relay/setpoint control is a tracked `DeviceCommand` (`services/deviceCommands.ts`): QoS 0 with a `commandId`, expires after 30 s, and `controlAck` is emitted only on the device ACK or on expiry.
+- `manifolds/{manifoldId}/status|online|ack` — valve manifolds; downlinks on `manifolds/{code}/command` (valve ON/OFF) and `manifolds/{code}/config` (MODE / ALARM_CONFIG / AUTO_OFF_TIMER)
+- ESP32 sketches log in with client ID = username = the 24-hex Device `_id` and password = its apiKey (`services/mqttAcl.ts`). Put them in a git-ignored `device_secrets.h`.
 - `gsm/{deviceId}/online|data|location` — GSM devices
 
 **Real-time flow:** MQTT message → handler in `server.ts` → Socket.io emit to room → frontend `useSocket*` hook.
@@ -156,7 +157,8 @@ REFRESH_COOKIE_SAMESITE, COOKIE_SECURE, REFRESH_REUSE_GRACE_MS  # refresh cookie
 REDIS_URL                              # optional; unset = in-memory (local dev needs no Redis)
 GROUND_STATUS_SAVE_DEBOUNCE_MS          # min ms between status-triggered ground history writes (default 30000, 0 = off)
 GROUND_CALIBRATION_AUTO_RESTORE, GROUND_CALIBRATION_RESTORE_COOLDOWN_MS, GROUND_CALIBRATION_RESTORE_GRACE_MS  # push saved calibration back to controllers (auto-restore enabled by default in production only (`NODE_ENV=production`), disabled elsewhere unless set to 'true'; 300000, 600000)
-ACTIVITY_LOG_RETENTION_DAYS, CONTROLLER_COMMAND_RETENTION_DAYS, ALARM_RETENTION_DAYS, GROUND_TELEMETRY_RETENTION_DAYS
+TOTP_ENCRYPTION_KEY                    # optional 64-hex key for 2FA secrets at rest (enc:v1 AES-GCM, utils/totpSecret.ts); unset = derived from WIFI_ENCRYPTION_KEY
+ACTIVITY_LOG_RETENTION_DAYS, CONTROLLER_COMMAND_RETENTION_DAYS, DEVICE_COMMAND_RETENTION_DAYS, ALARM_RETENTION_DAYS, GROUND_TELEMETRY_RETENTION_DAYS
 BROKER_PROVISIONER, EMQX_API_URL, EMQX_API_KEY, EMQX_API_SECRET
 ```
 

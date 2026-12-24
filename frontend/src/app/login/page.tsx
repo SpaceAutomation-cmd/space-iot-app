@@ -319,7 +319,11 @@ function LoginForm() {
             </div>
 
             {/* Google sign-in */}
-            <GoogleAuthButton redirectTo={redirectTo} onError={console.error} />
+            <GoogleAuthButton
+              redirectTo={redirectTo}
+              onError={console.error}
+              onRequire2FA={(t) => { setTempToken(t); setTwoFARequired(true); }}
+            />
 
             {/* Divider */}
             <div className="flex items-center gap-3">
