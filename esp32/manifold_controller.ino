@@ -64,6 +64,16 @@
 #ifndef SPACEIOT_MANIFOLD_CODE
 #define SPACEIOT_MANIFOLD_CODE ""      // manifold code; the server config may also supply it
 #endif
+#include "spaceiot_secure_transport.h"   // HTTPS / MQTT over TLS with the certificate verified (M-09)
+// Backend and broker (M-09): HTTPS and MQTT over TLS with the certificate verified
+// (spaceiot_secure_transport.h). Override in device_secrets.h; the broker host must be a DNS
+// name its certificate covers. Plain 1883 / http:// only with SPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY.
+#ifndef SPACEIOT_BACKEND_URL
+#define SPACEIOT_BACKEND_URL "https://api.spaceautotech.com"
+#endif
+#ifndef SPACEIOT_MQTT_HOST
+#define SPACEIOT_MQTT_HOST "api.spaceautotech.com"
+#endif
 
 // Device Identification
 String DEVICE_ID = "";       // Mongo Device _id: MQTT client ID and username
@@ -73,9 +83,9 @@ String MANIFOLD_ID = "";     // manifold CODE (topic segment)
 // Network Configuration
 String WIFI_SSID = "";
 String WIFI_PASSWORD = "";
-String SERVER_URL = "http://192.168.1.100:5000";  // Update with your server IP
-String MQTT_SERVER = "192.168.1.100";  // Update with your MQTT broker IP
-int MQTT_PORT = 1883;
+String SERVER_URL = SPACEIOT_BACKEND_URL;
+String MQTT_SERVER = SPACEIOT_MQTT_HOST;
+int MQTT_PORT = SPACEIOT_MQTT_DEFAULT_PORT;   // 8883 (TLS)
 
 // GPIO Pins for Valves (Dynamic - loaded from server)
 int VALVE_PINS[4] = {12, 13, 14, 15};  // Default pins, will be updated from server
@@ -126,7 +136,7 @@ unsigned long lastWiFiCheck = 0;
 unsigned long lastConfigFetch = 0;
 
 // Objects
-WiFiClient wifiClient;
+spaceiot::NetClient wifiClient;   // WiFiClientSecure unless SPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY
 PubSubClient mqttClient(wifiClient);
 Preferences preferences;
 
@@ -161,7 +171,8 @@ void setup() {
   // Fetch configuration from server
   fetchManifoldConfig();
 
-  // Setup MQTT
+  // Setup MQTT (broker certificate verified, M-09)
+  spaceiot::secureClient(wifiClient);
   mqttClient.setServer(MQTT_SERVER.c_str(), MQTT_PORT);
   mqttClient.setCallback(mqttCallback);
   mqttClient.setKeepAlive(60);
@@ -728,11 +739,17 @@ void fetchManifoldConfig() {
 
   HTTPClient http;
   String url = SERVER_URL + "/api/manifolds/device/" + DEVICE_ID;
+  if (!spaceiot::urlAllowed(url.c_str())) {
+    Serial.println("✗ Refusing a plain http:// server URL (set an https:// SPACEIOT_BACKEND_URL)");
+    return;
+  }
+  spaceiot::NetClient httpsClient;
+  spaceiot::secureClient(httpsClient);   // verify the backend certificate
 
   Serial.print("Fetching configuration from: ");
   Serial.println(url);
 
-  http.begin(url);
+  http.begin(httpsClient, url);
   http.addHeader("Content-Type", "application/json");
 
   int httpCode = http.GET();

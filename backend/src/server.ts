@@ -48,7 +48,7 @@ import { auth } from './middleware/auth';
 import { authorize } from './middleware/authorize';
 import { apiLimiter } from './middleware/rateLimiter';
 import { seedDefaultRoles } from './controllers/roleController';
-import { escapeRegex } from './utils/queryParams';
+import { backfillDeviceTopicKeys, updateDeviceByTopicSegment } from './services/deviceTopicLookup';
 import { deviceDataEvent, deviceTelemetryEvent, manifoldOnlineEvent } from './utils/realtimeEvents';
 import { forceHttps, secureCookieFlags, securityHeaders } from './middleware/securityHeaders';
 import { socketAuth } from './middleware/socketAuth';
@@ -60,7 +60,8 @@ import { groundMonitoringService, persistGroundTelemetry } from './services/grou
 import { loadSavedDeviceCalibration } from './services/groundCalibrationStore';
 import { registerGroundMonitoringSocketHandlers } from './sockets/groundMonitoringSocket';
 import { syncGroundSiteRegistry } from './services/groundSiteAccess';
-import { closeRedis, initRedis, sweepLeader, type RedisClient } from './services/redis';
+import { closeRedis, getRedis, initRedis, sweepLeader, type RedisClient } from './services/redis';
+import { CONTROLLER_LEADER_RENEW_MS, controllerDeploymentSummary, createControllerLeader, syncControllerLeadership } from './services/controllerLeadership';
 import { RETENTION, retentionDays, syncTtlIndex } from './utils/retention';
 import { ActivityLog } from './models/ActivityLog';
 import { ControllerCommand } from './models/ControllerCommand';
@@ -215,25 +216,16 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
         type PresenceResult = { _id: mongoose.Types.ObjectId; status: string } | null;
         const presence = { $set: { status: (isOnline ? 'online' : 'offline') as 'online' | 'offline', lastSeen: new Date() } };
         const updated = { returnDocument: 'after' as const, projection: { _id: 1, status: 1 } };
-        let updatedDevice = await Device.findOneAndUpdate({ mqttTopic: `devices/${deviceId}` }, presence, updated).lean<PresenceResult>();
-
-        if (!updatedDevice) {
-          const topicSuffix = new RegExp(`/${escapeRegex(deviceId)}$`, 'i');
-          updatedDevice = await Device.findOneAndUpdate({ mqttTopic: topicSuffix }, presence, updated).lean<PresenceResult>();
-        }
-
-        // Fallback: SCADA device using _id as topic segment
-        if (!updatedDevice && mongoose.isValidObjectId(deviceId)) {
-          updatedDevice = await Device.findByIdAndUpdate(deviceId, presence, updated).lean<PresenceResult>();
-        }
+        // Indexed lookups only (M-05): exact topic, normalised topic key, then _id.
+        const updatedDevice = await updateDeviceByTopicSegment<PresenceResult>(deviceId, presence, updated);
 
         if (updatedDevice) {
           mqttDebugLog(`Updated device status: ${updatedDevice._id} -> ${updatedDevice.status}`);
           // Owner-only (ownership-checked device room); previously broadcast to every socket.
           io.to(`device_${updatedDevice._id}`).emit('deviceStatus', { deviceId: updatedDevice._id, status: updatedDevice.status });
         } else {
-          const allDevices = await Device.find({}, 'mqttTopic');
-          mqttDebugLog(`No device found for: ${deviceId}. Available: ${allDevices.map(d => d.mqttTopic).join(', ')}`);
+          // No collection scan here (M-05): an unknown device costs only the indexed lookups above.
+          mqttDebugLog(`No device found for topic segment: ${deviceId}`);
         }
       } else if (type === 'data') {
         try {
@@ -263,17 +255,8 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
             },
           };
           const updated = { returnDocument: 'after' as const, projection: { _id: 1 } };
-          let updatedDevice = await Device.findOneAndUpdate({ mqttTopic: `devices/${deviceId}` }, dataUpdate, updated).lean<DataResult>();
-
-          if (!updatedDevice) {
-            const topicSuffix = new RegExp(`/${escapeRegex(deviceId)}$`, 'i');
-            updatedDevice = await Device.findOneAndUpdate({ mqttTopic: topicSuffix }, dataUpdate, updated).lean<DataResult>();
-          }
-
-          // Also try lookup by _id for SCADA devices (firmware uses deviceId as topic segment)
-          if (!updatedDevice && mongoose.isValidObjectId(deviceId)) {
-            updatedDevice = await Device.findByIdAndUpdate(deviceId, dataUpdate, updated).lean<DataResult>();
-          }
+          // Indexed lookups only (M-05): exact topic, normalised topic key, then _id (SCADA firmware).
+          const updatedDevice = await updateDeviceByTopicSegment<DataResult>(deviceId, dataUpdate, updated);
 
           if (updatedDevice) {
             mqttDebugLog(`Updated device data: ${updatedDevice._id}`);
@@ -806,6 +789,8 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 
 /** Pub/sub connections of the Socket.IO Redis adapter (closed on shutdown). */
 const redisAdapterClients: RedisClient[] = [];
+/** Which instance owns the 4G controller runtime (M-06; always this one for the local broker or without Redis). */
+const controllerLeader = createControllerLeader(config.mqttMode);
 
 async function startServer() {
   // Optional Redis (REDIS_URL): shared rate limits, pairing codes, sweep leader lock, and Socket.IO
@@ -858,6 +843,13 @@ async function startServer() {
         console.error(`[${spec.label}] Could not check the retention index:`, err);
       }
     }
+    // M-05: normalised topic key for devices saved before it existed (indexed MQTT lookups).
+    try {
+      const keyed = await backfillDeviceTopicKeys();
+      if (keyed > 0) console.log(`[Devices] Backfilled mqttTopicKey on ${keyed} device(s)`);
+    } catch (err) {
+      console.error('[Devices] Could not backfill mqttTopicKey:', err);
+    }
     console.log('Connected to MongoDB');
     // SEC-14: the system configuration document is created here, never by the public GET.
     try {
@@ -877,8 +869,9 @@ async function startServer() {
   // Store Socket.io instance in app for webhook routes
   app.set('io', io);
 
-  // 4G controller service — SINGLE BACKEND INSTANCE ONLY (state, timers and Socket.io
-  // rooms are process-local). Commands are published once at QoS 0 and never replayed.
+  // 4G controller service: ONE ACTIVE INSTANCE (M-06). State and timers are process-local; with
+  // an external broker and Redis a leader lock picks the active instance and standbys take over
+  // (reloading from MongoDB) when it stops. Commands are published once at QoS 0, never replayed.
   const isBrokerConnected = (): boolean => {
     if (config.mqttMode === 'aws') return awsIotService.isConnected();
     const client = app.get('mqttClient');
@@ -893,6 +886,7 @@ async function startServer() {
   provisioningInbox.init((room, event, data) => { io.to(room).emit(event, data); });
   controllerService.init({
     isBrokerConnected,
+    isActive: () => controllerLeader.isHeld,
     alarms: controllerAlarmEngine,
     emit: (room, event, data) => { io.to(room).emit(event, data); },
     publish: (topic, payload) => new Promise<void>((resolve, reject) => {
@@ -908,16 +902,18 @@ async function startServer() {
       client.publish(topic, payload, { qos: 0, retain: false }, (err?: Error) => (err ? reject(err) : resolve()));
     }),
   });
+  await controllerLeader.check();
   try {
     await controllerService.start();
   } catch (err) {
     console.error('[Controllers] Failed to start controller service:', err);
   }
+  intervals.push(setInterval(() => { void syncControllerLeadership(controllerLeader, controllerService); }, CONTROLLER_LEADER_RENEW_MS));
   console.log(`[Controllers] 4G controller commands are ${commandsEnabled() ? 'ENABLED' : 'DISABLED (CONTROLLER_COMMANDS_ENABLED is not "true")'}`);
   if (config.mqttMode !== 'local') {
     console.log(`[Controllers] External-broker controller state subscription is ${controllerSubscriptionEnabled() ? 'ENABLED' : 'DISABLED (CONTROLLER_MQTT_SUBSCRIBE is not "true")'}`);
   }
-  console.log('[Controllers] Single-instance mode: multi-instance deployment is not supported for 4G controllers');
+  console.log(`[Controllers] Deployment: ${controllerDeploymentSummary(config.mqttMode, !!getRedis(), controllerLeader.isHeld)}`);
 
   // Initialize separate GSM MQTT service
 setGsmMessageHandler(handleMqttMessage);
@@ -1055,6 +1051,7 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
 
   await withTimeout('Redis', (async () => {
     await sweepLeader.release();
+    await controllerLeader.release();
     for (const c of redisAdapterClients.splice(0)) { try { if (c.isOpen) await c.quit(); } catch { /* closing anyway */ } }
     await closeRedis();
   })());

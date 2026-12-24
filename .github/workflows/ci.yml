@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   backend:
-    name: Backend (typecheck, lint, tests)
+    name: Backend (typecheck, lint, tests, build)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -35,12 +35,14 @@ jobs:
         run: npm run lint
       - name: Tests (node:test, in-memory models)
         run: npm test
+      - name: Build (tsc)
+        run: npm run build
       # Blocking: any high or critical advisory in a production dependency fails the build.
       - name: Dependency audit (production, high and critical)
         run: npm audit --omit=dev --audit-level=high
 
   frontend:
-    name: Frontend (typecheck, lint, tests)
+    name: Frontend (typecheck, lint, tests, production build)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -60,6 +62,34 @@ jobs:
         run: npm run lint
       - name: Tests
         run: npm test
+      # The same production build Vercel runs (audit L-10): fails on TS / ESLint errors, and on a
+      # missing or relative NEXT_PUBLIC_API_URL (assertProductionApiUrl in next.config.js).
+      - name: Production build (next build)
+        run: npm run build
+        env:
+          NEXT_PUBLIC_API_URL: https://api.spaceautotech.com
+          NEXT_TELEMETRY_DISABLED: '1'
+      # CSP script-src-attr 'none' (audit M-02): no inline event handlers in the prerendered HTML.
+      - name: Built HTML has no inline event handlers
+        run: node scripts/checkBuiltHtml.mjs
       # Blocking: any high or critical advisory in a production dependency fails the build.
       - name: Dependency audit (production, high and critical)
         run: npm audit --omit=dev --audit-level=high
+
+  firmware:
+    name: Firmware host tests (g++)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: g++ --version
+      # SpaceIoT modem library: default and AVR buffer sizes, plus the ATmega328P board smoke test.
+      - name: SpaceIoT library host tests
+        run: sh firmware/libraries/SpaceIoT/extras/host_tests/run_tests.sh
+      # GLT500T calibration NVS simulation; also checks the three header copies are identical.
+      - name: GLT500T host tests
+        run: sh firmware/groundwater_glt500t/host_tests/run_tests.sh
+      # ESP32 transport / setup-AP header (audit M-09): TLS and plaintext-dev builds, compile guards.
+      - name: ESP32 transport host tests
+        run: sh esp32/host_tests/run_tests.sh

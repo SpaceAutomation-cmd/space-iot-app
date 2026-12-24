@@ -26,10 +26,14 @@
  *                          refresh and on session end.
  *   onAccessTokenChange    lets lib/socket.ts re-authenticate live sockets with a refreshed token.
  *
+ * Token scope (audit M-02): the access token is attached only to requests for the API's own origin
+ * (NEXT_PUBLIC_API_URL) or this app's origin (the Vercel /api rewrite). A URL pointing anywhere else
+ * (a link stored in a record, a misbuilt endpoint) is sent without it, so it never leaks the token.
+ *
  * Request bodies are re-sent on the retry, so pass strings / FormData / Blobs (not streams).
  * This module never imports the Redux store (no import cycle with the slices).
  */
-import { API_ENDPOINTS } from './config';
+import { API_BASE_URL, API_ENDPOINTS } from './config';
 
 /** 401 codes from backend middleware/auth.ts that mean "this access token cannot be used". */
 export const SESSION_401_CODES: readonly string[] = ['TOKEN_EXPIRED', 'INVALID_TOKEN', 'INVALID_TOKEN_TYPE', 'NO_TOKEN', 'USER_NOT_FOUND'];
@@ -235,6 +239,21 @@ async function refreshNow(failedToken: string | null): Promise<RefreshOutcome> {
 
 // ─── Requests ─────────────────────────────────────────────────────────────────
 
+function originOf(url: string, base?: string): string | null {
+  try { return new URL(url, base).origin; } catch { return null; }
+}
+
+/**
+ * True when the access token may be sent to `input`: the API origin, or this page's origin
+ * (relative URLs included). Anything unparsable or elsewhere gets no token.
+ */
+export function mayCarryAccessToken(input: string | URL): boolean {
+  const page = typeof window !== 'undefined' && window.location ? window.location.origin : undefined;
+  const target = originOf(String(input), page ?? API_BASE_URL);
+  if (!target || target === 'null') return false;
+  return target === originOf(API_BASE_URL) || (page !== undefined && target === page);
+}
+
 function withToken(init: RequestInit, token: string | null): RequestInit {
   const headers = new Headers(init.headers);
   if (token) headers.set('Authorization', `Bearer ${token}`);
@@ -255,6 +274,7 @@ export async function isSessionFailure(res: Response): Promise<boolean> {
 
 /** fetch() with the current access token, one shared refresh on a session 401, and one retry. */
 export async function apiFetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
+  if (!mayCarryAccessToken(input)) return fetch(input, withToken(init, null));
   const sent = getAccessToken();
   const first = await fetch(input, withToken(init, sent));
   if (!(await isSessionFailure(first))) return first;

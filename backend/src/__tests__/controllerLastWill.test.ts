@@ -171,17 +171,21 @@ describe('FW-03 — fail-safe default', () => {
   });
 });
 
+// The CA now lives in the shared esp32/spaceiot_secure_transport.h (audit M-09); same guarantees.
 describe('FW-02 — scada_device.ino verifies TLS', () => {
   const ino = readRepo('esp32/scada_device.ino');
-  test('no setInsecure(); both TLS clients use setCACert(ROOT_CA)', () => {
+  const hdr = readRepo('esp32/spaceiot_secure_transport.h').replace(/\r\n/g, '\n');
+  test('no setInsecure(); both TLS clients use setCACert(SPACEIOT_ROOT_CA)', () => {
     assert.doesNotMatch(code(ino), /setInsecure\s*\(/);
-    assert.equal((code(ino).match(/\.setCACert\(ROOT_CA\)/g) || []).length, 2, 'HTTPS registration and MQTT');
+    assert.doesNotMatch(code(hdr), /setInsecure\s*\(/);
+    assert.match(code(ino), /#include "spaceiot_secure_transport\.h"/);
+    assert.equal((code(ino).match(/\.setCACert\(SPACEIOT_ROOT_CA\)/g) || []).length, 2, 'HTTPS registration and MQTT');
   });
 
-  test('ROOT_CA is configurable (root_ca.h / ROOT_CA_PEM) and defaults to the ISRG roots', () => {
-    assert.match(ino, /__has_include\("root_ca\.h"\)/);
-    assert.match(ino, /#ifdef ROOT_CA_PEM\s*\nstatic const char ROOT_CA\[\] = ROOT_CA_PEM;/);
-    const pems = ino.match(/-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----/g) || [];
+  test('the CA is configurable (root_ca.h / ROOT_CA_PEM) and defaults to the ISRG roots', () => {
+    assert.match(hdr, /__has_include\("root_ca\.h"\)/);
+    assert.match(hdr, /#ifdef ROOT_CA_PEM\s*\nstatic const char SPACEIOT_ROOT_CA\[\] = ROOT_CA_PEM;/);
+    const pems = hdr.match(/-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----/g) || [];
     assert.equal(pems.length, 2, 'ISRG Root X1 + X2');
     const fingerprints = pems.map((p: string) => new X509Certificate(p).fingerprint256);
     assert.deepEqual(fingerprints, [

@@ -37,8 +37,6 @@ const char* DEFAULT_PASSWORD = "YOUR_HOTSPOT_PASSWORD";  // <-- Change this loca
 // ===== MQTT BROKER CONFIGURATION =====
 // ============================================================
 
-const char* MQTT_SERVER = "192.168.137.1";  // Windows Mobile Hotspot IP
-const int MQTT_PORT = 1883;
 
 // ============================================================
 // ===== DEVICE IDENTITY (MQTT authentication) =====
@@ -64,6 +62,19 @@ const char* DEVICE_ID = SPACEIOT_DEVICE_ID;            // topics: devices/{DEVIC
 const char* MQTT_USER = SPACEIOT_DEVICE_ID;
 const char* MQTT_PASSWORD = SPACEIOT_DEVICE_API_KEY;
 
+#include "spaceiot_secure_transport.h"   // MQTT over TLS with the certificate verified (M-09)
+// Backend and broker (M-09): HTTPS and MQTT over TLS with the certificate verified
+// (spaceiot_secure_transport.h). Override in device_secrets.h; the broker host must be a DNS
+// name its certificate covers. Plain 1883 / http:// only with SPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY.
+#ifndef SPACEIOT_BACKEND_URL
+#define SPACEIOT_BACKEND_URL "https://api.spaceautotech.com"
+#endif
+#ifndef SPACEIOT_MQTT_HOST
+#define SPACEIOT_MQTT_HOST "api.spaceautotech.com"
+#endif
+const char* MQTT_SERVER = SPACEIOT_MQTT_HOST;
+const int MQTT_PORT = SPACEIOT_MQTT_DEFAULT_PORT;   // 8883 (TLS)
+
 // Pin configuration
 #define DHTPIN 4
 #define DHTTYPE DHT22
@@ -81,7 +92,7 @@ const unsigned long PINS_ON_DURATION = 20000;  // 20 seconds
 AsyncWebServer webServer(80);
 AsyncWebSocket ws("/ws");
 Preferences preferences;
-WiFiClient espClient;
+spaceiot::NetClient espClient;   // WiFiClientSecure unless SPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY
 PubSubClient mqttClient(espClient);
 DHT dht(DHTPIN, DHTTYPE);
 
@@ -652,6 +663,7 @@ void setup() {
 
   if (WiFi.status() == WL_CONNECTED) {
     // Setup MQTT
+    spaceiot::secureClient(espClient);   // verify the broker certificate (M-09)
     mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
     mqttClient.setCallback(mqttCallback);
     mqttClient.setBufferSize(512);

@@ -199,7 +199,7 @@ export class LeaderLock {
       if (this.held && (await b.renew(this.key, this.id, this.ttlMs))) return true;
       const was = this.held;
       this.held = await b.setNx(this.key, this.id, this.ttlMs);
-      if (this.held && !was) console.log(`[Leader] ${this.key}: this instance now runs the background sweeps`);
+      if (this.held && !was) console.log(`[Leader] ${this.key}: this instance now holds the lock`);
       if (!this.held && was) console.log(`[Leader] ${this.key}: lost the lock to another instance`);
       return this.held;
     } catch {

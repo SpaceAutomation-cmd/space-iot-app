@@ -22,6 +22,11 @@ Your PC IP       : 192.168.137.1
 #define MQTT_BROKER   "192.168.137.1"
 ```
 
+A plain `http://` backend is refused by default: the registration reply carries the device API key (audit M-09, `spaceiot_secure_transport.h`). For this bench test only, create a git-ignored `device_secrets.h` next to the sketch with:
+```cpp
+#define SPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY 1   // bench only: never ship this build
+```
+
 ### Hardcoded WiFi (bypass portal — for testing only)
 Add after `#define MQTT_BACKOFF_MAX`:
 ```cpp

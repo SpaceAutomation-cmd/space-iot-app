@@ -31,7 +31,7 @@
 
 #define FIRMWARE_VERSION   "2.1.0"
 #define AP_SSID            "SpaceIoT_Setup"
-#define AP_PASSWORD        "12345678"
+// Setup-AP password: per device (spaceiot_secure_transport.h), never a committed constant (M-09).
 #define AP_IP              "192.168.10.1"
 
 // Production defaults — overridden by NVS values set via portal
@@ -39,73 +39,17 @@
 #define MQTT_BROKER_DEFAULT  "api.spaceautotech.com"
 #define MQTT_PORT            8883   // HiveMQ Cloud uses TLS on 8883
 
-// ── TLS trust (audit FW-02) ───────────────────────────────────────────────────
-// HTTPS registration and MQTT over TLS VERIFY the server certificate against ROOT_CA_PEM (the
-// certificate check is never skipped). The default trusts the ISRG roots (Let's Encrypt): api.spaceautotech.com chains to
-// ISRG Root X1 (checked 2026-12-13), as does HiveMQ Cloud. For a private / self-hosted broker or
-// backend with another CA, create root_ca.h next to this sketch containing
-//   #define ROOT_CA_PEM "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n"
-// (one or more concatenated PEM certificates). Plain http:// backends are unaffected.
+// ── TLS trust (audit FW-02, M-09) ─────────────────────────────────────────────
+// HTTPS registration and MQTT over TLS VERIFY the server certificate against SPACEIOT_ROOT_CA,
+// defined in spaceiot_secure_transport.h (default: the ISRG roots, Let's Encrypt; a root_ca.h next
+// to this sketch defining ROOT_CA_PEM overrides it). The certificate check is never skipped.
+// Optional device_secrets.h (git-ignored): SPACEIOT_AP_PASSWORD, SPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY.
 #if defined(__has_include)
-#  if __has_include("root_ca.h")
-#    include "root_ca.h"
+#  if __has_include("device_secrets.h")
+#    include "device_secrets.h"
 #  endif
 #endif
-#ifdef ROOT_CA_PEM
-static const char ROOT_CA[] = ROOT_CA_PEM;
-#else
-// ISRG Root X1 (RSA, valid to 2035-06-04)
-//   SHA-256 96:BC:EC:06:26:49:76:F3:74:60:77:9A:CF:28:C5:A7:CF:E8:A3:C0:AA:E1:1A:8F:FC:EE:05:C0:BD:DF:08:C6
-// ISRG Root X2 (ECDSA, valid to 2040-09-17)
-//   SHA-256 69:72:9B:8E:15:A8:6E:FC:17:7A:57:AF:B7:17:1D:FC:64:AD:D2:8C:2F:CA:8C:F1:50:7E:34:45:3C:CB:14:70
-static const char ROOT_CA[] = R"PEM(
------BEGIN CERTIFICATE-----
-MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw
-TzELMAkGA1UEBhMCVVMxKTAnBgNVBAoTIEludGVybmV0IFNlY3VyaXR5IFJlc2Vh
-cmNoIEdyb3VwMRUwEwYDVQQDEwxJU1JHIFJvb3QgWDEwHhcNMTUwNjA0MTEwNDM4
-WhcNMzUwNjA0MTEwNDM4WjBPMQswCQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJu
-ZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBY
-MTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAK3oJHP0FDfzm54rVygc
-h77ct984kIxuPOZXoHj3dcKi/vVqbvYATyjb3miGbESTtrFj/RQSa78f0uoxmyF+
-0TM8ukj13Xnfs7j/EvEhmkvBioZxaUpmZmyPfjxwv60pIgbz5MDmgK7iS4+3mX6U
-A5/TR5d8mUgjU+g4rk8Kb4Mu0UlXjIB0ttov0DiNewNwIRt18jA8+o+u3dpjq+sW
-T8KOEUt+zwvo/7V3LvSye0rgTBIlDHCNAymg4VMk7BPZ7hm/ELNKjD+Jo2FR3qyH
-B5T0Y3HsLuJvW5iB4YlcNHlsdu87kGJ55tukmi8mxdAQ4Q7e2RCOFvu396j3x+UC
-B5iPNgiV5+I3lg02dZ77DnKxHZu8A/lJBdiB3QW0KtZB6awBdpUKD9jf1b0SHzUv
-KBds0pjBqAlkd25HN7rOrFleaJ1/ctaJxQZBKT5ZPt0m9STJEadao0xAH0ahmbWn
-OlFuhjuefXKnEgV4We0+UXgVCwOPjdAvBbI+e0ocS3MFEvzG6uBQE3xDk3SzynTn
-jh8BCNAw1FtxNrQHusEwMFxIt4I7mKZ9YIqioymCzLq9gwQbooMDQaHWBfEbwrbw
-qHyGO0aoSCqI3Haadr8faqU9GY/rOPNk3sgrDQoo//fb4hVC1CLQJ13hef4Y53CI
-rU7m2Ys6xt0nUW7/vGT1M0NPAgMBAAGjQjBAMA4GA1UdDwEB/wQEAwIBBjAPBgNV
-HRMBAf8EBTADAQH/MB0GA1UdDgQWBBR5tFnme7bl5AFzgAiIyBpY9umbbjANBgkq
-hkiG9w0BAQsFAAOCAgEAVR9YqbyyqFDQDLHYGmkgJykIrGF1XIpu+ILlaS/V9lZL
-ubhzEFnTIZd+50xx+7LSYK05qAvqFyFWhfFQDlnrzuBZ6brJFe+GnY+EgPbk6ZGQ
-3BebYhtF8GaV0nxvwuo77x/Py9auJ/GpsMiu/X1+mvoiBOv/2X/qkSsisRcOj/KK
-NFtY2PwByVS5uCbMiogziUwthDyC3+6WVwW6LLv3xLfHTjuCvjHIInNzktHCgKQ5
-ORAzI4JMPJ+GslWYHb4phowim57iaztXOoJwTdwJx4nLCgdNbOhdjsnvzqvHu7Ur
-TkXWStAmzOVyyghqpZXjFaH3pO3JLF+l+/+sKAIuvtd7u+Nxe5AW0wdeRlN8NwdC
-jNPElpzVmbUq4JUagEiuTDkHzsxHpFKVK7q4+63SM1N95R1NbdWhscdCb+ZAJzVc
-oyi3B43njTOQ5yOf+1CceWxG1bQVs5ZufpsMljq4Ui0/1lvh+wjChP4kqKOJ2qxq
-4RgqsahDYVvTH9w7jXbyLeiNdd8XM2w9U/t7y0Ff/9yi0GE44Za4rF2LN9d11TPA
-mRGunUHBcnWEvgJBQl9nJEiU0Zsnvgc/ubhPgXRR4Xq37Z0j4r7g1SgEEzwxA57d
-emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
------END CERTIFICATE-----
------BEGIN CERTIFICATE-----
-MIICGzCCAaGgAwIBAgIQQdKd0XLq7qeAwSxs6S+HUjAKBggqhkjOPQQDAzBPMQsw
-CQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJuZXQgU2VjdXJpdHkgUmVzZWFyY2gg
-R3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBYMjAeFw0yMDA5MDQwMDAwMDBaFw00
-MDA5MTcxNjAwMDBaME8xCzAJBgNVBAYTAlVTMSkwJwYDVQQKEyBJbnRlcm5ldCBT
-ZWN1cml0eSBSZXNlYXJjaCBHcm91cDEVMBMGA1UEAxMMSVNSRyBSb290IFgyMHYw
-EAYHKoZIzj0CAQYFK4EEACIDYgAEzZvVn4CDCuwJSvMWSj5cz3es3mcFDR0HttwW
-+1qLFNvicWDEukWVEYmO6gbf9yoWHKS5xcUy4APgHoIYOIvXRdgKam7mAHf7AlF9
-ItgKbppbd9/w+kHsOdx1ymgHDB/qo0IwQDAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0T
-AQH/BAUwAwEB/zAdBgNVHQ4EFgQUfEKWrt5LSDv6kviejM9ti6lyN5UwCgYIKoZI
-zj0EAwMDaAAwZQIwe3lORlCEwkSHRhtFcP9Ymd70/aTSVaYgLXTWNLxBo1BfASdW
-tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
-/q4AaOeMSQ+2b1tbFfLn
------END CERTIFICATE-----
-)PEM";
-#endif
+#include "spaceiot_secure_transport.h"
 
 #define UPLINK_INTERVAL_MS 5000     // sensor publish every 5s
 #define HEARTBEAT_MS       10000    // online ping every 10s
@@ -210,7 +154,7 @@ String buildPortalPage() {
   <div class="adv" id="adv">
     <span class="label" style="margin-top:8px">Backend URL</span>
     <input type="url" id="backend" value="BACKEND_PLACEHOLDER"/>
-    <p class="hint">e.g. https://api.spaceautotech.com or http://192.168.137.1:5000</p>
+    <p class="hint">e.g. https://api.spaceautotech.com (https:// only: the reply carries the device API key)</p>
   </div>
   <button class="btn" onclick="saveWifi()">Connect &amp; Save</button>
   <div id="status"></div>
@@ -316,7 +260,10 @@ void startAPMode() {
     IPAddress(192, 168, 10, 1),
     IPAddress(255, 255, 255, 0)
   );
-  WiFi.softAP(AP_SSID, AP_PASSWORD);
+  const String apPassword = spaceiot::setupApPassword();   // this unit's own password
+  WiFi.softAP(AP_SSID, apPassword.c_str());
+  Serial.print("[AP] SSID " AP_SSID ", password: ");
+  Serial.println(apPassword);
   Serial.print("[AP] Portal at http://");
   Serial.println(AP_IP);
 
@@ -355,8 +302,13 @@ bool registerWithBackend() {
 
   HTTPClient http;
   WiFiClientSecure secureClient;
-  secureClient.setCACert(ROOT_CA);  // FW-02: verify the backend certificate (see ROOT_CA_PEM)
+  secureClient.setCACert(SPACEIOT_ROOT_CA);  // FW-02: verify the backend certificate
 
+  // M-09: the registration reply carries the device API key, so never over plain HTTP.
+  if (!spaceiot::urlAllowed(backendUrl.c_str())) {
+    Serial.println("[REG] Refusing a plain http:// backend URL: set an https:// URL in the portal");
+    return false;
+  }
   bool isHttps = backendUrl.startsWith("https://");
   if (isHttps) {
     http.begin(secureClient, backendUrl + "/api/devices/register");
@@ -548,7 +500,7 @@ bool connectMQTT() {
   lastMqttTry = now;
 
   Serial.println("[MQTT] Connecting...");
-  wifiClientSecure.setCACert(ROOT_CA);   // FW-02: verify the broker certificate (see ROOT_CA_PEM)
+  wifiClientSecure.setCACert(SPACEIOT_ROOT_CA);   // FW-02: verify the broker certificate
   mqttClient.setServer(mqttHost.c_str(), MQTT_PORT);
   mqttClient.setCallback(onMqttMessage);
   mqttClient.setKeepAlive(60);

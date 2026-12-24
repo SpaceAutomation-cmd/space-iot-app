@@ -47,6 +47,11 @@ function apiOrigins(apiUrl) {
  * 'unsafe-inline' stays in script-src because Next.js emits inline bootstrap scripts and nonces
  * would force every page to render dynamically; third-party script ORIGINS are still blocked, and
  * object/base/form/frame-ancestors are locked. `next dev` also needs eval and the HMR websocket.
+ * M-02: script-src-attr 'none' blocks inline event-handler ATTRIBUTES (onerror=, onclick=, ...), the
+ * usual payload of an HTML-injection bug (`<img src=x onerror=...>`; <script> elements inserted
+ * through innerHTML never execute anyway). React attaches listeners in JavaScript and Next emits no
+ * handler attributes; CI checks the built HTML (scripts/checkBuiltHtml.mjs). Browsers without
+ * script-src-attr fall back to script-src (no change for them).
  * PWA: the manifest and the service worker (public/sw.js) may only come from this origin.
  */
 function buildContentSecurityPolicy({ apiUrl, dev = false } = {}) {
@@ -55,6 +60,7 @@ function buildContentSecurityPolicy({ apiUrl, dev = false } = {}) {
   const directives = {
     'default-src': ["'self'"],
     'script-src': ["'self'", "'unsafe-inline'", ...(dev ? ["'unsafe-eval'"] : []), google],
+    'script-src-attr': ["'none'"],
     'style-src': ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com', google],
     'font-src': ["'self'", 'data:', 'https://fonts.gstatic.com'],
     'img-src': ["'self'", 'data:', 'blob:', 'https://*.tile.openstreetmap.org', 'https://unpkg.com', 'https://*.googleusercontent.com', ...api.slice(0, 1)],

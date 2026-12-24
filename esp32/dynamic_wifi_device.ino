@@ -51,19 +51,27 @@ static_assert(sizeof(SPACEIOT_DEVICE_API_KEY) > 1, "Set SPACEIOT_DEVICE_API_KEY 
 const char* DEVICE_ID = SPACEIOT_DEVICE_ID;       // topics: devices/{DEVICE_ID}/...
 const char* API_KEY = SPACEIOT_DEVICE_API_KEY;
 
-// Backend server configuration
-const char* API_SERVER = "192.168.1.100";  // Your backend server IP
-const int API_PORT = 5000;
+#include "spaceiot_secure_transport.h"   // TLS, certificate check, per-device setup-AP password (M-09)
 
-// MQTT Broker settings
-const char* MQTT_SERVER = "192.168.1.100";  // Your MQTT broker IP
-const int MQTT_PORT = 1883;
+// Backend and broker (M-09): HTTPS and MQTT over TLS with the certificate verified
+// (spaceiot_secure_transport.h). Override in device_secrets.h; the broker host must be a DNS
+// name its certificate covers. Plain 1883 / http:// only with SPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY.
+#ifndef SPACEIOT_BACKEND_URL
+#define SPACEIOT_BACKEND_URL "https://api.spaceautotech.com"
+#endif
+#ifndef SPACEIOT_MQTT_HOST
+#define SPACEIOT_MQTT_HOST "api.spaceautotech.com"
+#endif
+const char* BACKEND_URL = SPACEIOT_BACKEND_URL;
+const char* MQTT_SERVER = SPACEIOT_MQTT_HOST;
+const int MQTT_PORT = SPACEIOT_MQTT_DEFAULT_PORT;   // 8883 (TLS)
 const char* MQTT_USER = SPACEIOT_DEVICE_ID;            // username = client ID = device id
 const char* MQTT_PASSWORD = SPACEIOT_DEVICE_API_KEY;   // password = device apiKey
 
 // AP Mode configuration (for initial setup)
 const char* AP_SSID = "IoT-ESP32-SETUP";
-const char* AP_PASSWORD = "12345678";  // Minimum 8 characters
+// Setup-AP password: per device (SPACEIOT_AP_PASSWORD, or random on first boot), never a committed constant.
+String apPassword;
 
 // Sensor configuration
 #define DHTPIN 4
@@ -88,7 +96,7 @@ String ackTopic = "devices/" + String(DEVICE_ID) + "/ack";
 void publishAck(const String& commandId, bool success, const char* message);  // defined below
 
 // Clients
-WiFiClient espClient;
+spaceiot::NetClient espClient;   // WiFiClientSecure unless SPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY
 HTTPClient http;
 PubSubClient mqttClient(espClient);
 DHT dht(DHTPIN, DHTTYPE);
@@ -316,13 +324,19 @@ void fetchWiFiCredentials() {
     return;
   }
 
-  String url = "http://" + String(API_SERVER) + ":" + String(API_PORT) +
-               "/api/device/" + String(DEVICE_ID) + "/wifi";
+  String url = String(BACKEND_URL) + "/api/device/" + String(DEVICE_ID) + "/wifi";
+  if (!spaceiot::urlAllowed(url.c_str())) {
+    // The request carries the device API key (X-API-Key): never over plain HTTP.
+    Serial.println("ERROR: refusing a plain http:// backend URL (set an https:// SPACEIOT_BACKEND_URL)");
+    return;
+  }
 
   Serial.print("API URL: ");
   Serial.println(url);
 
-  http.begin(url);
+  spaceiot::NetClient httpsClient;
+  spaceiot::secureClient(httpsClient);   // verify the backend certificate
+  http.begin(httpsClient, url);
   http.addHeader("X-API-Key", API_KEY);
   http.addHeader("Content-Type", "application/json");
   http.setTimeout(10000);  // 10 second timeout
@@ -331,8 +345,7 @@ void fetchWiFiCredentials() {
 
   if (httpCode == 200) {  // HTTP_CODE_OK
     String payload = http.getString();
-    Serial.println("Response received:");
-    Serial.println(payload);
+    Serial.println("Response received (not printed: it holds Wi-Fi credentials)");
 
     StaticJsonDocument<1024> doc;
     DeserializationError error = deserializeJson(doc, payload);
@@ -393,7 +406,8 @@ void startAPMode() {
   Serial.println("========================================");
 
   WiFi.mode(WIFI_AP);
-  WiFi.softAP(AP_SSID, AP_PASSWORD);
+  apPassword = spaceiot::setupApPassword();
+  WiFi.softAP(AP_SSID, apPassword.c_str());
 
   IPAddress IP = WiFi.softAPIP();
   Serial.print("AP IP address: ");
@@ -402,7 +416,7 @@ void startAPMode() {
   Serial.print("  SSID: ");
   Serial.println(AP_SSID);
   Serial.print("  Password: ");
-  Serial.println(AP_PASSWORD);
+  Serial.println(apPassword);   // this unit's own password (put it on the unit label)
   Serial.print("  URL: http://");
   Serial.println(IP);
   Serial.println("========================================\n");
@@ -495,6 +509,7 @@ void handleSave() {
  * Setup MQTT client
  */
 void setupMQTT() {
+  spaceiot::secureClient(espClient);   // verify the broker certificate (M-09)
   mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
   mqttClient.setCallback(mqttCallback);
   mqttClient.setBufferSize(512);

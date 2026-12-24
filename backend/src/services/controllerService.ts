@@ -2,12 +2,19 @@
  * 4G controller runtime: telemetry ingestion, live state, command lifecycle, timeouts,
  * history sampling and room-scoped Socket.io emits.
  *
- * SINGLE BACKEND INSTANCE ONLY. Live state, per-controller processing queues and the
- * status tracker are held in this process's memory, and Socket.io rooms are local to this
- * process. Running more than one backend instance is NOT supported: telemetry, command
- * confirmation and room emits would split across instances. Horizontal scaling would need
- * shared state (e.g. Redis), a Socket.io adapter (@socket.io/redis-adapter) and a single
- * designated MQTT subscriber or broker shared subscriptions.
+ * ONE ACTIVE INSTANCE AT A TIME (M-06). Live state, per-controller processing queues and the
+ * status tracker are held in this process's memory. Everything needed after a restart is in
+ * MongoDB: the last state snapshot (persisted at least every SNAPSHOT_PERSIST_INTERVAL_MS), the
+ * stored status and every command (ControllerCommand), so a restarted process restores its live
+ * map with restoreLiveState() and tick() times out commands the previous process left open.
+ *
+ * Coordination: `deps.isActive` (server.ts: a Redis leader lock in aws / cloud MQTT modes, see
+ * services/controllerLeadership.ts) decides which instance owns the runtime. A standby instance
+ * ingests nothing, runs no timers' work and refuses commands with 503 CONTROLLER_STANDBY, so two
+ * instances never double-publish, double-confirm or write conflicting status. When it takes over
+ * it reloads from MongoDB (resumeAsLeader). This is failover, not scale-out: all controller
+ * traffic is handled by the leader. With the local Aedes broker each instance has its own broker,
+ * so the service is always active there and multi-instance local mode remains unsupported.
  *
  * Safety properties:
  *   - Commands are refused unless CONTROLLER_COMMANDS_ENABLED === 'true' (default: off).
@@ -103,6 +110,11 @@ export interface ControllerServiceDeps {
   /** Emit to a Socket.io room (never a global broadcast). */
   emit: (room: string, event: string, data: unknown) => void;
   now?: () => number;
+  /**
+   * True while this instance owns the 4G controller runtime (M-06). Absent = always (single
+   * instance). A throwing check counts as standby: fail safe, nothing is published.
+   */
+  isActive?: () => boolean;
   /** Phase 2A alarm engine (services/controllerAlarmEngine.ts). Absent = no alarm evaluation. */
   alarms?: {
     evaluate: (ctx: AlarmSourceContext, state: ControllerState) => Promise<void>;
@@ -205,6 +217,43 @@ export class ControllerService implements PresenceSink {
 
   /** Load controllers that were online before a restart so the tracker can expire them. */
   async start(): Promise<void> {
+    await this.restoreLiveState();
+    await this.loadPresence().catch((e) => console.error('[Controllers] presence load error:', e));
+    if (!this.timer) {
+      this.timer = setInterval(() => { this.tick().catch((e) => console.error('[Controllers] tick error:', e)); }, TICK_MS);
+      this.timer.unref?.();
+    }
+  }
+
+  /** Whether this instance owns the controller runtime now (deps.isActive; default true). */
+  isActive(): boolean {
+    if (!this.deps?.isActive) return true;
+    try { return !!this.deps.isActive(); } catch { return false; }
+  }
+
+  /**
+   * This instance just took over the controller runtime (leader lock gained): drop whatever it
+   * held from an earlier term and reload the live map from MongoDB, as after a restart.
+   */
+  async resumeAsLeader(): Promise<void> {
+    this.live.clear();
+    this.unknownUntil.clear();
+    await this.restoreLiveState();
+    console.log(`[Controllers] Active instance: restored ${this.live.size} controller(s) from MongoDB`);
+  }
+
+  /** This instance lost the leader lock: forget live state (the new leader owns it now). */
+  standDown(): void {
+    this.live.clear();
+    this.unknownUntil.clear();
+    console.log('[Controllers] Standby instance: 4G controller telemetry and commands are handled by the active instance');
+  }
+
+  /**
+   * Restart recovery: controllers stored as online, with their last persisted state snapshot.
+   * Only the active instance corrects stale stored status.
+   */
+  async restoreLiveState(): Promise<void> {
     const docs = await NetworkDevice.find(
       { 'controller.controllerId': { $exists: true }, status: 'online' },
       { _id: 1, controller: 1, owner: 1, name: 1 }
@@ -217,16 +266,12 @@ export class ControllerService implements PresenceSink {
     // A controller stored as 'online' whose last telemetry is already too old (e.g. it powered off
     // while the backend was down) starts 'offline' in memory, so tick() sees no transition and would
     // never correct the stored status: correct it now and tell any open view.
+    if (!this.isActive()) return;
     for (const entry of this.live.values()) {
       if (entry.link !== 'offline' && entry.link !== 'provisioning') continue;
       this.emitStatus(entry);
       await NetworkDevice.updateOne({ _id: entry.deviceId, status: 'online' }, { $set: { status: 'offline' } })
         .catch((e: unknown) => console.error('[Controllers] status write error:', e));
-    }
-    await this.loadPresence().catch((e) => console.error('[Controllers] presence load error:', e));
-    if (!this.timer) {
-      this.timer = setInterval(() => { this.tick().catch((e) => console.error('[Controllers] tick error:', e)); }, TICK_MS);
-      this.timer.unref?.();
     }
   }
 
@@ -347,6 +392,8 @@ export class ControllerService implements PresenceSink {
   handleMessage(topic: string, payload: Buffer | string): Promise<void> {
     const parsed = parseControllerTopic(topic);
     if (!parsed) return Promise.resolve();
+    // Standby instance (M-06): the active one ingests; processing here too would double every write.
+    if (!this.isActive()) return Promise.resolve();
     if (parsed.kind === 'state') return this.enqueue(parsed.controllerId, () => this.ingest(parsed.controllerId, payload));
     if (parsed.kind === 'ack') return this.enqueue(parsed.controllerId, () => this.ingestAck(parsed.controllerId, payload));
     return Promise.resolve();
@@ -599,6 +646,7 @@ export class ControllerService implements PresenceSink {
   }
 
   async tick(): Promise<void> {
+    if (!this.isActive()) return;   // standby (M-06): the active instance owns timeouts and link state
     const now = this.now();
     // Presence bookkeeping is isolated: a failure here never blocks link-state or command timeouts.
     await this.presenceTick(now).catch((e: unknown) => console.error('[Controllers] presence tick error:', e));
@@ -892,6 +940,10 @@ export class ControllerService implements PresenceSink {
     // Safety gate FIRST — nothing below may run (and nothing is published) when disabled.
     if (!commandsEnabled()) {
       throw new ControllerServiceError(503, 'COMMANDS_DISABLED', 'Controller commands are disabled on this server');
+    }
+    // Standby instance (M-06): no live state here, and only the active instance may publish.
+    if (!this.isActive()) {
+      throw new ControllerServiceError(503, 'CONTROLLER_STANDBY', 'This backend instance is on standby for 4G controllers; retry shortly');
     }
     const validated = validateCommand({ channel: params.channel, value: params.value }, effectiveIo(params.device?.controller));
     if (!validated.ok) throw new ControllerServiceError(400, validated.code ?? 'INVALID_COMMAND', validated.error);

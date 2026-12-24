@@ -21,7 +21,7 @@ npm run start      # Production server on 0.0.0.0:4000
 npm run lint       # ESLint check
 ```
 
-Tests: `npm test` in `backend` (node:test + ts-node, `src/__tests__/`, in-memory models via `helpers/memoryModel.ts`) and in `frontend` (`tests/*.test.mjs`). Frontend components can run without a DOM through `tests/helpers/componentHarness.mjs` + `hookRuntime.mjs` (real hooks and Redux store, stubbed fetch, `fakeSocket.mjs`).
+Tests: `npm test` in `backend` (node:test + ts-node, `src/__tests__/`, in-memory models via `helpers/memoryModel.ts`) and in `frontend` (`tests/*.test.mjs`). Frontend components can run without a DOM through `tests/helpers/componentHarness.mjs` + `hookRuntime.mjs` (real hooks and Redux store, stubbed fetch, `fakeSocket.mjs`). Firmware host tests (g++): `sh firmware/libraries/SpaceIoT/extras/host_tests/run_tests.sh`, `sh firmware/groundwater_glt500t/host_tests/run_tests.sh`, `sh esp32/host_tests/run_tests.sh`. CI (`.github/workflows/ci.yml`) also runs both builds, `node scripts/checkBuiltHtml.mjs` in `frontend` and the firmware host tests.
 
 ### Default ports
 - Frontend: `http://localhost:4000`
@@ -52,6 +52,9 @@ docs/       Architecture and deployment docs
 - `devices/{deviceId}/online|data|ack` — ESP32/Wi-Fi devices; commands go down on `devices/{_id}/control`. Relay/setpoint control is a tracked `DeviceCommand` (`services/deviceCommands.ts`): QoS 0 with a `commandId`, expires after 30 s, and `controlAck` is emitted only on the device ACK or on expiry.
 - `manifolds/{manifoldId}/status|online|ack` — valve manifolds; downlinks on `manifolds/{code}/command` (valve ON/OFF) and `manifolds/{code}/config` (MODE / ALARM_CONFIG / AUTO_OFF_TIMER)
 - ESP32 sketches log in with client ID = username = the 24-hex Device `_id` and password = its apiKey (`services/mqttAcl.ts`). Put them in a git-ignored `device_secrets.h`.
+- ESP32 transport comes from `esp32/spaceiot_secure_transport.h`: MQTT over TLS on 8883 and HTTPS, certificate verified. Plaintext needs `SPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY`. Setup-AP passwords are per device; never commit one.
+- `devices/{segment}/...` lookups go through `services/deviceTopicLookup.ts`: exact `mqttTopic`, then the indexed `mqttTopicKey`, then `_id`. Never add a regex or `Device.find({})` on the MQTT hot path.
+- 4G controllers have one active instance (`services/controllerLeadership.ts`). In aws/cloud mode with Redis, a leader lock picks it; standbys refuse commands with 503 `CONTROLLER_STANDBY`. Local Aedes mode supports one backend instance only.
 - `gsm/{deviceId}/online|data|location` — GSM devices
 
 **Real-time flow:** MQTT message → handler in `server.ts` → Socket.io emit to room → frontend `useSocket*` hook.
@@ -87,7 +90,9 @@ docs/       Architecture and deployment docs
 
    The refresh token is only in an httpOnly cookie (`spaceiot_rt`, `Path=/api/auth`, `utils/refreshSession.ts`); never put it in localStorage or a response body. Sign-in, refresh and logout fetches use `credentials: 'include'`. Refresh tokens rotate atomically within a family; replaying a rotated one revokes the family.
 
-   Never hand-build `Authorization: Bearer ${token}`; `tests/sessionAuth.test.mjs` fails if you do. Create sockets with `createAuthenticatedSocket()` from `lib/socket.ts`, which keeps `socket.auth` in step with refreshed tokens.
+   Never hand-build `Authorization: Bearer ${token}`; `tests/sessionAuth.test.mjs` fails if you do. Create sockets with `createAuthenticatedSocket()` from `lib/socket.ts`, which keeps `socket.auth` in step with refreshed tokens. `apiFetch` sends the token only to the API origin or this app's origin (`mayCarryAccessToken`).
+
+   The app CSP sets `script-src-attr 'none'`, so never use inline event-handler attributes or `javascript:` URLs in markup.
 
 **Socket hooks:** `useSocketTTN.ts`, `useConsoleSocket.ts` — connect to backend Socket.io rooms.
 
