@@ -9,7 +9,7 @@ import speakeasy from 'speakeasy';
 import QRCode from 'qrcode';
 import { encryptTotpSecret, readTotpSecret } from '../utils/totpSecret';
 import {
-  User, ADMIN_EMAIL_CONST, UserRole, SUBPAGE_DEFINITIONS,
+  User, ADMIN_EMAIL_CONST, UserRole,
   DEFAULT_SIGNUP_ROLE, requiresEmailVerification,
 } from '../models/User';
 import { SetupLock, INITIAL_SETUP_LOCK_ID } from '../models/SetupLock';
@@ -209,6 +209,14 @@ const auditLoginSuccess = (req: Request, user: any, meta: RequestMeta, method: s
 // ─── MAX_ATTEMPTS before lockout ──────────────────────────────────────────────
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCK_DURATION_MS = 15 * 60 * 1000; // 15 minutes
+
+/** The one body for every failed password sign-in (L-01): no account existence, type or attempt count. */
+export const LOGIN_FAILED_BODY = Object.freeze({
+  error: 'Invalid credentials',
+  message: 'Email or password is incorrect. After several failed attempts, sign-in is paused for 15 minutes.',
+});
+/** A real bcrypt hash (cost 10) of a random value: unknown-email logins cost the same as real ones. */
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 10);
 const OTP_EXPIRY_MINUTES = 10;
 const OTP_MAX_ATTEMPTS = 5;
 
@@ -303,32 +311,29 @@ export const login = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Invalid email', message: 'Please provide a valid email address' });
     }
 
+    // L-01: every pre-session failure (unknown email, Google-only account, wrong password, temporary
+    // lock) gets the SAME 401 body, and an unknown email still spends one bcrypt comparison, so
+    // neither the response nor its timing tells whether an address is registered. The real reason
+    // is in the audit log only.
     const user = await User.findOne({ email: email.toLowerCase() });
     if (!user) {
+      await bcrypt.compare(String(password), DUMMY_PASSWORD_HASH);
       auditAuth(req, null, 'LOGIN_FAILED', { email, reason: 'unknown_email' });
-      return res.status(401).json({ error: 'Invalid credentials', message: 'Email or password is incorrect' });
+      return res.status(401).json(LOGIN_FAILED_BODY);
     }
 
     if (user.authProvider === 'google') {
+      await bcrypt.compare(String(password), DUMMY_PASSWORD_HASH);
       auditAuth(req, user, 'LOGIN_FAILED', { reason: 'wrong_login_method' });
-      return res.status(401).json({ error: 'Invalid login method', message: 'This account uses Google Sign-In. Please login with Google.' });
-    }
-
-    if (user.isActive === false) {
-      auditAuth(req, user, 'LOGIN_FAILED', { reason: 'account_disabled' });
-      return res.status(403).json({ error: 'Account disabled', message: 'Your account has been disabled. Please contact the administrator.' });
+      return res.status(401).json(LOGIN_FAILED_BODY);
     }
 
     // ── Brute-force check ──────────────────────────────────────────────────────
+    // While locked the password is not even compared, so the lock cannot be used as an oracle.
     if (user.isLocked()) {
-      const msLeft = user.lockUntil!.getTime() - Date.now();
-      const minsLeft = Math.ceil(msLeft / 60000);
+      await bcrypt.compare(String(password), DUMMY_PASSWORD_HASH);
       auditAuth(req, user, 'LOGIN_FAILED', { reason: 'account_locked' });
-      return res.status(423).json({
-        error: 'Account locked',
-        message: `Too many failed attempts. Account locked for ${minsLeft} more minute${minsLeft === 1 ? '' : 's'}.`,
-        lockUntil: user.lockUntil,
-      });
+      return res.status(401).json(LOGIN_FAILED_BODY);
     }
 
     await ensureUserDefaults(user);
@@ -342,19 +347,17 @@ export const login = async (req: Request, res: Response) => {
         user.loginAttempts = 0;
         await user.save();
         auditAuth(req, user, 'ACCOUNT_LOCKED', { reason: 'too_many_failed_logins' });
-        return res.status(423).json({
-          error: 'Account locked',
-          message: `Too many failed attempts. Account locked for ${LOCK_DURATION_MS / 60000} minutes.`,
-          lockUntil: user.lockUntil,
-        });
+        return res.status(401).json(LOGIN_FAILED_BODY);
       }
       await user.save();
       auditAuth(req, user, 'LOGIN_FAILED', { reason: 'bad_password', attempt: user.loginAttempts });
-      const remaining = MAX_LOGIN_ATTEMPTS - user.loginAttempts;
-      return res.status(401).json({
-        error: 'Invalid credentials',
-        message: `Email or password is incorrect. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
-      });
+      return res.status(401).json(LOGIN_FAILED_BODY);
+    }
+
+    // Disabled accounts are reported only to someone who knows the password (no enumeration).
+    if (user.isActive === false) {
+      auditAuth(req, user, 'LOGIN_FAILED', { reason: 'account_disabled' });
+      return res.status(403).json({ error: 'Account disabled', message: 'Your account has been disabled. Please contact the administrator.' });
     }
 
     // Reset lockout on success
@@ -711,7 +714,7 @@ export const phoneOtpDisabled = (_req: Request, res: Response) => sendPhoneOtpDi
  */
 export const sendOTP = async (req: Request, res: Response) => {
   try {
-    const { email, phone, type } = req.body as { email?: string; phone?: string; type: OTPType };
+    const { email, type } = req.body as { email?: string; type: OTPType };
 
     if (typeof type !== 'string' || !OTP_TYPES.includes(type)) {
       return res.status(400).json({ error: 'Invalid type', message: 'OTP type must be email_verification, phone_verification, or password_reset' });
@@ -730,8 +733,9 @@ export const sendOTP = async (req: Request, res: Response) => {
       return res.json({ success: true, message: 'If an account with that email exists, we sent a code.' });
     }
 
+    // L-01: same answer as for an unknown address (no code is sent; nothing to verify).
     if (type === 'email_verification' && user.isEmailVerified) {
-      return res.status(400).json({ error: 'Already verified', message: 'Your email is already verified' });
+      return res.json({ success: true, message: 'If an account with that email exists, we sent a code.' });
     }
 
     await OTPModel.deleteMany({ identifier: email.toLowerCase(), type });

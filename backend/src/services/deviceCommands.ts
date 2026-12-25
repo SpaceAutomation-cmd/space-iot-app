@@ -17,7 +17,7 @@
  * forwards (services/mqttAcl.ts deviceCommandTopic). The device's legacy free-form mqttTopic is
  * never used for commands.
  */
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';   // built-in (L-11: no uuid package)
 import { Device } from '../models/Device';
 import { DeviceCommand } from '../models/DeviceCommand';
 import { controlAckEvent } from '../utils/realtimeEvents';

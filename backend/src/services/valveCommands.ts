@@ -19,7 +19,7 @@
  * Every function takes its collaborators (publisher, emitter) as arguments, so the lifecycle is
  * testable without a broker or Socket.IO.
  */
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';   // built-in (L-11: no uuid package)
 import { Valve } from '../models/Valve';
 import { Manifold } from '../models/Manifold';
 import { ValveCommand } from '../models/ValveCommand';

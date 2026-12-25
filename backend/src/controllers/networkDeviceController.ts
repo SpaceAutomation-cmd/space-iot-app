@@ -5,6 +5,7 @@ import { hasControllerAdminRole } from '../middleware/controllerAccess';
 import { removeControllerDevice } from './controllerDeviceController';
 import { logActivity } from '../utils/logActivity';
 import { userHasModule } from '../middleware/modulePermission';
+import { ownerListParams, setListHeaders } from '../utils/queryParams';
 
 /**
  * 4G controllers are network devices too, but they belong to SCADA › 4G Controllers: a user without
@@ -27,7 +28,13 @@ export const getNetworkDevices = async (req: Request, res: Response) => {
     if (typeof req.query.protocol === 'string') filter.protocol = req.query.protocol;
     if (typeof req.query.status === 'string') filter.status = req.query.status;
 
-    const devices = await NetworkDevice.find(filter).sort({ createdAt: -1 });
+    // Capped and pageable (L-06): ?page=&limit=, totals in X-Total-Count / X-Page / X-Limit.
+    const { page, limit, skip } = ownerListParams(req.query);
+    const [devices, total] = await Promise.all([
+      NetworkDevice.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+      NetworkDevice.countDocuments(filter),
+    ]);
+    setListHeaders(res, total, page, limit);
     res.json(devices);
   } catch (error) {
     console.error('Error fetching network devices:', error);

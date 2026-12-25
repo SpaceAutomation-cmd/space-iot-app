@@ -55,11 +55,16 @@ changed value to an existing index with `collMod` (no rebuild).
 |---|---|---|---|---|
 | `activitylogs` | `ACTIVITY_LOG_RETENTION_DAYS` | 365 | `activityLog_timestamp_ttl` | `timestamp` + N days |
 | `controllercommands` | `CONTROLLER_COMMAND_RETENTION_DAYS` | 180 | `controllerCommand_createdAt_ttl` | `createdAt` + N days |
+| `valvecommands` | `VALVE_COMMAND_RETENTION_DAYS` | 180 | `valveCommand_createdAt_ttl` | `createdAt` + N days |
+| `devicecommands` | `DEVICE_COMMAND_RETENTION_DAYS` | 30 | `createdAt_1` | `createdAt` + N days |
 | `alarms` | `ALARM_RETENTION_DAYS` | 365 | `alarm_closedAt_ttl` | `closedAt` + N days; **open alarms never expire** (`closedAt` is null) |
 | `groundtelemetries` | `GROUND_TELEMETRY_RETENTION_DAYS` | **0 (permanent)** | `groundTelemetry_timestamp_ttl` | `timestamp` + N days |
 
 Rollout notes (as above):
 
+- `valvecommands` had no retention before audit L-09: the first deploy with it deletes manifold
+  valve commands older than 180 days. `devicecommands` keeps the index name `createdAt_1` it was
+  created with, so existing deployments only see its `expireAfterSeconds` kept in step.
 - The first deploy with a non-zero value deletes everything older than the retention. Export audit
   logs you must keep for compliance first, or start with a long value (e.g. `3650`) and lower it later.
 - `groundtelemetries` already has a plain `timestamp_1` index. To turn its retention on, drop that

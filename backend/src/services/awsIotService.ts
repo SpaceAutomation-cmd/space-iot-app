@@ -4,7 +4,6 @@
  */
 
 import * as fs from 'fs';
-import * as path from 'path';
 
 // AWS IoT Device SDK v2 types - dynamic import for production
 let iot: any;

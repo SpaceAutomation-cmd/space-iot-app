@@ -1,5 +1,5 @@
 /*
- * IoT Space - ESP32 Device with Dynamic WiFi Configuration
+ * SpaceIoT - ESP32 Device with Dynamic WiFi Configuration
  * This sketch connects to WiFi using credentials fetched from backend
  * No need to reflash firmware when changing WiFi networks
  *
@@ -129,7 +129,7 @@ void setup() {
   delay(1000);
 
   Serial.println("\n\n========================================");
-  Serial.println(" IoT Space - Dynamic WiFi ESP32 Client");
+  Serial.println(" SpaceIoT - Dynamic WiFi ESP32 Client");
   Serial.println("========================================");
   Serial.print("Device ID: ");
   Serial.println(DEVICE_ID);
@@ -459,7 +459,7 @@ void handleRoot() {
   html += "</form>";
   html += "<div class='info'>";
   html += "<strong>Note:</strong> This is a fallback WiFi that allows the device to connect and fetch ";
-  html += "the real WiFi credentials from your IoT Space backend.";
+  html += "the real WiFi credentials from your SpaceIoT backend.";
   html += "</div>";
   html += "</div></body></html>";
 

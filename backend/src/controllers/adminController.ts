@@ -9,6 +9,7 @@ import { auditSnapshot } from '../utils/auditSanitize';
 import { containsText, pageParams, queryText } from '../utils/queryParams';
 import { removeUserFromGroundSites } from './groundSiteAccessController';
 import { buildSuperAdminOverview } from '../services/superAdminOverviewService';
+import { disconnectUserSockets } from '../middleware/socketAuth';
 
 // H2: every admin user action is audited with sanitized before/after (never passwords or tokens).
 const USER_AUDIT_FIELDS = ['role', 'customRole', 'permissions', 'subpagePermissions', 'subpagePermissionsExplicit', 'subpagePermissionsVersion', 'permissionsOverride', 'isActive', 'name', 'phone', 'department', 'village', 'project'] as const;
@@ -554,6 +555,8 @@ export const toggleUserActive = async (req: Request, res: Response) => {
     await targetUser.save();
 
     console.log(`Admin ${req.user.email} ${isActive ? 'enabled' : 'disabled'} user ${targetUser.email}`);
+    // L-02: a disabled user's live sockets close now (new ones are refused by socketAuth).
+    if (!isActive) disconnectUserSockets(req.app?.get?.('io'), String(targetUser._id));
     auditUser(req, isActive ? 'ENABLE_USER' : 'DISABLE_USER', targetUser, activeBefore, auditSnapshot(targetUser, ['isActive']));
 
     res.json({
@@ -605,6 +608,7 @@ export const deleteUser = async (req: Request, res: Response) => {
     const deletedSnapshot = auditSnapshot(targetUser, [...USER_AUDIT_FIELDS, 'email']);
     await User.deleteOne({ _id: id });
     await removeUserFromGroundSites(String(targetUser._id));
+    disconnectUserSockets(req.app?.get?.('io'), String(targetUser._id));   // L-02
     console.log(`Admin ${req.user.email} deleted user ${targetUser.email}`);
     auditUser(req, 'DELETE_USER', targetUser, deletedSnapshot, undefined);
 

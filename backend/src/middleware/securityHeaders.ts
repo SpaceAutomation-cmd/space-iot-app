@@ -66,12 +66,35 @@ export function securityHeaders(isProduction: boolean) {
   });
 }
 
-export function forceHttps(enabled: boolean) {
+/** A bare host[:port]: letters, digits, dots, hyphens; nothing that could change the URL's authority. */
+const HOST_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)*(?::\d{1,5})?$/i;
+
+/** CANONICAL_HOSTS (comma-separated host[:port] list), lower-cased; [] when unset. */
+export function canonicalHosts(env: NodeJS.ProcessEnv = process.env): string[] {
+  return String(env.CANONICAL_HOSTS ?? '').split(',').map((h) => h.trim().toLowerCase()).filter((h) => HOST_PATTERN.test(h));
+}
+
+/**
+ * The host an HTTP→HTTPS redirect may point at (audit L-08), or null to refuse the redirect:
+ *   - CANONICAL_HOSTS set: the request host if it is listed, otherwise the first listed host
+ *     (a proxy passing an arbitrary Host header can never turn this into an open redirect);
+ *   - unset: the request host only if it is a well-formed host[:port].
+ */
+export function redirectHost(hostHeader: unknown, env: NodeJS.ProcessEnv = process.env): string | null {
+  const host = typeof hostHeader === 'string' ? hostHeader.trim().toLowerCase() : '';
+  const allowed = canonicalHosts(env);
+  if (allowed.length) return allowed.includes(host) ? host : allowed[0];
+  return HOST_PATTERN.test(host) ? host : null;
+}
+
+export function forceHttps(enabled: boolean, env: NodeJS.ProcessEnv = process.env) {
   return (req: Request, res: Response, next: NextFunction) => {
     if (!enabled) return next();
     const forwardedProto = req.header('x-forwarded-proto');
     if (forwardedProto && forwardedProto !== 'https') {
-      return res.redirect(301, `https://${req.headers.host}${req.originalUrl}`);
+      const host = redirectHost(req.headers.host, env);
+      if (!host) return res.status(400).json({ error: 'Bad request', message: 'HTTPS is required' });
+      return res.redirect(301, `https://${host}${req.originalUrl}`);
     }
     return next();
   };

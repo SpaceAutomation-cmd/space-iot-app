@@ -44,7 +44,6 @@ import {
   MapPin,
   Info,
 } from 'lucide-react';
-import { useRole } from '@/hooks/useRole';
 import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
 import { AUTOMATION_DISABLED_NOTICE, CONTROL_DENIED_HINT } from '@/lib/equipmentControl';
 

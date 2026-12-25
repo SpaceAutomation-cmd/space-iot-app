@@ -14,6 +14,7 @@ import { TTNGateway } from '../models/TTNGateway';
 import { ttnService, createTTNClient, TTNConfig, TTNAuthError, TTNRateLimitError, TTNNetworkError, TTNCreateDeviceConfig } from '../services/ttnService';
 import { ttnMqttService } from '../services/ttnMqttService';
 import { logActivity } from '../utils/logActivity';
+import { ownerListParams, setListHeaders } from '../utils/queryParams';
 
 /**
  * Map TTN service errors to appropriate HTTP responses
@@ -37,8 +38,14 @@ function handleTTNError(res: Response, error: unknown, fallbackMessage: string) 
  */
 export const getApplications = async (req: Request, res: Response) => {
   try {
-    const applications = await TTNApplication.find({ owner: req.user._id })
-      .sort({ createdAt: -1 });
+    // Capped and pageable (L-06): ?page=&limit=, totals in X-Total-Count / X-Page / X-Limit.
+    const { page, limit, skip } = ownerListParams(req.query);
+    const filter = { owner: req.user._id };
+    const [applications, total] = await Promise.all([
+      TTNApplication.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+      TTNApplication.countDocuments(filter),
+    ]);
+    setListHeaders(res, total, page, limit);
     res.json(applications);
   } catch (error) {
     console.error('Error fetching TTN applications:', error);

@@ -7,6 +7,7 @@ import { logActivity } from '../utils/logActivity';
 import { generateApiKey, hashApiKey, verifyApiKey } from '../utils/apiKeys';
 import { issueDeviceCommand, parseDeviceControl } from '../services/deviceCommands';
 import { getRedis } from '../services/redis';
+import { ownerListParams, setListHeaders } from '../utils/queryParams';
 
 // ─── Pair Code Store ──────────────────────────────────────────────────────────
 // Single-use, 10-minute expiry. With REDIS_URL the codes live in Redis (key spaceiot:pair:<code>,
@@ -123,7 +124,14 @@ export const createDevice = async (req: Request, res: Response) => {
 
 export const getDevices = async (req: Request, res: Response) => {
   try {
-    const devices = await Device.find({ owner: req.user._id }).sort('-lastSeen');
+    // Capped and pageable (L-06): ?page=&limit=, totals in X-Total-Count / X-Page / X-Limit.
+    const { page, limit, skip } = ownerListParams(req.query);
+    const filter = { owner: req.user._id };
+    const [devices, total] = await Promise.all([
+      Device.find(filter).sort('-lastSeen').skip(skip).limit(limit),
+      Device.countDocuments(filter),
+    ]);
+    setListHeaders(res, total, page, limit);
     res.json(devices);
   } catch (error) {
     console.error('Error fetching devices:', error);

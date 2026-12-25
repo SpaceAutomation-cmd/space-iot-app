@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { X, Wifi, Radio, Cpu, Activity, Loader2 } from 'lucide-react';
 import { RootState, AppDispatch } from '@/store/store';
 import { createDashboard, fetchTemplates } from '@/store/slices/consoleSlice';
-import type { DeviceType, ConsoleTemplate } from '@/store/slices/consoleSlice';
+import type { DeviceType } from '@/store/slices/consoleSlice';
 import { Button } from '@/components/ui/button';
 import { API_ENDPOINTS } from '@/lib/config';
 import { apiFetch } from '@/lib/apiFetch';
@@ -35,7 +35,7 @@ export function CreateDashboardModal({ onClose }: Props) {
   const [manifoldId, setManifoldId] = useState('');
   const [ttnAppId, setTtnAppId]     = useState('');
   const [ttnDeviceId, setTtnDevId]  = useState('');
-  const [deviceName, setDeviceName] = useState('');
+  const [deviceName] = useState('');   // no name field in this modal yet: the id is used
 
   // Device lists
   const [wifiDevices, setWifiDevices]   = useState<{ _id: string; name: string }[]>([]);

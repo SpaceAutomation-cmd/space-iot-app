@@ -46,3 +46,6 @@ firmware/**/glt500t_secrets.h
 # ESP32 sketches: device id + API key (see the header comment of each esp32/*.ino)
 esp32/**/device_secrets.h
 esp32/device_secrets.h
+
+# Local Claude Code permissions (machine-specific, L-16)
+.claude/settings.local.json

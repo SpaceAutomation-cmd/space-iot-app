@@ -49,3 +49,26 @@ export function pageParams(
   const limit = Math.min(int(query.limit) ?? defaultLimit, maxLimit);
   return { page, limit, skip: (page - 1) * limit };
 }
+
+/**
+ * Owner-scoped inventory lists (devices, network devices, TTN applications; audit L-06). The body
+ * stays a plain array (every screen reads it that way); `?page=&limit=` page through it, at most
+ * OWNER_LIST_MAX_LIMIT per page, and the response headers carry the totals:
+ *   X-Total-Count, X-Page, X-Limit
+ * Without parameters the first OWNER_LIST_MAX_LIMIT items are returned (larger than any fleet
+ * today), so existing clients see no change.
+ */
+export const OWNER_LIST_MAX_LIMIT = 1000;
+
+export function ownerListParams(query: { page?: unknown; limit?: unknown }): { page: number; limit: number; skip: number } {
+  return pageParams(query, OWNER_LIST_MAX_LIMIT, OWNER_LIST_MAX_LIMIT);
+}
+
+export function setListHeaders(
+  res: { setHeader(name: string, value: string): unknown },
+  total: number, page: number, limit: number,
+): void {
+  res.setHeader('X-Total-Count', String(total));
+  res.setHeader('X-Page', String(page));
+  res.setHeader('X-Limit', String(limit));
+}

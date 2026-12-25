@@ -28,7 +28,7 @@ import { SystemConfig } from '../models/SystemConfig';
 import { TTNApplication } from '../models/TTNApplication';
 import { TTNDevice } from '../models/TTNDevice';
 import { signAccessToken, signRefreshToken, accessTokenTtl, DEFAULT_ACCESS_TOKEN_TTL } from '../utils/tokens';
-import { toXlsx, objectsToXlsx, sheetSafe, ReportTable } from '../services/reports/reportTable';
+import { toXlsx, sheetSafe, ReportTable } from '../services/reports/reportTable';
 import { exportDevices } from '../controllers/ttnController';
 import { memoryCollection, installStubs, seed } from './helpers/memoryModel';
 

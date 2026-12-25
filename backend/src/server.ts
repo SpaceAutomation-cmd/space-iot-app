@@ -42,6 +42,8 @@ import { handleMqttListenError } from './services/mqttListenError';
 import { TTNApplication } from './models/TTNApplication';
 import { syncAllTTNApplications } from './services/ttnSync';
 import { AUTO_OFF_SWEEP_INTERVAL_MS, expireValveCommands, handleManifoldAck, runValveAutoOffSweep, validStatusEntries } from './services/valveCommands';
+import { ValveCommand } from './models/ValveCommand';
+import { DeviceCommand } from './models/DeviceCommand';
 import { expireDeviceCommands, handleDeviceAck } from './services/deviceCommands';
 import { DEVICE_OFFLINE_SWEEP_INTERVAL_MS, markSilentDevicesOffline } from './services/deviceOfflineSweep';
 import { auth } from './middleware/auth';
@@ -49,6 +51,7 @@ import { authorize } from './middleware/authorize';
 import { apiLimiter } from './middleware/rateLimiter';
 import { seedDefaultRoles } from './controllers/roleController';
 import { backfillDeviceTopicKeys, updateDeviceByTopicSegment } from './services/deviceTopicLookup';
+import { reencryptLegacyCiphertexts } from './services/ciphertextMigration';
 import { deviceDataEvent, deviceTelemetryEvent, manifoldOnlineEvent } from './utils/realtimeEvents';
 import { forceHttps, secureCookieFlags, securityHeaders } from './middleware/securityHeaders';
 import { socketAuth } from './middleware/socketAuth';
@@ -130,7 +133,8 @@ const corsOptions = {
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-API-Key'],
   // Report downloads (Phase 2C) read the file name and row count across origins (dev / previews).
-  exposedHeaders: ['Content-Disposition', 'X-Report-Rows'],
+  // Owner-scoped lists (L-06) report their totals in X-Total-Count / X-Page / X-Limit.
+  exposedHeaders: ['Content-Disposition', 'X-Report-Rows', 'X-Total-Count', 'X-Page', 'X-Limit'],
 };
 
 // ── ESP32 device registration BEFORE CORS ────────────────────────────────────
@@ -834,6 +838,7 @@ async function startServer() {
     for (const [spec, model] of [
       [RETENTION.activityLog, ActivityLog], [RETENTION.controllerCommand, ControllerCommand],
       [RETENTION.alarm, Alarm], [RETENTION.groundTelemetry, GroundTelemetryModel],
+      [RETENTION.valveCommand, ValveCommand], [RETENTION.deviceCommand, DeviceCommand],
     ] as const) {
       try {
         const days = retentionDays(spec);
@@ -849,6 +854,14 @@ async function startServer() {
       if (keyed > 0) console.log(`[Devices] Backfilled mqttTopicKey on ${keyed} device(s)`);
     } catch (err) {
       console.error('[Devices] Could not backfill mqttTopicKey:', err);
+    }
+    // L-04: legacy AES-CBC secrets (TTN API keys, Wi-Fi passwords) → authenticated gcm:v1 format.
+    try {
+      for (const r of await reencryptLegacyCiphertexts()) {
+        if (r.migrated || r.failed) console.log(`[Encryption] ${r.label}: ${r.migrated} re-encrypted to gcm:v1${r.failed ? `, ${r.failed} unreadable (left unchanged; check WIFI_ENCRYPTION_KEY)` : ''}`);
+      }
+    } catch (err) {
+      console.error('[Encryption] Could not re-encrypt legacy values:', (err as Error).message);
     }
     console.log('Connected to MongoDB');
     // SEC-14: the system configuration document is created here, never by the public GET.

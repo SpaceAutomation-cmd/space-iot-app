@@ -2,7 +2,6 @@
 
 import dynamic from 'next/dynamic';
 import { useSelector, useDispatch } from 'react-redux';
-import { motion } from 'framer-motion';
 import { Settings, Trash2, GripVertical } from 'lucide-react';
 import { RootState, AppDispatch } from '@/store/store';
 import { deleteWidget, setEditingWidget } from '@/store/slices/consoleSlice';

@@ -12,18 +12,21 @@
  *   - refresh:         JWT_REFRESH_SECRET if set, otherwise a key derived from JWT_SECRET
  *   - totp_challenge:  a key derived from JWT_SECRET
  *
- * Backward compatibility (tokens issued before this module existed, all signed
- * with JWT_SECRET and without iss/aud):
- *   - legacy access tokens had NO `type` claim     → still accepted as access (expire ≤ 7 days)
+ * Backward compatibility (tokens issued before this module existed, deployed 2026-11-28, all
+ * signed with JWT_SECRET and without iss/aud):
+ *   - legacy access tokens had NO `type` claim     → REJECTED (audit L-05). They lived at most
+ *                                                     7 days, so none can still be valid; the
+ *                                                     frontend answers INVALID_TOKEN with a refresh.
  *
  * Access tokens live 15 minutes (audit SEC-01; JWT_EXPIRE overrides). The frontend renews them
  * silently: apiFetch refreshes once on a TOKEN_EXPIRED 401 (single flight) and retries, and the
  * Socket.IO client refreshes when a reconnect handshake is refused. Access tokens issued earlier with
  * the old 7-day lifetime stay valid until they expire.
- *   - legacy refresh tokens had `type: 'refresh'`  → still accepted by verifyRefreshToken only
- *                                                     (expire ≤ 30 days; also DB-hash checked)
+ *   - legacy refresh tokens had `type: 'refresh'`  → accepted by verifyRefreshToken only, and only
+ *                                                     before LEGACY_REFRESH_CUTOFF (30 days after
+ *                                                     deployment; also DB-hash checked). After it the
+ *                                                     branch refuses everything; delete it then.
  *   - legacy totp_challenge tokens                  → no longer accepted (5-minute lifetime)
- * TODO(auth): remove the legacy branches once 30 days have passed since deployment.
  */
 import crypto from 'crypto';
 import jwt, { JwtPayload } from 'jsonwebtoken';
@@ -31,6 +34,9 @@ import jwt, { JwtPayload } from 'jsonwebtoken';
 export type TokenType = 'access' | 'refresh' | 'totp_challenge';
 
 const ALGORITHM = 'HS256' as const;
+
+/** Legacy (pre-2026-11-28) refresh tokens are refused from this instant (30-day lifetime). */
+export const LEGACY_REFRESH_CUTOFF = Date.parse('2026-12-28T00:00:00Z');
 const ISSUER = 'spaceiot-api';
 
 const AUDIENCE: Record<TokenType, string> = {
@@ -159,8 +165,8 @@ export function verifyAccessToken(token: string): VerifiedToken {
     const payload = jwt.verify(token, rootSecret(), { algorithms: [ALGORITHM] }) as JwtPayload;
 
     if (payload.type === undefined && payload.aud === undefined && payload.iss === undefined) {
-      // Legacy access token (pre type-claim). Only access tokens were ever issued without `type`.
-      return { userId: extractUserId(payload), type: 'access', legacy: true };
+      // Legacy access token (pre type-claim, 7-day lifetime, retired by L-05): never accepted now.
+      throw new TokenError('INVALID_TOKEN', 'Legacy access tokens are no longer accepted');
     }
     if (payload.type !== 'access') {
       throw new TokenError('INVALID_TOKEN_TYPE', 'Expected an access token');
@@ -173,7 +179,7 @@ export function verifyAccessToken(token: string): VerifiedToken {
 }
 
 /** Verify a token for POST /api/auth/refresh only. */
-export function verifyRefreshToken(token: string): VerifiedToken {
+export function verifyRefreshToken(token: string, now: number = Date.now()): VerifiedToken {
   try {
     return verifyCurrent(token, 'refresh');
   } catch (err) {
@@ -185,6 +191,9 @@ export function verifyRefreshToken(token: string): VerifiedToken {
     const payload = jwt.verify(token, rootSecret(), { algorithms: [ALGORITHM] }) as JwtPayload;
     if (payload.type !== 'refresh' || payload.aud !== undefined || payload.iss !== undefined) {
       throw new TokenError('INVALID_TOKEN_TYPE', 'Expected a refresh token');
+    }
+    if (now >= LEGACY_REFRESH_CUTOFF) {
+      throw new TokenError('INVALID_TOKEN', 'Legacy refresh tokens are no longer accepted');
     }
     return { userId: extractUserId(payload), type: 'refresh', legacy: true };
   } catch (err) {

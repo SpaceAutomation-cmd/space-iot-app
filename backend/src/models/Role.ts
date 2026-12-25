@@ -46,7 +46,7 @@ const roleSchema = new mongoose.Schema<IRole>({
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
 
-roleSchema.index({ slug: 1 });
+// slug: unique index is declared on the field (duplicate .index() removed, L-07).
 
 export const Role = mongoose.model<IRole>('Role', roleSchema);
 

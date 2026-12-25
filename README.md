@@ -4,7 +4,7 @@ SpaceIoT is an industrial IoT platform for telemetry, SCADA-style monitoring, al
 
 ## Repository
 
-- GitHub: https://github.com/ashwinhingve/space-iot-app
+- GitHub: https://github.com/SpaceAutomation-cmd/space-iot-app
 - Project docs: [docs/README.md](./docs/README.md) 
 
 ## Monorepo Structure
@@ -21,7 +21,7 @@ docs/      Setup, architecture, deployment, and API docs
 ### 1) Clone and install dependencies
 
 ```bash
-git clone https://github.com/ashwinhingve/space-iot-app.git
+git clone https://github.com/SpaceAutomation-cmd/space-iot-app.git
 cd space-iot-app
 
 cd backend && npm install

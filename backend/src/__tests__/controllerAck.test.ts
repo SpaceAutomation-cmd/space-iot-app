@@ -128,7 +128,7 @@ describe('command lifecycle with acknowledgements', () => {
   let published: Array<{ topic: string; payload: string }>;
   let emitted: Array<{ room: string; event: string; data: any }>;
   let offset = 0;
-  let devA: any, devB: any;
+  let devA: any;
   let rid = 0;
   let warn: typeof console.warn;
   const send = (payload: string, id = A) => svc.handleMessage(stateTopic(id), Buffer.from(payload));
@@ -149,7 +149,7 @@ describe('command lifecycle with acknowledgements', () => {
       owner: OWNER, name: id, protocol: 'gsm', status: 'provisioning',
       controller: { controllerId: id, model: 'io-4di4do-2ai2ao', credentialsIssuedAt: new Date(), rejectedTelemetryCount: 0 },
     });
-    devA = await mk(A); devB = await mk(B);
+    devA = await mk(A); await mk(B);
     svc = new ControllerService();
     svc.init({
       now: () => Date.now() + offset,

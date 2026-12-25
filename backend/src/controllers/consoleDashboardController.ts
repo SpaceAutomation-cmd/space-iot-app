@@ -5,18 +5,9 @@ import { createDashboardSchema, updateDashboardSchema, addWidgetSchema, updateWi
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
-const VALID_DEVICE_TYPES = ['ttn', 'wifi', 'manifold', 'mqtt'] as const;
-const VALID_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
-const VALID_PATH_REGEX  = /^[a-zA-Z0-9_.]+$/;
+// Widget fields, colours and data paths are validated by the zod schemas (addWidgetSchema /
+// updateWidgetSchema); the hand-written whitelists that used to live here were unused (L-12).
 const MAX_WIDGETS       = 50;
-
-// Fields that a client is allowed to update on a widget (whitelist)
-const WIDGET_UPDATABLE_FIELDS = [
-  'label', 'color', 'backgroundColor', 'unit', 'min', 'max',
-  'warningThreshold', 'criticalThreshold', 'trueColor', 'falseColor',
-  'onValue', 'onPress', 'dataSource', 'chartMaxPoints',
-  'sliderMin', 'sliderMax', 'sliderStep', 'notes', 'layout',
-] as const;
 
 // ─── Static Templates ────────────────────────────────────────────────────────
 

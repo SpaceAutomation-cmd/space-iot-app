@@ -2,7 +2,6 @@
 
 import React, { useState } from 'react';
 import { useDispatch } from 'react-redux';
-import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
 import { forgotPassword } from '@/store/slices/authSlice';
@@ -12,7 +11,6 @@ import { Mail, AlertCircle, CheckCircle, ArrowLeft, KeyRound } from 'lucide-reac
 
 export default function ForgotPasswordPage() {
   const dispatch = useDispatch<AppDispatch>();
-  const router = useRouter();
   const [email, setEmail] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');

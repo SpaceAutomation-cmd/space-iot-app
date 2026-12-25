@@ -50,7 +50,6 @@ function mockRes() {
 const mkReq = (body: any, extra: any = {}) => ({ body, headers: {}, ip: '127.0.0.1', socket: {}, ...extra }) as any;
 
 let user: any;
-let saves = 0;
 const audits: any[] = [];
 const originals = {
   findById: (User as any).findById,
@@ -73,7 +72,7 @@ function makeUser(extra: any = {}) {
     twoFactorSecret: undefined as string | undefined,
     twoFactorBackupCodes: [] as string[],
     refreshTokens: [] as any[],
-    async save() { saves++; return this; },
+    async save() { return this; },
     async comparePassword(p: string) { return p === 'Correct-Pass1'; },
     toString() { return USER_ID; },
     ...extra,
@@ -82,7 +81,6 @@ function makeUser(extra: any = {}) {
 
 beforeEach(() => {
   user = makeUser();
-  saves = 0;
   audits.length = 0;
   (User as any).findById = async () => user;
   (User as any).findOne = async (filter: any) => (filter?.googleId && filter.googleId === user.googleId) || (filter?.email && filter.email === user.email) ? user : null;

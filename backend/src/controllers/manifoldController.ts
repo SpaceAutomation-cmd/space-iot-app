@@ -4,7 +4,7 @@ import { Manifold } from '../models/Manifold';
 import { Valve } from '../models/Valve';
 import { Component } from '../models/Component';
 import { Device } from '../models/Device';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';   // built-in (L-11: no uuid package)
 
 /**
  * Create a new manifold

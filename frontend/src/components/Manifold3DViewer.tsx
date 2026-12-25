@@ -4,8 +4,8 @@ import React, { useState, useMemo, useCallback, useRef } from 'react';
 import { Canvas, ThreeEvent, useFrame } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera } from '@react-three/drei';
 import * as THREE from 'three';
-import { getPressureColor } from '@/hooks/useManifoldSimulation';
-import type { ValveState, PressureReadings } from '@/hooks/useManifoldSimulation';
+import { getPressureColor } from '@/lib/manifoldVisuals';
+import type { ValveState, PressureReadings } from '@/lib/manifoldVisuals';
 
 export interface Manifold3DViewerProps {
   valves: ValveState[];

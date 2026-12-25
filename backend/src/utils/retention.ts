@@ -7,6 +7,11 @@
  *   ControllerCommand   CONTROLLER_COMMAND_RETENTION_DAYS    180       createdAt
  *   Alarm               ALARM_RETENTION_DAYS                 365       closedAt (open alarms never expire)
  *   GroundTelemetry     GROUND_TELEMETRY_RETENTION_DAYS      0         timestamp (0 = permanent, the default)
+ *   ValveCommand        VALVE_COMMAND_RETENTION_DAYS         180       createdAt (audit L-09)
+ *   DeviceCommand       DEVICE_COMMAND_RETENTION_DAYS        30        createdAt (audit L-09; index name createdAt_1)
+ *
+ * GroundTelemetry stays permanent by default on purpose: it is the historian behind Reports ›
+ * Groundwater Monitoring, and turning on a TTL deletes history at once. Set a value to cap it.
  *
  * Integer days 0–3650; 0 disables (no TTL index is declared); anything else falls back to the
  * default with a warning. Mongoose creates a missing TTL index; syncTtlIndex (run at start-up)
@@ -25,11 +30,16 @@ export interface RetentionSpec {
 
 export const MAX_RETENTION_DAYS = 3650;
 
-export const RETENTION: Record<'activityLog' | 'controllerCommand' | 'alarm' | 'groundTelemetry', RetentionSpec> = {
+export type RetentionKey = 'activityLog' | 'controllerCommand' | 'alarm' | 'groundTelemetry' | 'valveCommand' | 'deviceCommand';
+
+export const RETENTION: Record<RetentionKey, RetentionSpec> = {
   activityLog: { label: 'ActivityLog', envVar: 'ACTIVITY_LOG_RETENTION_DAYS', defaultDays: 365, indexName: 'activityLog_timestamp_ttl', field: 'timestamp' },
   controllerCommand: { label: 'ControllerCommand', envVar: 'CONTROLLER_COMMAND_RETENTION_DAYS', defaultDays: 180, indexName: 'controllerCommand_createdAt_ttl', field: 'createdAt' },
   alarm: { label: 'Alarm', envVar: 'ALARM_RETENTION_DAYS', defaultDays: 365, indexName: 'alarm_closedAt_ttl', field: 'closedAt' },
   groundTelemetry: { label: 'GroundTelemetry', envVar: 'GROUND_TELEMETRY_RETENTION_DAYS', defaultDays: 0, indexName: 'groundTelemetry_timestamp_ttl', field: 'timestamp' },
+  valveCommand: { label: 'ValveCommand', envVar: 'VALVE_COMMAND_RETENTION_DAYS', defaultDays: 180, indexName: 'valveCommand_createdAt_ttl', field: 'createdAt' },
+  // Keeps the name Mongoose gave the index in Phase 1 (createdAt_1), so existing databases match.
+  deviceCommand: { label: 'DeviceCommand', envVar: 'DEVICE_COMMAND_RETENTION_DAYS', defaultDays: 30, indexName: 'createdAt_1', field: 'createdAt' },
 };
 
 export function retentionDays(spec: RetentionSpec, env: NodeJS.ProcessEnv = process.env): number {

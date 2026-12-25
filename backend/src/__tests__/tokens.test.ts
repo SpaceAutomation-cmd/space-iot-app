@@ -20,6 +20,7 @@ import {
   verifyRefreshToken,
   verifyTotpChallengeToken,
   TokenError,
+  LEGACY_REFRESH_CUTOFF,
 } from '../utils/tokens';
 import { auth } from '../middleware/auth';
 import { socketAuth } from '../middleware/socketAuth';
@@ -99,21 +100,21 @@ describe('token utilities', () => {
     assert.throws(() => jwt.verify(signTotpChallengeToken(USER_ID), secret()));
   });
 
-  test('legacy access token (no type claim) is still accepted as access only', () => {
+  test('legacy access token (no type claim) is rejected everywhere (L-05: 7-day tokens retired)', () => {
     const t = legacy.access();
-    const v = verifyAccessToken(t);
-    assert.equal(v.userId, USER_ID);
-    assert.equal(v.legacy, true);
+    expectTokenError(() => verifyAccessToken(t), 'INVALID_TOKEN');
     expectTokenError(() => verifyRefreshToken(t), 'INVALID_TOKEN_TYPE');
     expectTokenError(() => verifyTotpChallengeToken(t));
   });
 
-  test('legacy refresh token is accepted by refresh verifier only (not as access)', () => {
+  test('legacy refresh token: refresh verifier only, and only before LEGACY_REFRESH_CUTOFF', () => {
     const t = legacy.refresh();
     expectTokenError(() => verifyAccessToken(t), 'INVALID_TOKEN_TYPE');
-    const v = verifyRefreshToken(t);
+    const v = verifyRefreshToken(t, LEGACY_REFRESH_CUTOFF - 1);
     assert.equal(v.userId, USER_ID);
     assert.equal(v.legacy, true);
+    expectTokenError(() => verifyRefreshToken(t, LEGACY_REFRESH_CUTOFF), 'INVALID_TOKEN');
+    assert.equal(LEGACY_REFRESH_CUTOFF, Date.parse('2026-12-28T00:00:00Z'));
   });
 
   test('legacy TOTP challenge token is rejected everywhere', () => {
@@ -221,9 +222,11 @@ describe('token consumers', () => {
     assert.equal(req.user, fakeUser);
   });
 
-  test('auth middleware accepts a legacy access token (existing sessions)', async () => {
-    const { nextCalled } = await runAuth(legacy.access());
-    assert.equal(nextCalled, true);
+  test('auth middleware refuses a legacy access token with a refreshable 401 (L-05)', async () => {
+    const { res, nextCalled } = await runAuth(legacy.access());
+    assert.equal(nextCalled, false);
+    assert.equal(res.statusCode, 401);
+    assert.equal(res.body.code, 'INVALID_TOKEN');
   });
 
   for (const [name, make] of [
@@ -247,24 +250,29 @@ describe('token consumers', () => {
     assert.equal(res.body.code, 'TOKEN_EXPIRED');
   });
 
-  test('socket auth accepts access tokens and rejects refresh/TOTP tokens', () => {
-    const run = (token: unknown) => {
-      const socket = { handshake: { auth: { token } }, data: {} as { userId?: string } };
-      let error: Error | undefined;
-      socketAuth(socket, (e) => { error = e; });
-      return { socket, error };
-    };
-    const ok = run(signAccessToken(USER_ID));
-    assert.equal(ok.error, undefined);
-    assert.equal(ok.socket.data.userId, USER_ID);
-    assert.ok(run(legacy.access()).error === undefined);
-
-    for (const t of [signRefreshToken(USER_ID), signTotpChallengeToken(USER_ID), legacy.refresh(), legacy.totp()]) {
-      const r = run(t);
-      assert.ok(r.error, 'expected socket auth to reject token');
-      assert.equal(r.socket.data.userId, undefined);
+  test('socket auth accepts access tokens and rejects refresh/TOTP tokens', async () => {
+    // socketAuth also checks that the user exists and is active (L-02): stub the lookup.
+    const savedFindOne = (User as any).findOne;
+    (User as any).findOne = () => ({ select: () => ({ lean: async () => ({ isActive: true }) }) });
+    try {
+      const run = async (token: unknown) => {
+        const socket = { handshake: { auth: { token } }, data: {} as { userId?: string } };
+        let error: Error | undefined;
+        await socketAuth(socket, (e) => { error = e; });
+        return { socket, error };
+      };
+      const ok = await run(signAccessToken(USER_ID));
+      assert.equal(ok.error, undefined);
+      assert.equal(ok.socket.data.userId, USER_ID);
+      for (const t of [legacy.access(), signRefreshToken(USER_ID), signTotpChallengeToken(USER_ID), legacy.refresh(), legacy.totp()]) {
+        const r = await run(t);
+        assert.ok(r.error, 'expected socket auth to reject token');
+        assert.equal(r.socket.data.userId, undefined);
+      }
+      assert.ok((await run(undefined)).error);
+    } finally {
+      (User as any).findOne = savedFindOne;
     }
-    assert.ok(run(undefined).error);
   });
 
   async function runRefresh(refreshToken: unknown) {
@@ -303,12 +311,16 @@ describe('token consumers', () => {
     assert.equal(reused.statusCode, 401);
   });
 
-  test('refresh endpoint still accepts a stored legacy refresh token (existing sessions)', async () => {
+  test('refresh endpoint: a stored legacy refresh token works until LEGACY_REFRESH_CUTOFF, then is refused', async () => {
     const raw = legacy.refresh();
     storeRefresh(raw);
     const res = await runRefresh(raw);
-    assert.equal(res.statusCode, 200);
-    assert.equal(verifyAccessToken(res.body.token).legacy, false);
+    if (Date.now() < LEGACY_REFRESH_CUTOFF) {
+      assert.equal(res.statusCode, 200);
+      assert.equal(verifyAccessToken(res.body.token).legacy, false);
+    } else {
+      assert.equal(res.statusCode, 401);
+    }
   });
 
   test('refresh endpoint rejects a non-string token', async () => {

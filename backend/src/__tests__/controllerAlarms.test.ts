@@ -10,7 +10,6 @@ import assert from 'node:assert/strict';
 import crypto from 'crypto';
 import http from 'http';
 import express from 'express';
-import mongoose from 'mongoose';
 
 process.env.JWT_SECRET = crypto.randomBytes(64).toString('hex');
 delete process.env.CONTROLLER_COMMANDS_ENABLED;

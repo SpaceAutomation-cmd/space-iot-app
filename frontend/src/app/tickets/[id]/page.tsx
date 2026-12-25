@@ -16,7 +16,7 @@ import {
   User, Calendar, MapPin, Building2, Tag,
   Send, XCircle, RotateCcw, Check, Flag,
   Download, Paperclip, Info, Zap, AlertCircle,
-  StickyNote, UserCheck, RefreshCw
+  StickyNote, UserCheck
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
@@ -473,7 +473,7 @@ function DetailField({ label, value, icon: Icon }: { label: string; value?: stri
 export default function TicketDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
-  const { isAdminRole, isSuperAdmin, role } = useRole();
+  const { isAdminRole } = useRole();
 
   const [ticket, setTicket] = useState<TicketDetail | null>(null);
   const [loading, setLoading] = useState(true);

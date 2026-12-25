@@ -33,7 +33,7 @@ import { ControllerTelemetry } from '../models/ControllerTelemetry';
 import {
   ControllerCellular, ControllerChannels, ControllerIoConfig, ControllerLinkState, ControllerState, cellularFrom,
   COMMAND_TIMEOUT_MS, SNAPSHOT_PERSIST_INTERVAL_MS, HISTORY_MIN_CHANGE_GAP_MS,
-  commandTopic, computeLinkState, controllerRoom, detectReboot, genericStatusFor, isOfflineWill,
+  commandTopic, computeLinkState, controllerRoom, detectReboot, isOfflineWill,
   historySampleReason, observedValue, parseControllerTopic, parseTelemetry, stateChanged, effectiveIo,
   telemetryConfirmsCommand, validateCommand,
   PRESENCE_EMIT_MIN_GAP_MS, PRESENCE_LOG_MIN_GAP_MS, PRESENCE_LOOKUPS_PER_MINUTE, PRESENCE_PERSIST_MIN_GAP_MS,

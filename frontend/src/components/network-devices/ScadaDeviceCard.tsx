@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Cpu, Wifi, RotateCcw, ExternalLink, X, Loader2, AlertCircle, Eye, EyeOff } from 'lucide-react';
-import { CardShell, RSSIBar, KvRow, formatRelative } from './DeviceShared';
+import { CardShell, RSSIBar, KvRow } from './DeviceShared';
 import { API_ENDPOINTS } from '@/lib/config';
 import { apiFetch } from '@/lib/apiFetch';
 import { createAuthenticatedSocket } from '@/lib/socket';

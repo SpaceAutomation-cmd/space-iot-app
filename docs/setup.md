@@ -15,7 +15,7 @@ Before you begin, ensure you have the following installed:
 ## Step 1: Clone the Repository
 
 ```bash
-git clone https://github.com/ashwinhingve/space-iot-app.git
+git clone https://github.com/SpaceAutomation-cmd/space-iot-app.git
 cd space-iot-app
 ```
 

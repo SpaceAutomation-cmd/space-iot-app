@@ -9,7 +9,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 npm run dev        # Start with hot reload (nodemon + ts-node)
 npm run build      # Compile TypeScript → dist/
 npm run start      # Run compiled server (dist/server.js)
-npm run lint       # ESLint check
+npm run lint       # ESLint check (--max-warnings ratchet: lower it when you fix warnings, never raise it)
 ```
 
 ### Frontend (`cd frontend`)
@@ -18,10 +18,10 @@ npm run dev        # Dev server on port 4000
 npm run dev:turbo  # Dev server with Turbo mode
 npm run build      # Production build (fails on TS errors or ESLint errors)
 npm run start      # Production server on 0.0.0.0:4000
-npm run lint       # ESLint check
+npm run lint       # ESLint CLI (eslint src, .eslintrc.json), --max-warnings 0
 ```
 
-Tests: `npm test` in `backend` (node:test + ts-node, `src/__tests__/`, in-memory models via `helpers/memoryModel.ts`) and in `frontend` (`tests/*.test.mjs`). Frontend components can run without a DOM through `tests/helpers/componentHarness.mjs` + `hookRuntime.mjs` (real hooks and Redux store, stubbed fetch, `fakeSocket.mjs`). Firmware host tests (g++): `sh firmware/libraries/SpaceIoT/extras/host_tests/run_tests.sh`, `sh firmware/groundwater_glt500t/host_tests/run_tests.sh`, `sh esp32/host_tests/run_tests.sh`. CI (`.github/workflows/ci.yml`) also runs both builds, `node scripts/checkBuiltHtml.mjs` in `frontend` and the firmware host tests.
+Tests: `npm test` in `backend` (node:test + ts-node, `src/__tests__/`, in-memory models via `helpers/memoryModel.ts`) and in `frontend` (`tests/*.test.mjs`). Frontend components can run without a DOM through `tests/helpers/componentHarness.mjs` + `hookRuntime.mjs` (real hooks and Redux store, stubbed fetch, `fakeSocket.mjs`). Firmware host tests (g++): `sh firmware/libraries/SpaceIoT/extras/host_tests/run_tests.sh`, `sh firmware/groundwater_glt500t/host_tests/run_tests.sh`, `sh esp32/host_tests/run_tests.sh`. `docs/api-reference.md` carries a generated endpoint table: after changing a route run `node scripts/apiRoutes.cjs --write` in `backend` (`apiReference.test.ts` fails otherwise). CI (`.github/workflows/ci.yml`) also runs both builds, `node scripts/checkBuiltHtml.mjs` in `frontend` and the firmware host tests.
 
 ### Default ports
 - Frontend: `http://localhost:4000`
@@ -92,6 +92,10 @@ docs/       Architecture and deployment docs
 
    Never hand-build `Authorization: Bearer ${token}`; `tests/sessionAuth.test.mjs` fails if you do. Create sockets with `createAuthenticatedSocket()` from `lib/socket.ts`, which keeps `socket.auth` in step with refreshed tokens. `apiFetch` sends the token only to the API origin or this app's origin (`mayCarryAccessToken`).
 
+   Sign-in failures (unknown email, wrong password, Google-only account, temporary lock) all return the same 401 `LOGIN_FAILED_BODY`; the real reason goes to the audit log only. "Account disabled" (403) is shown only after the correct password. Role 403s return the generic `FORBIDDEN` body (details in the server log). Keep these indistinguishable.
+
+   `socketAuth` refuses sockets of deleted or disabled users, and every socket joins `user-sockets:{userId}`; call `disconnectUserSockets(io, userId)` (`middleware/socketAuth.ts`) whenever an account is disabled or deleted.
+
    The app CSP sets `script-src-attr 'none'`, so never use inline event-handler attributes or `javascript:` URLs in markup.
 
 **Socket hooks:** `useSocketTTN.ts`, `useConsoleSocket.ts` — connect to backend Socket.io rooms.
@@ -138,7 +142,7 @@ Page/module permission catalogue (`SUBPAGE_DEFINITIONS`, role defaults, labels, 
 
 - Backend: strict mode, path alias `@/*` → `src/*`, compiles to `dist/`. `module: nodenext` so ESM-only packages (aedes 1.x) load via `require(esm)`: Node ^20.19 or ^22.12.
 - Mongoose 9: schema middleware is promise-based (no `next` callback; throw to abort).
-- Frontend: `next/typescript` ESLint config — unused variables cause build errors
+- Frontend: ESLint `next/core-web-vitals` + `@typescript-eslint/no-unused-vars` as an error (prefix with `_` to keep an intentionally unused name) — unused variables fail lint and the build. Same rule in the backend.
 - `catch (err)` where `err` is unused must be written as `catch {` (no variable)
 - Both `next.config.js` options `ignoreDuringBuilds` are `false` — TS and ESLint errors fail the build
 
@@ -155,7 +159,8 @@ AWS_IOT_ENDPOINT, AWS_REGION           # if MQTT_MODE=aws
 AWS_IOT_CERT_PATH, AWS_IOT_KEY_PATH, AWS_IOT_CA_PATH
 MQTT_BROKER_URL, MQTT_USERNAME, MQTT_PASSWORD  # if MQTT_MODE=cloud
 GOOGLE_CLIENT_ID, AUTH_GOOGLE_SECRET
-ENCRYPTION_KEY                         # for WiFiConfig encryption
+WIFI_ENCRYPTION_KEY                    # 64-hex; WiFiConfig passwords + TTN API keys (gcm:v1 AES-GCM, utils/encryption.ts; legacy CBC values are re-encrypted at start-up)
+CANONICAL_HOSTS                        # optional host list for the FORCE_HTTPS redirect (otherwise the Host header is used only if well-formed)
 CONTROLLER_MQTT_SUBSCRIBE, CONTROLLER_COMMANDS_ENABLED  # 4G controllers ('true' to enable); reported as booleans by GET /api/health and /api/controllers
 GROUND_REQUIRE_REGISTERED_SITES        # drop unregistered Ground Monitoring sites (default true in production)
 REFRESH_COOKIE_SAMESITE, COOKIE_SECURE, REFRESH_REUSE_GRACE_MS  # refresh cookie
@@ -163,9 +168,11 @@ REDIS_URL                              # optional; unset = in-memory (local dev 
 GROUND_STATUS_SAVE_DEBOUNCE_MS          # min ms between status-triggered ground history writes (default 30000, 0 = off)
 GROUND_CALIBRATION_AUTO_RESTORE, GROUND_CALIBRATION_RESTORE_COOLDOWN_MS, GROUND_CALIBRATION_RESTORE_GRACE_MS  # push saved calibration back to controllers (auto-restore enabled by default in production only (`NODE_ENV=production`), disabled elsewhere unless set to 'true'; 300000, 600000)
 TOTP_ENCRYPTION_KEY                    # optional 64-hex key for 2FA secrets at rest (enc:v1 AES-GCM, utils/totpSecret.ts); unset = derived from WIFI_ENCRYPTION_KEY
-ACTIVITY_LOG_RETENTION_DAYS, CONTROLLER_COMMAND_RETENTION_DAYS, DEVICE_COMMAND_RETENTION_DAYS, ALARM_RETENTION_DAYS, GROUND_TELEMETRY_RETENTION_DAYS
+ACTIVITY_LOG_RETENTION_DAYS, CONTROLLER_COMMAND_RETENTION_DAYS, VALVE_COMMAND_RETENTION_DAYS, DEVICE_COMMAND_RETENTION_DAYS, ALARM_RETENTION_DAYS, GROUND_TELEMETRY_RETENTION_DAYS  # specs in utils/retention.ts (declareTtlIndex); see docs/device-data-retention.md
 BROKER_PROVISIONER, EMQX_API_URL, EMQX_API_KEY, EMQX_API_SECRET
 ```
+
+Owner-scoped inventory lists (`GET /api/devices`, `/api/network-devices`, `/api/ttn/applications`) return a plain array capped at 1000 per page (`ownerListParams`, `?page=&limit=`) with totals in `X-Total-Count` / `X-Page` / `X-Limit` (`setListHeaders`, `utils/queryParams.ts`). Use the same helpers for any new owner list.
 
 Ground Monitoring sites are owned per customer (`models/GroundSite.ts`, `services/groundSiteAccess.ts`): non-admins only see, join, command and report on their own sites.
 

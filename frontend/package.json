@@ -10,7 +10,7 @@
     "dev:turbo": "next dev --turbo -p 4000",
     "build": "next build",
     "start": "next start -H 0.0.0.0 -p 4000",
-    "lint": "next lint",
+    "lint": "eslint src --ext .js,.jsx,.ts,.tsx --max-warnings 0",
     "test": "node --test --disable-warning=MODULE_TYPELESS_PACKAGE_JSON \"tests/**/*.test.mjs\""
   },
   "dependencies": {

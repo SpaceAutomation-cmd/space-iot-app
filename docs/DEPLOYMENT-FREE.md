@@ -14,7 +14,7 @@ Deploy the entire Space IoT App stack for **$0/month** using free-tier services.
 
 ## Prerequisites
 
-- GitHub account (repo: `ashwinhingve/space-iot-app`)
+- GitHub account (repo: `SpaceAutomation-cmd/space-iot-app`)
 - Domain name with DNS access (e.g., `spaceautotech.com`)
 - Email address for SSL certificates
 
@@ -88,7 +88,7 @@ SSH into your VM and run the setup scripts:
 ssh ubuntu@<your-vm-public-ip>
 
 # Clone the repo
-git clone https://github.com/ashwinhingve/space-iot-app.git /var/www/iotspace
+git clone https://github.com/SpaceAutomation-cmd/space-iot-app.git /var/www/iotspace
 
 # Run VM setup
 cd /var/www/iotspace/deploy/oracle

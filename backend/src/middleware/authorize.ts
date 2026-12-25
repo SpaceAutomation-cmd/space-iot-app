@@ -39,12 +39,12 @@ export const authorize = (...roles: UserRole[]) => {
     }
 
     if (!allowed.includes(req.user.role)) {
+      // L-03: the client gets the code only; which roles a route needs stays server-side.
+      console.warn(`[authorize] 403 FORBIDDEN user=${String((req.user as any)._id ?? req.user.id ?? '?')} role=${req.user.role} needs=${allowed.join('|')} ${req.method} ${req.baseUrl ?? ''}${req.path ?? ''}`);
       return res.status(403).json({
         error: 'Insufficient permissions',
-        message: `This action requires one of the following roles: ${allowed.join(', ')}`,
+        message: 'You do not have permission to perform this action',
         code: 'FORBIDDEN',
-        requiredRoles: allowed,
-        currentRole: req.user.role
       });
     }
 

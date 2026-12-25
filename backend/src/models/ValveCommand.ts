@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { declareTtlIndex, RETENTION } from '../utils/retention';
 
 /**
  * Valve Command Interface
@@ -130,6 +131,8 @@ const valveCommandSchema = new mongoose.Schema({
 valveCommandSchema.index({ status: 1, expiresAt: 1 });
 valveCommandSchema.index({ manifoldId: 1, status: 1 });
 valveCommandSchema.index({ valveId: 1, createdAt: -1 });
+// Retention (audit L-09): VALVE_COMMAND_RETENTION_DAYS, default 180 days after creation, 0 = keep forever.
+declareTtlIndex(valveCommandSchema, RETENTION.valveCommand);
 
 /**
  * Static method: Get pending commands for a manifold

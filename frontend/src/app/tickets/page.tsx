@@ -390,7 +390,7 @@ type TabId = 'all' | 'mine' | WorkflowStage;
 
 export default function TicketsPage() {
   const router = useRouter();
-  const { role, hasPermission, isAdminRole, isSuperAdmin, canWrite } = useRole();
+  const { role, hasPermission, isAdminRole, canWrite } = useRole();
 
   const [tickets, setTickets] = useState<TicketSummary[]>([]);
   const [stats, setStats] = useState<TicketStats | null>(null);

@@ -23,7 +23,7 @@ import { signAccessToken } from '../utils/tokens';
 import { controllerService } from '../services/controllerService';
 import { verifySecret } from '../services/controllerCredentials';
 import { joinControllerRoom } from '../sockets/controllerSocket';
-import { memoryCollection, installStubs, seed, MemoryCollection } from './helpers/memoryModel';
+import { memoryCollection, installStubs, seed } from './helpers/memoryModel';
 import { regBody, TEST_PROJECT } from './helpers/registration';
 
 const users = memoryCollection();

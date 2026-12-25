@@ -1,6 +1,6 @@
 # ESP32 Device Code
 
-Arduino sketches for IoT Space ESP32 devices.
+Arduino sketches for SpaceIoT ESP32 devices.
 
 ## Files
 
@@ -59,3 +59,11 @@ Transport security (`spaceiot_secure_transport.h`):
 2. Select port: Tools > Port > (your COM port)
 3. Click Upload
 4. Open Serial Monitor (115200 baud) to verify
+
+## Host tests
+
+The transport policy and the sketches' authentication code have host tests (g++, no board needed):
+
+```bash
+sh esp32/host_tests/run_tests.sh
+```

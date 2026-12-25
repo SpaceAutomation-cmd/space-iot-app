@@ -2,7 +2,6 @@ import { Inter as FontSans } from 'next/font/google';
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import { Providers } from '@/components/Providers';
-import { LenisProvider } from '@/lib/smoothScroll';
 
 const fontSans = FontSans({
   subsets: ['latin'],

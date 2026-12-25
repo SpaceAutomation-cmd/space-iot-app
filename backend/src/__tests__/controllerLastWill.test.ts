@@ -33,7 +33,6 @@ let restores: Array<() => void> = [];
 let svc: ControllerService;
 let offset = 0;
 let emitted: Array<{ room: string; event: string; data: any }>;
-let device: any;
 const now = () => Date.now() + offset;
 const telemetry = () => JSON.stringify({ di: [0, 0, 0, 0], do: [0, 0, 0, 0], ai_v: [1.1, 2.2], ao_v: [0, 0], uptime_s: 100 + Math.floor(offset / 1000) });
 const send = (payload: string) => svc.handleMessage(stateTopic(ID), Buffer.from(payload));
@@ -47,7 +46,7 @@ beforeEach(async () => {
   restores = [installStubs(NetworkDevice, devices), installStubs(ControllerCommand, commands), installStubs(ControllerTelemetry, history)];
   offset = 0; emitted = [];
   process.env.CONTROLLER_COMMANDS_ENABLED = 'true';
-  device = await seed(devices, {
+  await seed(devices, {
     owner: OWNER, name: 'Bench', protocol: 'gsm', status: 'provisioning',
     controller: { controllerId: ID, model: 'io-4di4do-2ai2ao', credentialsIssuedAt: new Date(), rejectedTelemetryCount: 0 },
   });

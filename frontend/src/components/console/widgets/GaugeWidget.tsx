@@ -13,7 +13,6 @@ const R = 80;
 const CX = 100;
 const CY = 95;
 const SWEEP = Math.PI; // 180°
-const ARC_LEN = SWEEP * R;
 
 function polarToXY(cx: number, cy: number, r: number, angleRad: number) {
   return { x: cx + r * Math.cos(angleRad), y: cy + r * Math.sin(angleRad) };
@@ -48,7 +47,6 @@ export function GaugeWidget({ widget, liveValue }: Props) {
   const bgPath   = describeArc(CX, CY, R, startAngle, endAngle);
   const fgPath   = ratio > 0 ? describeArc(CX, CY, R, startAngle, activeEnd) : null;
 
-  const unit = widget.unit || liveValue && '';
   const displayUnit = widget.unit ?? widget.dataSource?.unit ?? '';
 
   return (

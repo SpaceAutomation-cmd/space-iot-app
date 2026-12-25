@@ -89,6 +89,6 @@ ttnApplicationSchema.methods.getApiKey = function (): string | null {
 
 // Index for faster queries
 ttnApplicationSchema.index({ owner: 1 });
-ttnApplicationSchema.index({ applicationId: 1 });
+// applicationId: unique index is declared on the field (duplicate .index() removed, L-07).
 
 export const TTNApplication = mongoose.model<ITTNApplication>('TTNApplication', ttnApplicationSchema);

@@ -114,15 +114,17 @@ after(async () => {
 });
 
 describe('authorize(): super_admin passes wherever admin does', () => {
-  test("authorize('admin') lets admin and super_admin through, refuses others and names both roles", () => {
+  test("authorize('admin') lets admin and super_admin through, refuses others without naming roles (L-03)", () => {
     const mw = authorize('admin');
     assert.equal(runAuthorize(mw, { role: 'super_admin', isActive: true }).passed, true);
     assert.equal(runAuthorize(mw, { role: 'admin', isActive: true }).passed, true);
     const refused = runAuthorize(mw, { role: 'operator', isActive: true });
     assert.equal(refused.passed, false);
     assert.equal(refused.status, 403);
-    assert.equal(refused.body.message, 'This action requires one of the following roles: admin, super_admin');
-    assert.deepEqual(refused.body.requiredRoles, ['admin', 'super_admin']);
+    assert.equal(refused.body.code, 'FORBIDDEN');
+    assert.equal(refused.body.message, 'You do not have permission to perform this action');
+    assert.equal(refused.body.requiredRoles, undefined, 'the RBAC layout is not disclosed');
+    assert.equal(refused.body.currentRole, undefined);
   });
 
   test('no other implication: admin is not super_admin, super_admin is not engineer; disabled accounts stay refused', () => {
@@ -184,7 +186,7 @@ describe('API: super_admin manages roles, teams and reads the activity log', () 
     const refused = await call('POST', '/api/roles', operator, { name: 'Nope', permissions: {} });
     assert.equal(refused.status, 403);
     assert.equal(refused.json.code, 'FORBIDDEN');
-    assert.deepEqual(refused.json.requiredRoles, ['admin', 'super_admin']);
+    assert.equal(refused.json.requiredRoles, undefined);
     assert.equal((await call('DELETE', '/api/roles/day_shift', operator)).status, 403);
     assert.equal((await call('DELETE', '/api/roles/day_shift', admin)).status, 200);
   });
