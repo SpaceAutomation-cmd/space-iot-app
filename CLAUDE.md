@@ -98,6 +98,8 @@ docs/       Architecture and deployment docs
 
    The app CSP sets `script-src-attr 'none'`, so never use inline event-handler attributes or `javascript:` URLs in markup.
 
+**Dashboard (`/dashboard`, Command Center):** `hooks/useCommandCenter.ts` loads each module only with its page/module permission; the pure model (module cards, health, attention list) is `lib/commandCenter.ts`. Use real data only: show unknown counts as — and empty modules as empty states (`tests/commandCenter.test.mjs`).
+
 **Socket hooks:** `useSocketTTN.ts`, `useConsoleSocket.ts` — connect to backend Socket.io rooms.
 
 **Key config file:** `src/lib/config.ts` — all API endpoint constants. Add new endpoints here.

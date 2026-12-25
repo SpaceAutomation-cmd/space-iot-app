@@ -15,22 +15,27 @@ const SEVERITY: Record<Severity, { icon: typeof Info; cls: string; label: string
 };
 const SHOWN = 12;
 
-/** Live activity: recent logged controller events + live room events (bounded, deduplicated upstream). */
-function ActivityFeedImpl({ items, names, loading, error }: {
+/**
+ * Live activity: recent logged controller events, live room events (connects, command ACKs and
+ * outcomes) and Groundwater site transitions (bounded, deduplicated upstream).
+ */
+function ActivityFeedImpl({ items, names, loading, error, subtitle = 'Controller events · live', empty = 'No controller activity yet.' }: {
   items: ActivityItem[];
   names: Map<string, string>;
   loading: boolean;
   error: string | null;
+  subtitle?: string;
+  empty?: string;
 }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const id = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(id); }, []);
   const shown = items.slice(0, SHOWN);
 
   return (
-    <Panel id="dash-activity" title="Activity" subtitle="Controller events · live">
+    <Panel id="dash-activity" title="Recent activity" subtitle={subtitle}>
       {error && <p className="text-xs text-red-700 dark:text-red-400 mb-2" role="alert">{error}</p>}
       {shown.length === 0 ? (
-        <p className="text-sm text-muted-foreground py-4 text-center">{loading ? 'Loading…' : 'No controller activity yet.'}</p>
+        <p className="text-sm text-muted-foreground py-4 text-center">{loading ? 'Loading…' : empty}</p>
       ) : (
         <ol className="space-y-3" aria-live="polite" aria-relevant="additions">
           {shown.map((a) => {
@@ -43,7 +48,8 @@ function ActivityFeedImpl({ items, names, loading, error }: {
                 <div className="min-w-0 flex-1">
                   <p className="leading-snug"><span className="sr-only">{s.label}: </span>{a.title}</p>
                   <p className="text-xs text-muted-foreground break-words">
-                    {name ? <Link href={`/scada/controllers/${encodeURIComponent(a.deviceId)}`} className="hover:underline">{name}</Link> : 'Controller'}
+                    {a.subject && a.href ? <Link href={a.href} className="hover:underline">{a.subject}</Link>
+                      : name ? <Link href={`/scada/controllers/${encodeURIComponent(a.deviceId)}`} className="hover:underline">{name}</Link> : 'Controller'}
                     {a.detail && <> · {a.detail}</>}
                   </p>
                 </div>

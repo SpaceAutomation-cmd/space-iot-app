@@ -125,6 +125,9 @@ export interface ActivityItem {
   title: string;
   detail: string | null;
   source: 'log' | 'live';
+  /** Non-controller items (e.g. Groundwater sites): display name and link (controllers use deviceId). */
+  subject?: string;
+  href?: string;
 }
 
 const humanize = (code: string) => code.replace(/_/g, ' ').toLowerCase();

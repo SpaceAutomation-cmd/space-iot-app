@@ -192,7 +192,7 @@ describe('alarm UI role gating', () => {
     assert.match(page, /const canAckAlarms = canAcknowledgeAlarms\(role\)/);
     assert.match(page, /canAcknowledge=\{canAckAlarms\}/);
     assert.match(page, /canConfigureAlarms=\{canEditAlarms\}/);
-    const dash = src('../src/components/dashboard/DashboardLiveSection.tsx');
-    assert.match(dash, /canAcknowledge=\{canAcknowledgeAlarms\(role\)\}/);
+    const dash = src('../src/components/dashboard/CommandCenter.tsx');
+    assert.match(dash, /canAcknowledge=\{canAcknowledgeAlarms\(cc\.role\)\}/);
   });
 });

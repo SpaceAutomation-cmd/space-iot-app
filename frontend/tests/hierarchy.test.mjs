@@ -107,9 +107,12 @@ describe('cascading Project → Plant → Site filter', () => {
     const registry = src('../src/app/scada/controllers/page.tsx');
     assert.match(registry, /allEntries\.filter\(\(e\) => matchesScope\(e\.device\.controller\?\.registration, scope\)\)/);
     assert.match(registry, /<HierarchyScopeFilter \/>/);
-    const dash = src('../src/components/dashboard/DashboardLiveSection.tsx');
-    assert.match(dash, /allRows\.filter\(\(r\) => matchesScope\(r, scope\)\)/);
-    assert.match(dash, /alarms\.items\.filter\(\(a\) => allowed\.has\(a\.deviceId\)\)/);
+    // Command Center: controllers and wells come scoped from useAssetOverview; alarms and activity follow them.
+    assert.match(src('../src/hooks/useAssetOverview.ts'), /allControllers\.filter\(\(c\) => controllerInScope\(c, scope\)\)/);
+    const dash = src('../src/components/dashboard/CommandCenter.tsx');
+    assert.match(dash, /overview\.alarms\.items\.filter\(\(a\) => allowed\.has\(a\.deviceId\)\)/);
+    assert.match(dash, /cc\.activity\.items\.filter\(\(a\) => allowed\.has\(a\.deviceId\)\)/);
+    assert.match(dash, /<HierarchyScopeFilter \/>/);
     assert.ok(!/projectsOf/.test(dash), 'free-text project dropdown replaced');
   });
 });

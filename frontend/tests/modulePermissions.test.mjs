@@ -282,10 +282,15 @@ describe('every SCADA screen is behind its module', () => {
     assert.match(detail, /\{canExport && \(/);
     const dashboard = src('../src/app/dashboard/page.tsx');
     assert.match(dashboard, /const canControllers = canAccessModule\('scada\.controllers'\)/);
-    assert.match(dashboard, /\.\.\.\(canControllers \? \[dispatch\(fetchControllers\(\)\)/);
     assert.match(dashboard, /\{canControllers && <ControllerLiveBridge \/>\}/);
-    assert.match(dashboard, /controllersEnabled: canControllers/);
-    assert.match(src('../src/components/dashboard/DashboardLiveSection.tsx'), /const scada = inputs\.controllersEnabled;/);
+    const overview = src('../src/hooks/useAssetOverview.ts');
+    assert.match(overview, /const canControllers = canAccessModule\('scada\.controllers'\);/);
+    assert.match(overview, /if \(!canControllers\) return;\n\s+dispatch\(fetchControllers\(\)\);/);
+    const hook = src('../src/hooks/useCommandCenter.ts');
+    assert.match(hook, /\.\.\.\(canControllers \? \[dispatch\(fetchControllerActivity\(\)\), dispatch\(fetchHierarchyTree\(\)\)\] : \[\]\)/);
+    const cc = src('../src/components/dashboard/CommandCenter.tsx');
+    assert.match(cc, /if \(access\.canControllers\) \{\n\s+out\.push\(controllerSummary\(/);
+    assert.match(cc, /\{access\.canControllers && \(\n\s+<div id="dash-controller-alarms">/);
     assert.match(src('../src/components/controllers/RegisterControllerModal.tsx'), /canManageHierarchy\(role\) && canAccessModule\('scada\.hierarchy'\) \? <Link href="\/scada\/hierarchy"/);
     assert.match(src('../src/components/hierarchy/HierarchyManager.tsx'), /canAccessModule\('scada\.controllers'\) \? \(/);
   });

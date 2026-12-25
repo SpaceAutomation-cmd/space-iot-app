@@ -7,7 +7,7 @@
  * (useGroundOverview). Each source loads only when the user has its module; the backend enforces
  * page, module and per-customer site ownership on every request and socket join.
  */
-import { useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import type { AppDispatch, RootState } from '@/store/store';
 import { fetchControllerAlarms, fetchControllers } from '@/store/slices/controllerSlice';
@@ -63,15 +63,27 @@ export function useAssetOverview() {
     canGround && ground.error ? `Groundwater sites: ${ground.error}` : null,
   ].filter((e): e is string => !!e);
 
-  const retry = () => {
+  // Stable across renders: callers (the Command Center's loadAll) list it as an effect dependency.
+  const { reload: reloadGround } = ground;
+  const retry = useCallback(() => {
     if (canControllers) { dispatch(fetchControllers()); dispatch(fetchControllerAlarms()); }
-    if (canGround) ground.reload();
-  };
+    if (canGround) reloadGround();
+  }, [canControllers, canGround, dispatch, reloadGround]);
 
   return {
     canControllers, canGround, tree, scope,
     controllers: scopedControllers, grounds: scopedGround,
     loading, errors, retry, lastUpdate,
     groundLinked: ground.connected,
+    groundBroker: ground.broker,
+    groundTruncated: ground.truncated,
+    /** Unscoped controller list loaded (the scope filter may still leave none). */
+    controllersLoaded: controllers.loaded,
+    groundLoaded: ground.sites !== null,
+    controllerError: canControllers && controllers.error ? controllers.error.message : null,
+    groundError: canGround ? ground.error : null,
+    alarms: controllers.alarms,
+    brokerConnected: controllers.brokerConnected,
+    entryCount: controllers.entries.length,
   };
 }

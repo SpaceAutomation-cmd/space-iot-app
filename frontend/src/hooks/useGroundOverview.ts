@@ -5,7 +5,9 @@
  *  - the caller's registered sites from GET /api/ground-monitoring/sites (owner-scoped by the
  *    backend; admins see all), with coordinates, hierarchy links and the latest cached reading;
  *  - live updates through ONE socket and the backend's `joinGroundOverview` (rooms of every
- *    registered, enabled site the user may see), re-joined on every reconnect. No polling.
+ *    registered, enabled site the user may see), re-joined on every reconnect. No polling;
+ *  - the Groundwater broker state (join ack + `groundBroker` events of the broker room the overview
+ *    join adds), for the Command Center's service status.
  * Unmount leaves the overview, removes the listeners and disconnects. Nothing is ever sent to a site.
  */
 import { useCallback, useEffect, useState } from 'react';
@@ -16,7 +18,18 @@ import { applyGroundEvent, GroundLive } from '@/lib/assetOverview';
 /** Live events are applied in batches at most this often (latest values win; nothing is dropped). */
 export const GROUND_OVERVIEW_FLUSH_MS = 300;
 
-type OverviewAck = { ok: true; sites?: unknown } | { ok: false; error?: string };
+type OverviewAck = { ok: true; sites?: unknown; broker?: unknown; truncated?: unknown } | { ok: false; error?: string };
+
+export interface GroundBrokerState { configured: boolean; connected: boolean; state: string }
+
+/** Broker payload → booleans + a short state word (anything else is dropped). */
+export function parseGroundBroker(b: unknown): GroundBrokerState | null {
+  if (!b || typeof b !== 'object') return null;
+  const r = b as Record<string, unknown>;
+  if (typeof r.configured !== 'boolean' || typeof r.connected !== 'boolean') return null;
+  const state = typeof r.state === 'string' && /^[a-z_]{1,24}$/.test(r.state) ? r.state : r.connected ? 'connected' : 'disconnected';
+  return { configured: r.configured, connected: r.connected, state };
+}
 
 /** Join ack snapshots → live map entries (malformed entries ignored). */
 export function liveFromOverview(sites: unknown): Map<string, GroundLive> {
@@ -43,6 +56,10 @@ export interface GroundOverviewState {
   live: Map<string, GroundLive>;
   connected: boolean;
   lastEventAt: number | null;
+  /** Groundwater broker as the backend reports it (null until the first join answer). */
+  broker: GroundBrokerState | null;
+  /** The backend capped the live overview (more sites than it streams). */
+  truncated: boolean;
   reload: () => void;
 }
 
@@ -53,6 +70,8 @@ export function useGroundOverview(enabled: boolean): GroundOverviewState {
   const [live, setLive] = useState<Map<string, GroundLive>>(() => new Map());
   const [connected, setConnected] = useState(false);
   const [lastEventAt, setLastEventAt] = useState<number | null>(null);
+  const [broker, setBroker] = useState<GroundBrokerState | null>(null);
+  const [truncated, setTruncated] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const reload = useCallback(() => setReloadKey((k) => k + 1), []);
 
@@ -74,6 +93,9 @@ export function useGroundOverview(enabled: boolean): GroundOverviewState {
     const join = () => {
       socket.emit('joinGroundOverview', (r: OverviewAck) => {
         if (!r || r.ok !== true) return;
+        const b = parseGroundBroker(r.broker);
+        if (b) setBroker(b);
+        setTruncated(r.truncated === true);
         const snaps = liveFromOverview(r.sites);
         setLive((prev) => {
           const next = new Map(prev);
@@ -113,10 +135,12 @@ export function useGroundOverview(enabled: boolean): GroundOverviewState {
     const onDisconnect = () => setConnected(false);
     const onTelemetry = onEvent('telemetry');
     const onStatus = onEvent('status');
+    const onBroker = (data: unknown) => { const b = parseGroundBroker(data); if (b) setBroker(b); };
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
     socket.on('groundTelemetry', onTelemetry);
     socket.on('groundStatus', onStatus);
+    socket.on('groundBroker', onBroker);
     return () => {
       if (flushTimer) clearTimeout(flushTimer);
       queue = [];
@@ -125,9 +149,10 @@ export function useGroundOverview(enabled: boolean): GroundOverviewState {
       socket.off('disconnect', onDisconnect);
       socket.off('groundTelemetry', onTelemetry);
       socket.off('groundStatus', onStatus);
+      socket.off('groundBroker', onBroker);
       socket.disconnect();
     };
   }, [enabled]);
 
-  return { sites, loading, error, live, connected, lastEventAt, reload };
+  return { sites, loading, error, live, connected, lastEventAt, broker, truncated, reload };
 }
