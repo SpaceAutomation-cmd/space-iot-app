@@ -18,12 +18,17 @@
  * GET /api/ground-monitoring/status, POST /api/ground-monitoring/command (AIR_CAL / WIRE / CASING /
  * CORRECTION) and the GLT500T site calibration API. Tokens and broker credentials never enter the iframe.
  *
+ * Reload: the bridge keeps the selected site and the last known reading / status / calibration in this
+ * app's storage (lib/groundRestoreStore.ts, per signed-in user) and hands them to the dashboard in its
+ * first hello, so a refresh repaints the last state at once and live data then takes over.
+ *
  * "Manage Sites" (engineer / admin / super_admin) opens the site registry dialog
  * (components/ground-monitoring). After a change the dashboard is reloaded (same sandbox) so it
  * re-reads its site list.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Socket } from 'socket.io-client';
+import { useSelector } from 'react-redux';
 import { Droplets, Loader2, Maximize2 } from 'lucide-react';
 import { MainLayout } from '@/components/MainLayout';
 import { RoleGuard } from '@/components/RoleGuard';
@@ -31,7 +36,11 @@ import { useRole } from '@/hooks/useRole';
 import { apiFetch } from '@/lib/apiFetch';
 import { API_ENDPOINTS } from '@/lib/config';
 import { createAuthenticatedSocket } from '@/lib/socket';
-import { canCalibrateGroundSite, createGroundMonitoringBridge, joinWithTimeout, JoinResult } from '@/lib/groundCalibrationBridge';
+import type { RootState } from '@/store/store';
+import {
+  canCalibrateGroundSite, createGroundMonitoringBridge, joinWithTimeout, JoinResult,
+} from '@/lib/groundCalibrationBridge';
+import { browserGroundRestoreStore } from '@/lib/groundRestoreStore';
 import { ManageGroundSitesButton } from '@/components/ground-monitoring/ManageGroundSitesButton';
 
 const GROUND_MONITORING_SRC = '/ground-monitoring/index.html';
@@ -51,6 +60,10 @@ function GroundMonitoringView() {
   /** Ground Monitoring Calibration permission (lib/groundCalibrationBridge.ts), read by the bridge on every hello. */
   const calibrateRef = useRef(false);
   calibrateRef.current = canCalibrateGroundSite(access);
+  /** The signed-in user the restore state belongs to (read lazily by the store). */
+  const userId = useSelector((state: RootState) => state.auth.user?._id ?? null);
+  const userIdRef = useRef<string | null>(userId);
+  userIdRef.current = userId;
 
   const bridge = useMemo(() => createGroundMonitoringBridge({
     getFrameWindow: () => frameRef.current?.contentWindow ?? null,
@@ -74,6 +87,7 @@ function GroundMonitoringView() {
       },
       leave: () => { socketRef.current?.emit('leaveGroundSite'); },
     },
+    store: browserGroundRestoreStore(() => userIdRef.current),
   }), []);
 
   useEffect(() => {
@@ -82,8 +96,14 @@ function GroundMonitoringView() {
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => bridge.onMessage(event);
+    // A refresh unloads the page before the bridge's delayed save: write the last view now.
+    const onPageHide = () => bridge.flush();
     window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      window.removeEventListener('pagehide', onPageHide);
+    };
   }, [bridge]);
 
   useEffect(() => {

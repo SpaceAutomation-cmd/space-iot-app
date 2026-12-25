@@ -12,6 +12,13 @@
  * Pushed to the dashboard ('live' messages): telemetry / status / ack of the watched site, broker state,
  * the socket link state, and a fresh snapshot after the socket reconnects.
  *
+ * Restore after a reload: the bridge keeps the last known view (selected site, site list, broker state,
+ * last reading / status, calibration) in this app's own storage (lib/groundRestoreStore.ts, tied to the
+ * signed-in user) and hands it to the
+ * dashboard in `hello` as `restore`, so the page paints the last state at once instead of "No site
+ * selected" / "Checking" / "Waiting for telemetry" while the API and socket round trips run. Live data
+ * then replaces it. The dashboard itself still has no storage of the app's origin and no network.
+ *
  * Channel rules:
  *  - accept only messages whose source is the dashboard iframe's window and whose origin is the opaque
  *    sandbox origin ('null'); every message must match the schema below exactly;
@@ -86,7 +93,7 @@ export interface BridgeRequest {
 }
 export type BridgeInbound = { type: 'ready' } | BridgeRequest;
 
-const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+export const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
 
 export function validSiteKey(v: unknown): v is string {
@@ -238,7 +245,14 @@ export function filterBroker(b: unknown) {
 export const GROUND_STATUS_REASONS = ['telemetry', 'status', 'lwt', 'stale_timeout', 'no_data'] as const;
 const statusReason = (v: unknown) => ((GROUND_STATUS_REASONS as readonly unknown[]).includes(v) ? (v as string) : null);
 
-function filterSnapshot(s: unknown) {
+export interface SnapshotView {
+  telemetry: Record<string, number | string> | null;
+  telemetryAt: string | null;
+  status: 'online' | 'offline' | null;
+  statusAt: string | null;
+  statusReason: string | null;
+}
+function filterSnapshot(s: unknown): Partial<SnapshotView> {
   if (!isPlainObject(s)) return {};
   return {
     telemetry: s.telemetry ? filterTelemetry(s.telemetry) : null,
@@ -291,6 +305,85 @@ export interface LiveLink {
 interface MessageLike { source: unknown; origin: string; data: unknown }
 interface FrameWindow { postMessage: (message: unknown, targetOrigin: string) => void }
 
+// ─── Restore after reload ────────────────────────────────────────────────────
+
+/** Calibration of the selected site as the dashboard's calApply() reads it. */
+export interface RestoredCalibration {
+  siteKey: string;
+  persisted: boolean;
+  calibration: Record<string, number | string | boolean | null>;
+  dimsSaved: boolean;
+  canEdit?: boolean;
+}
+export interface RestoredSite { siteTopic: string; siteId?: string; status?: 'online' | 'offline' }
+/** The last known view of the dashboard, handed over in `hello` after a reload. */
+export interface GroundRestoreState {
+  siteTopic: string;
+  sites: RestoredSite[];
+  broker: ReturnType<typeof filterBroker>;
+  snapshot: Partial<SnapshotView> | null;
+  calibration: RestoredCalibration | null;
+  /** ISO time the state was last written. */
+  savedAt: string | null;
+}
+
+/** Last known readings older than this are not restored (the site still is). */
+export const RESTORE_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+const MAX_RESTORED_SITES = 200;
+const MAX_CALIBRATION_FIELDS = 40;
+const SAVE_DELAY_MS = 1000;
+
+function sanitizeSites(v: unknown): RestoredSite[] {
+  if (!Array.isArray(v)) return [];
+  const out: RestoredSite[] = [];
+  for (const s of v.slice(0, MAX_RESTORED_SITES)) {
+    if (!isPlainObject(s) || !validSiteKey(s.siteTopic)) continue;
+    const site: RestoredSite = { siteTopic: s.siteTopic };
+    const id = shortText(s.siteId, 64);
+    if (id) site.siteId = id;
+    if (s.status === 'online' || s.status === 'offline') site.status = s.status;
+    out.push(site);
+  }
+  return out;
+}
+
+function sanitizeCalibration(v: unknown, siteTopic: string): RestoredCalibration | null {
+  if (!isPlainObject(v) || v.siteKey !== siteTopic || !isPlainObject(v.calibration)) return null;
+  const calibration: RestoredCalibration['calibration'] = {};
+  for (const [k, value] of Object.entries(v.calibration).slice(0, MAX_CALIBRATION_FIELDS)) {
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(k)) continue;
+    if (value === null || typeof value === 'boolean' || finite(value) !== undefined) calibration[k] = value as number | boolean | null;
+    else if (shortText(value, 200) !== undefined) calibration[k] = value as string;
+  }
+  const out: RestoredCalibration = { siteKey: siteTopic, persisted: v.persisted === true, calibration, dimsSaved: v.dimsSaved === true };
+  if (typeof v.canEdit === 'boolean') out.canEdit = v.canEdit;
+  return out;
+}
+
+/**
+ * A stored restore state → the fields the dashboard may see, or null. Readings and calibration older
+ * than RESTORE_MAX_AGE_MS (or with no saved time) are dropped; the selected site alone is kept.
+ */
+export function sanitizeRestoreState(v: unknown, now = Date.now()): GroundRestoreState | null {
+  if (!isPlainObject(v) || !validSiteKey(v.siteTopic)) return null;
+  const siteTopic = v.siteTopic;
+  const savedAt = shortText(v.savedAt, 40) ?? null;
+  const at = savedAt ? Date.parse(savedAt) : NaN;
+  const recent = Number.isFinite(at) && now - at <= RESTORE_MAX_AGE_MS && at <= now + 60_000;
+  return {
+    siteTopic,
+    sites: sanitizeSites(v.sites),
+    broker: recent && v.broker ? filterBroker(v.broker) : null,
+    snapshot: recent && v.snapshot ? filterSnapshot(v.snapshot) : null,
+    calibration: recent ? sanitizeCalibration(v.calibration, siteTopic) : null,
+    savedAt: recent ? savedAt : null,
+  };
+}
+
+export interface RestoreStore {
+  load: () => unknown;
+  save: (state: GroundRestoreState) => void;
+}
 export interface BridgeDeps {
   /** The dashboard iframe's contentWindow (null before it loads). */
   getFrameWindow: () => FrameWindow | null;
@@ -301,6 +394,10 @@ export interface BridgeDeps {
   canCommand?: () => boolean;
   /** Socket.IO site rooms (omit: `watch` answers LIVE_UNAVAILABLE). */
   live?: LiveLink;
+  /** Where the last known view is kept across reloads (omit: nothing is restored). */
+  store?: RestoreStore;
+  /** Clock (tests). */
+  now?: () => number;
 }
 
 /** Join with a timeout (a socket that is down never answers). */
@@ -337,14 +434,69 @@ export function createGroundMonitoringBridge(deps: BridgeDeps) {
   let inFlight = 0;
   let watched: string | null = null;
   let link: boolean | null = null;
+  const now = deps.now ?? Date.now;
   const post = (message: Record<string, unknown>) => {
     const frame = deps.getFrameWindow();
     if (frame) frame.postMessage({ channel: BRIDGE_CHANNEL, v: BRIDGE_VERSION, ...message }, '*');
   };
+
+  // ── Last known view (restored in `hello` after a reload) ──
+  // Read on first use (the first hello), not at creation: the page may still be rendering on the
+  // server, or the signed-in user not loaded yet.
+  let restore: GroundRestoreState | null = null;
+  let restoreLoaded = false;
+  const loadRestore = () => {
+    if (restoreLoaded) return;
+    restoreLoaded = true;
+    try { restore = sanitizeRestoreState(deps.store?.load(), now()); } catch { restore = null; }
+  };
+  let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  let dirty = false;
+  const flush = () => {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    if (!dirty || !restore || !deps.store) return;
+    dirty = false;
+    try { deps.store.save({ ...restore, savedAt: new Date(now()).toISOString() }); } catch { /* best effort */ }
+  };
+  const remember = (change: (r: GroundRestoreState) => void, siteTopic?: string) => {
+    if (!deps.store) return;
+    loadRestore();
+    if (siteTopic && (!restore || restore.siteTopic !== siteTopic)) {
+      restore = { siteTopic, sites: restore?.sites ?? [], broker: restore?.broker ?? null, snapshot: null, calibration: null, savedAt: null };
+    }
+    if (!restore) return;
+    change(restore);
+    dirty = true;
+    if (!saveTimer) saveTimer = setTimeout(flush, SAVE_DELAY_MS);
+  };
+  const snap = (r: GroundRestoreState): Partial<SnapshotView> => (r.snapshot ??= {});
+
   const hello = () => {
-    post({ type: 'hello', canEdit: !!deps.canEdit(), canCommand: !!deps.canCommand?.() });
+    loadRestore();
+    const msg: Record<string, unknown> = { type: 'hello', canEdit: !!deps.canEdit(), canCommand: !!deps.canCommand?.() };
+    if (restore) msg.restore = restore;
+    post(msg);
     if (link !== null) post({ type: 'live', event: 'link', data: { connected: link } });
   };
+
+  /** Successful API replies the dashboard will need again after a reload. */
+  function rememberReply(req: BridgeRequest, data: Record<string, unknown>) {
+    if (req.action === 'status' && req.siteKey === undefined) {
+      remember((r) => {
+        if (Array.isArray(data.sites)) r.sites = sanitizeSites(data.sites);
+        if (data.broker) r.broker = filterBroker(data.broker);
+      });
+    } else if (['load', 'save', 'airCal', 'restore'].includes(req.action) && req.siteKey && restore?.siteTopic === req.siteKey && isPlainObject(data.calibration)) {
+      remember((r) => {
+        const prevSaved = r.calibration?.dimsSaved === true;
+        const history = Array.isArray(data.history) ? data.history : [];
+        r.calibration = sanitizeCalibration({
+          siteKey: req.siteKey, persisted: data.persisted, calibration: data.calibration, canEdit: data.canEdit,
+          dimsSaved: req.action === 'save' || prevSaved || history.some((h) => isPlainObject(h) && h.action === 'save'),
+        }, r.siteTopic);
+      });
+    }
+  }
   const reply = (req: BridgeRequest, ok: boolean, status: number, data: Record<string, unknown>) =>
     post({ type: 'response', requestId: req.requestId, action: req.action, ok, status, data });
 
@@ -356,10 +508,29 @@ export function createGroundMonitoringBridge(deps: BridgeDeps) {
   async function watch(req: BridgeRequest) {
     if (!deps.live) return reply(req, false, 503, { code: 'LIVE_UNAVAILABLE', error: 'Live data is not available.' });
     const topic = req.siteKey!;
+    // The dashboard's selected site (before the join answers, so its calibration load is kept too).
+    remember(() => undefined, topic);
     const r = await deps.live.join(topic);
-    if (!r.ok) return reply(req, false, r.error === 'forbidden' ? 403 : r.error === 'not_found' ? 404 : r.error === 'invalid_topic' ? 400 : 503, { code: r.error.toUpperCase(), error: JOIN_ERRORS[r.error] ?? 'Live data could not be opened.' });
+    if (!r.ok) {
+      // Socket not up yet (typical right after a reload): keep the site so the join runs on connect
+      // (onLinkChange) and its snapshot is pushed then. Refusals end the watch.
+      if (r.error === 'not_connected' || r.error === 'timeout') watched = topic;
+      else if (watched === topic) watched = null;
+      return reply(req, false, r.error === 'forbidden' ? 403 : r.error === 'not_found' ? 404 : r.error === 'invalid_topic' ? 400 : 503, { code: r.error.toUpperCase(), error: JOIN_ERRORS[r.error] ?? 'Live data could not be opened.' });
+    }
     watched = r.siteTopic;
-    reply(req, true, 200, joinView(r)!);
+    const view = joinView(r)!;
+    rememberSnapshot(view);
+    reply(req, true, 200, view);
+  }
+
+  function rememberSnapshot(view: { siteTopic: string; snapshot: Partial<SnapshotView>; broker: ReturnType<typeof filterBroker> }) {
+    remember((r) => {
+      // A snapshot without a reading (e.g. after a backend restart) keeps the last one we had.
+      const prev = r.snapshot ?? {};
+      r.snapshot = { ...prev, ...Object.fromEntries(Object.entries(view.snapshot).filter(([, v]) => v !== null)) };
+      if (view.broker) r.broker = view.broker;
+    }, view.siteTopic);
   }
 
   async function run(req: BridgeRequest) {
@@ -396,7 +567,10 @@ export function createGroundMonitoringBridge(deps: BridgeDeps) {
       reply(req, false, 0, { code: 'NETWORK_ERROR', error: 'The SpaceIoT API could not be reached.' });
       return;
     }
-    reply(req, status >= 200 && status < 300, status, filterResponseBody(body));
+    const data = filterResponseBody(body);
+    const ok = status >= 200 && status < 300;
+    if (ok) rememberReply(req, data);
+    reply(req, ok, status, data);
   }
 
   function onMessage(event: MessageLike) {
@@ -418,6 +592,22 @@ export function createGroundMonitoringBridge(deps: BridgeDeps) {
     const data = filterLiveEvent(event, payload);
     if (!data) return;
     if (event !== 'broker' && data.siteTopic !== watched) return;
+    if (event === 'broker') remember((r) => { r.broker = data as ReturnType<typeof filterBroker>; });
+    else if (event === 'telemetry') {
+      remember((r) => {
+        const s = snap(r);
+        s.telemetry = data.telemetry as Record<string, number | string>;
+        // Same rule as the dashboard: only a fresh (non-retained) packet is a live reading.
+        if (data.retained !== true) s.telemetryAt = new Date(now()).toISOString();
+      }, data.siteTopic as string);
+    } else if (event === 'status') {
+      remember((r) => {
+        const s = snap(r);
+        s.status = data.status as 'online' | 'offline';
+        s.statusAt = new Date(now()).toISOString();
+        s.statusReason = (data.reason as string | null) ?? null;
+      }, data.siteTopic as string);
+    }
     post({ type: 'live', event, data });
   }
 
@@ -428,18 +618,31 @@ export function createGroundMonitoringBridge(deps: BridgeDeps) {
     if (connected && watched && deps.live) {
       const topic = watched;
       void deps.live.join(topic).then((r) => {
-        const view = joinView(r);
-        if (view && watched === topic) post({ type: 'live', event: 'snapshot', data: view });
+        if (watched !== topic) return;
+        if (!r.ok) {
+          if (r.error !== 'not_connected' && r.error !== 'timeout') watched = null;
+          return;
+        }
+        const view = joinView(r)!;
+        rememberSnapshot(view);
+        post({ type: 'live', event: 'snapshot', data: view });
       });
     }
   }
 
   function dispose() {
+    flush();
     if (watched && deps.live) deps.live.leave();
     watched = null;
   }
 
-  return { onMessage, hello, pushLive, onLinkChange, dispose, get watchedTopic() { return watched; } };
+  return {
+    onMessage, hello, pushLive, onLinkChange, dispose,
+    /** Write the last known view now (call on pagehide; otherwise it is written within a second). */
+    flush,
+    get watchedTopic() { return watched; },
+    get restoreState() { loadRestore(); return restore; },
+  };
 }
 
 /** The original name, kept for existing callers and tests. */
