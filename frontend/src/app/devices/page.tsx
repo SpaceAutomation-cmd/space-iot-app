@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -31,6 +31,7 @@ import {
   createTTNDevice,
   updateTTNGateway,
   deleteTTNGateway,
+  deleteTTNDevice,
   clearError,
   clearSuccess,
   TTNApplication,
@@ -45,15 +46,24 @@ import { AddDeviceModal } from '@/components/network-devices/AddDeviceModal';
 import { LoRaWANCard } from '@/components/network-devices/LoRaWANCard';
 import { useSocketTTN } from '@/hooks/useSocketTTN';
 import { useRole } from '@/hooks/useRole';
+import { ControllerDeviceSection } from '@/components/network-devices/ControllerDeviceSection';
+import { ConfirmDeleteDialog, RegisterDeviceDialog, type DeleteRequest } from '@/components/network-devices/HubDialogs';
+import { RegisterControllerModal } from '@/components/controllers/RegisterControllerModal';
+import { GroundSitesManagerDialog } from '@/components/ground-monitoring/GroundSitesManagerDialog';
+import { canCalibrateGroundSite } from '@/lib/groundCalibrationBridge';
+import { deleteControllerApi } from '@/lib/controllerRegistryApi';
+import { apiErrorMessage, deletePolicy, isControllerDevice, registrationOptions, type RegisterKind } from '@/lib/deviceHub';
 
 // ─── Stats / Tab config ────────────────────────────────────────────────────────
 
+type DevicesTab = NetworkProtocol | 'esp32' | 'controllers';
+
 const STAT_META: {
-  key: 'lorawan' | 'wifi' | 'bluetooth' | 'gsm' | 'esp32';
+  key: 'lorawan' | 'wifi' | 'bluetooth' | 'gsm' | 'esp32' | 'controllers';
   label: string;
   icon: React.ReactNode;
   color: string;
-  protocol: NetworkProtocol | 'esp32';
+  protocol: DevicesTab;
   accentBg: string;
   accentRing: string;
 }[] = [
@@ -62,6 +72,7 @@ const STAT_META: {
   { key: 'bluetooth', label: 'Bluetooth', icon: <Bluetooth className="w-4 h-4" />, color: 'text-blue-500', protocol: 'bluetooth', accentBg: 'from-blue-500/20 to-indigo-500/10', accentRing: 'ring-blue-500/30' },
   { key: 'gsm', label: 'GSM', icon: <Signal className="w-4 h-4" />, color: 'text-emerald-500', protocol: 'gsm', accentBg: 'from-emerald-500/20 to-teal-500/10', accentRing: 'ring-emerald-500/30' },
   { key: 'esp32', label: 'ESP32', icon: <Cpu className="w-4 h-4" />, color: 'text-cyan-500', protocol: 'esp32', accentBg: 'from-cyan-500/20 to-sky-500/10', accentRing: 'ring-cyan-500/30' },
+  { key: 'controllers', label: '4G Controllers', icon: <Server className="w-4 h-4" />, color: 'text-emerald-500', protocol: 'controllers', accentBg: 'from-emerald-500/20 to-lime-500/10', accentRing: 'ring-emerald-500/30' },
 ];
 
 // ─── Create Device Modal ───────────────────────────────────────────────────────
@@ -829,6 +840,7 @@ function LoRaWANSection({
   onExport,
   onRenameGateway,
   onDeleteGateway,
+  onDeleteDevice,
 }: {
   applications: TTNApplication[];
   selectedApplication: TTNApplication | null;
@@ -843,6 +855,7 @@ function LoRaWANSection({
   onExport: () => void;
   onRenameGateway: (gw: TTNGateway, name: string) => Promise<void>;
   onDeleteGateway: (gw: TTNGateway) => void;
+  onDeleteDevice?: (device: TTNDevice) => void;
 }) {
   const [loraSubTab, setLoraSubTab] = useState<'devices' | 'gateways'>('devices');
 
@@ -1043,6 +1056,7 @@ function LoRaWANSection({
                     applicationId={selectedApplication._id}
                     onClick={() => onDeviceClick(device)}
                     gateways={gateways}
+                    onDelete={onDeleteDevice ? () => onDeleteDevice(device) : undefined}
                   />
                 </motion.div>
               ))}
@@ -1118,7 +1132,7 @@ function HowToConnectGuide({ onAddEsp }: { onAddEsp: () => void }) {
 }
 
 function ESP32Section({
-  devices, loading, onRefresh, onAddEsp, onChangeWifi, onReboot,
+  devices, loading, onRefresh, onAddEsp, onChangeWifi, onReboot, onDelete,
 }: {
   devices: ScadaDevice[];
   loading: boolean;
@@ -1126,6 +1140,7 @@ function ESP32Section({
   onAddEsp: () => void;
   onChangeWifi: (d: ScadaDevice) => void;
   onReboot: (d: ScadaDevice) => void;
+  onDelete?: (d: ScadaDevice) => void;
 }) {
   const onlineCount = devices.filter(d => scadaIsOnline(d.lastSeen)).length;
 
@@ -1183,6 +1198,7 @@ function ESP32Section({
                   device={device}
                   onChangeWifi={onChangeWifi}
                   onReboot={onReboot}
+                  onDelete={onDelete}
                 />
               </motion.div>
             ))}
@@ -1564,13 +1580,26 @@ export default function DevicesPage() {
   const manifoldsState = useSelector((s: RootState) => s.manifolds);
   const manifolds = manifoldsState.manifolds ?? [];
 
-  const { canAccessSubpage } = useRole();
-  const visibleProtocols = STAT_META.filter(s => canAccessSubpage('devices', s.key));
-  const [activeTab, setActiveTab] = useState<NetworkProtocol | 'esp32'>(() => visibleProtocols[0]?.protocol ?? 'lorawan');
+  const roleAccess = useRole();
+  const { canAccessSubpage, canAccessModule, hasPermission, role } = roleAccess;
+  // 4G controllers have their own tab (scada.controllers module); the others are Devices modules.
+  const visibleProtocols = STAT_META.filter(s => (s.key === 'controllers' ? canAccessModule('scada.controllers') : canAccessSubpage('devices', s.key)));
+  const [activeTab, setActiveTab] = useState<DevicesTab>(() => visibleProtocols[0]?.protocol ?? 'lorawan');
   const [modalOpen, setModalOpen] = useState(false);
   const [modalProtocol, setModalProtocol] = useState<NetworkProtocol | null>(null);
   const [editDevice, setEditDevice] = useState<NetworkDevice | null>(null);
-  const [deleteConfirm, setDeleteConfirm] = useState<NetworkDevice | null>(null);
+  // One delete confirmation for every device kind (lib/deviceHub.ts deletePolicy).
+  const [pendingDelete, setPendingDelete] = useState<DeleteRequest | null>(null);
+  // One "Add Device" chooser; it opens the existing flow of the chosen category.
+  const [chooserOpen, setChooserOpen] = useState(false);
+  const [controllerFormOpen, setControllerFormOpen] = useState(false);
+  const [groundSitesOpen, setGroundSitesOpen] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 5000);
+    return () => clearTimeout(t);
+  }, [notice]);
   // Create LoRaWAN device modal
   const [createDeviceOpen, setCreateDeviceOpen] = useState(false);
   // Export modal
@@ -1676,15 +1705,52 @@ export default function DevicesPage() {
     setModalOpen(true);
   };
 
-  const handleDelete = (device: NetworkDevice) => {
-    setDeleteConfirm(device);
+  const askDelete = (kind: Parameters<typeof deletePolicy>[0], title: string, name: string, run: () => Promise<string | null>) => {
+    const p = deletePolicy(kind, role);
+    if (!p.allowed) return;
+    setPendingDelete({ title, name, consequence: p.consequence, confirmLabel: p.confirmLabel, run });
   };
 
-  const confirmDelete = async () => {
-    if (!deleteConfirm) return;
-    await dispatch(deleteNetworkDevice(deleteConfirm._id));
-    setDeleteConfirm(null);
+  const handleDelete = (device: NetworkDevice) => askDelete('network', 'Delete device', device.name, async () => {
+    const r = await dispatch(deleteNetworkDevice(device._id));
+    if (deleteNetworkDevice.rejected.match(r)) return String(r.payload ?? 'Failed to delete device');
     dispatch(fetchNetworkDeviceStats());
+    setNotice(`"${device.name}" deleted.`);
+    return null;
+  });
+
+  const handleDeleteController = (device: NetworkDevice) => askDelete('controller', 'Delete 4G controller', device.name, async () => {
+    const r = await deleteControllerApi(device._id);
+    // 404 = already deleted (e.g. by another admin): the goal is reached.
+    if (!r.ok && r.status !== 404) return r.message;
+    dispatch(fetchNetworkDevices());
+    dispatch(fetchNetworkDeviceStats());
+    setNotice(`Controller "${device.name}" deleted.`);
+    return null;
+  });
+
+  const handleDeleteEsp = (device: ScadaDevice) => askDelete('esp32', 'Delete ESP32 board', device.name, async () => {
+    let res: Response;
+    try { res = await apiFetch(API_ENDPOINTS.DEVICE_DETAIL(device._id), { method: 'DELETE' }); } catch { return 'The server could not be reached. Try again.'; }
+    if (!res.ok && res.status !== 404) {
+      let body: unknown = null;
+      try { body = await res.json(); } catch { /* empty body */ }
+      return apiErrorMessage(body, res.status === 403 ? 'You do not have permission to delete this device' : 'Failed to delete device');
+    }
+    setScadaDevices((list) => list.filter((d) => d._id !== device._id));
+    fetchScadaDevices();
+    setNotice(`"${device.name}" deleted.`);
+    return null;
+  });
+
+  const handleDeleteTtnDevice = (device: TTNDevice) => {
+    if (!selectedApplication) return;
+    const applicationId = selectedApplication.applicationId;
+    askDelete('lorawan', 'Delete LoRaWAN device', device.displayName || device.name || device.deviceId, async () => {
+      const r = await dispatch(deleteTTNDevice({ applicationId, deviceId: device.deviceId }));
+      if (deleteTTNDevice.rejected.match(r)) { dispatch(clearError()); return String(r.payload ?? 'Failed to delete device'); }
+      return null;
+    });
   };
 
   // Navigate to the manifold detail page when a LoRaWAN card is clicked
@@ -1725,26 +1791,81 @@ export default function DevicesPage() {
     }));
   };
 
-  // Delete gateway from local tracking (confirm inline)
-  const [deleteGatewayConfirm, setDeleteGatewayConfirm] = useState<TTNGateway | null>(null);
-
-  const confirmDeleteGateway = async () => {
-    if (!deleteGatewayConfirm || !selectedApplication) return;
-    await dispatch(deleteTTNGateway({
-      applicationId: selectedApplication.applicationId,
-      gatewayId: deleteGatewayConfirm.gatewayId,
-    }));
-    setDeleteGatewayConfirm(null);
+  // Remove a gateway from local tracking (it still exists on TTN).
+  const handleDeleteGateway = (gw: TTNGateway) => {
+    if (!selectedApplication) return;
+    const applicationId = selectedApplication.applicationId;
+    askDelete('gateway', 'Remove gateway', gw.name || gw.gatewayId, async () => {
+      const r = await dispatch(deleteTTNGateway({ applicationId, gatewayId: gw.gatewayId }));
+      if (deleteTTNGateway.rejected.match(r)) { dispatch(clearError()); return String(r.payload ?? 'Failed to remove gateway'); }
+      return null;
+    });
   };
 
-  // Displayed stats: override lorawan count with TTN device count
+  // ── Registration: one chooser → the existing flow of each category ──────────
+  const ttnApps = applications.length > 0 ? applications.length : ttnLoading ? null : 0;
+  const registerOptions = registrationOptions({
+    role,
+    hasPage: (p) => hasPermission(p as Parameters<typeof hasPermission>[0]),
+    hasModule: canAccessModule,
+    ttnApps,
+  });
+  const allowed = (kind: RegisterKind) => registerOptions.some((o) => o.kind === kind && o.available);
+  const openRegister = (kind: RegisterKind) => {
+    setChooserOpen(false);
+    if (!allowed(kind)) return;
+    switch (kind) {
+      case 'wifi': case 'gsm': case 'bluetooth':
+        setActiveTab(kind);
+        handleAdd(kind);
+        break;
+      case 'lorawan':
+        setActiveTab('lorawan');
+        setCreateDeviceOpen(true);
+        break;
+      case 'esp32':
+        setActiveTab('esp32');
+        setAddEspModalOpen(true);
+        break;
+      case 'controller':
+        setControllerFormOpen(true);
+        break;
+      case 'ground_site':
+        setGroundSitesOpen(true);
+        break;
+      case 'manifold':
+        router.push('/manifolds/create');
+        break;
+    }
+  };
+  const hasControllersTab = visibleProtocols.some((v) => v.key === 'controllers');
+  const onControllerSaved = useCallback((message: string) => {
+    setControllerFormOpen(false);
+    setNotice(message);
+    if (hasControllersTab) setActiveTab('controllers');
+    dispatch(fetchNetworkDevices());
+    dispatch(fetchNetworkDeviceStats());
+  }, [dispatch, hasControllersTab]);
+  const closeControllerForm = useCallback(() => setControllerFormOpen(false), []);
+
+  // 4G controllers are NetworkDevices with protocol 'gsm': listed in their own tab only.
+  const controllerDevices = useMemo(() => devices.filter(isControllerDevice), [devices]);
+
+  // Displayed stats: LoRaWAN = TTN end devices, ESP32 = paired boards, GSM without controllers.
   const displayStats = stats
-    ? { ...(stats as unknown as Record<string, number>), lorawan: ttnDevices.length, esp32: scadaDevices.length }
+    ? {
+      ...(stats as unknown as Record<string, number>),
+      lorawan: ttnDevices.length,
+      esp32: scadaDevices.length,
+      gsm: Math.max(0, (stats.gsm ?? 0) - controllerDevices.length),
+      controllers: controllerDevices.length,
+    }
     : null;
 
-  const tabDevices = activeTab !== 'esp32'
-    ? devices.filter((d) => d.protocol === activeTab)
-    : [];
+  const tabDevices = useMemo(
+    () => (activeTab === 'esp32' || activeTab === 'controllers' ? [] : devices.filter((d) => d.protocol === activeTab && !isControllerDevice(d))),
+    [activeTab, devices],
+  );
 
   return (
     <MainLayout>
@@ -1752,6 +1873,17 @@ export default function DevicesPage() {
 
           {/* ── Global toast notifications ─────────────────────────────── */}
           <AnimatePresence>
+            {notice && !ttnSuccess && (
+              <motion.div
+                role="status"
+                className="fixed top-4 right-4 z-50 max-w-sm px-4 py-3 bg-emerald-500/15 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 rounded-xl text-sm font-medium shadow-xl"
+                initial={{ opacity: 0, y: -10, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -10, scale: 0.97 }}
+              >
+                {notice}
+              </motion.div>
+            )}
             {ttnSuccess && (
               <motion.div
                 className="fixed top-4 right-4 z-50 max-w-sm px-4 py-3 bg-emerald-500/15 border border-emerald-500/25 text-emerald-400 rounded-xl text-sm font-medium shadow-xl"
@@ -1784,12 +1916,14 @@ export default function DevicesPage() {
                 </h1>
               </div>
               <p className="text-muted-foreground ml-[52px]">
-                Manage LoRaWAN, Wi-Fi, Bluetooth, GSM, and ESP32 devices
+                Register, monitor and remove LoRaWAN, Wi-Fi, Bluetooth, GSM, ESP32 and 4G devices in one place
               </p>
             </div>
 
             <button
-              onClick={() => handleAdd()}
+              type="button"
+              onClick={() => setChooserOpen(true)}
+              aria-haspopup="dialog"
               className="flex items-center gap-2 px-5 py-2.5 text-sm font-medium bg-gradient-to-r from-brand-500 via-cyan-500 to-brand-600 text-white rounded-xl hover:shadow-lg hover:shadow-brand-500/25 transition-all duration-200 whitespace-nowrap group"
             >
               <Plus className="w-4 h-4 transition-transform group-hover:rotate-90" />
@@ -1864,7 +1998,8 @@ export default function DevicesPage() {
                   onCreateDevice={() => setCreateDeviceOpen(true)}
                   onExport={() => setExportModalOpen(true)}
                   onRenameGateway={handleRenameGateway}
-                  onDeleteGateway={(gw) => setDeleteGatewayConfirm(gw)}
+                  onDeleteGateway={handleDeleteGateway}
+                  onDeleteDevice={handleDeleteTtnDevice}
                 />
               ) : activeTab === 'esp32' ? (
                 <ESP32Section
@@ -1874,6 +2009,16 @@ export default function DevicesPage() {
                   onAddEsp={() => setAddEspModalOpen(true)}
                   onChangeWifi={handleChangeWifi}
                   onReboot={handleScadaReboot}
+                  onDelete={handleDeleteEsp}
+                />
+              ) : activeTab === 'controllers' ? (
+                <ControllerDeviceSection
+                  devices={controllerDevices}
+                  loading={loading}
+                  canRegister={allowed('controller')}
+                  canDelete={deletePolicy('controller', role).allowed}
+                  onAdd={() => openRegister('controller')}
+                  onDelete={handleDeleteController}
                 />
               ) : (
                 <DeviceSection
@@ -1936,87 +2081,31 @@ export default function DevicesPage() {
         }}
       />
 
-      {/* ── Delete Confirmation ───────────────────────────────────────────── */}
-      <AnimatePresence>
-        {deleteConfirm && (
-          <motion.div
-            className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setDeleteConfirm(null)}
-          >
-            <motion.div
-              className="bg-card rounded-2xl border border-border/50 shadow-2xl p-6 max-w-sm w-full"
-              initial={{ scale: 0.92, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.92, opacity: 0 }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <h3 className="text-base font-bold mb-2">Delete Device</h3>
-              <p className="text-sm text-muted-foreground mb-6">
-                Are you sure you want to delete <span className="font-semibold text-foreground">{deleteConfirm.name}</span>? This action cannot be undone.
-              </p>
-              <div className="flex justify-end gap-3">
-                <button
-                  onClick={() => setDeleteConfirm(null)}
-                  className="px-4 py-2 text-sm rounded-lg border border-border/50 hover:bg-muted transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={confirmDelete}
-                  className="px-4 py-2 text-sm font-medium bg-destructive text-destructive-foreground rounded-lg hover:bg-destructive/90 transition-colors"
-                >
-                  Delete
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-      {/* ── Gateway Delete Confirmation ───────────────────────────────────── */}
-      <AnimatePresence>
-        {deleteGatewayConfirm && (
-          <motion.div
-            className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setDeleteGatewayConfirm(null)}
-          >
-            <motion.div
-              className="bg-card rounded-2xl border border-border/50 shadow-2xl p-6 max-w-sm w-full"
-              initial={{ scale: 0.92, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.92, opacity: 0 }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <h3 className="text-base font-bold mb-2">Remove Gateway</h3>
-              <p className="text-sm text-muted-foreground mb-1">
-                Remove <span className="font-semibold text-foreground">{deleteGatewayConfirm.name}</span> from local tracking?
-              </p>
-              <p className="text-xs text-muted-foreground/70 mb-6">
-                The gateway will still exist on TTN. It will reappear automatically when it next forwards an uplink.
-              </p>
-              <div className="flex justify-end gap-3">
-                <button
-                  onClick={() => setDeleteGatewayConfirm(null)}
-                  className="px-4 py-2 text-sm rounded-lg border border-border/50 hover:bg-muted transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={confirmDeleteGateway}
-                  className="px-4 py-2 text-sm font-medium bg-red-500/10 text-red-400 border border-red-500/25 rounded-lg hover:bg-red-500/20 transition-colors"
-                >
-                  Remove
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* ── Add Device chooser (the one registration entry point) ───────────── */}
+      {chooserOpen && (
+        <RegisterDeviceDialog options={registerOptions} onPick={openRegister} onClose={() => setChooserOpen(false)} />
+      )}
+
+      {/* ── 4G controller registration (same form as /scada/controllers) ─────── */}
+      {controllerFormOpen && allowed('controller') && (
+        <RegisterControllerModal onClose={closeControllerForm} onSaved={onControllerSaved} />
+      )}
+
+      {/* ── Groundwater sites (register / edit / delete; site-manager roles) ─── */}
+      {allowed('ground_site') && (
+        <GroundSitesManagerDialog
+          open={groundSitesOpen}
+          role={role}
+          canCalibrate={canCalibrateGroundSite(roleAccess)}
+          onClose={() => setGroundSitesOpen(false)}
+          onChanged={() => setNotice('Groundwater sites updated.')}
+        />
+      )}
+
+      {/* ── Delete confirmation (every device kind) ───────────────────────── */}
+      {pendingDelete && (
+        <ConfirmDeleteDialog request={pendingDelete} onDone={() => setPendingDelete(null)} onCancel={() => setPendingDelete(null)} />
+      )}
     </MainLayout>
   );
 }

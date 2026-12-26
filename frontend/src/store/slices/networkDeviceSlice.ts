@@ -1,5 +1,6 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
 import { API_ENDPOINTS } from '@/lib/config';
+import { apiErrorMessage } from '@/lib/deviceHub';
 import { apiFetch } from '@/lib/apiFetch';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -56,6 +57,8 @@ export interface NetworkDevice {
   wifi?: WiFiConfig;
   bluetooth?: BluetoothConfig;
   gsm?: GSMConfig;
+  /** Present on 4G I/O controllers (managed as controllers, never as plain GSM devices). */
+  controller?: { controllerId?: string; assetId?: string };
   createdAt: string;
   updatedAt: string;
 }
@@ -159,7 +162,13 @@ export const deleteNetworkDevice = createAsyncThunk(
         method: 'DELETE',
         headers: jsonHeaders(),
       });
-      if (!res.ok) throw new Error('Failed to delete device');
+      if (!res.ok) {
+        let body: unknown = null;
+        try { body = await res.json(); } catch { /* empty body */ }
+        // 404 = already gone (e.g. removed in another tab): the goal is reached.
+        if (res.status === 404) return id;
+        return rejectWithValue(apiErrorMessage(body, res.status === 403 ? 'You do not have permission to delete this device' : 'Failed to delete device'));
+      }
       return id;
     } catch (error) {
       return rejectWithValue(error instanceof Error ? error.message : 'Failed to delete');

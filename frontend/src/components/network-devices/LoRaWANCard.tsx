@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { motion } from 'framer-motion';
-import { Wifi, WifiOff, ChevronRight } from 'lucide-react';
+import { Wifi, WifiOff, ChevronRight, Trash2 } from 'lucide-react';
 import { TTNDevice, TTNGateway } from '@/store/slices/ttnSlice';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -32,9 +32,11 @@ interface Props {
   onClick: () => void;
   /** Kept for caller compatibility — not used inside the card. */
   gateways?: TTNGateway[];
+  /** Opens the delete confirmation (omitted = no delete action). */
+  onDelete?: () => void;
 }
 
-export function LoRaWANCard({ device, onClick }: Props) {
+export function LoRaWANCard({ device, onClick, onDelete }: Props) {
   const online = isEffectivelyOnline(device.lastSeen);
   const displayName = device.displayName || device.name;
 
@@ -101,8 +103,18 @@ export function LoRaWANCard({ device, onClick }: Props) {
 
       {/* ── Footer ─────────────────────────────────────── */}
       <div className="mt-4 pt-3 border-t border-border/50 flex items-center justify-between">
-        <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground/50">
-          LoRaWAN
+        <span className="flex items-center gap-2">
+          <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground/50">LoRaWAN</span>
+          {onDelete && (
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); onDelete(); }}
+              aria-label={`Delete ${displayName}`}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-red-500 hover:bg-red-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Trash2 className="h-3 w-3" aria-hidden="true" /> Delete
+            </button>
+          )}
         </span>
         <span className={`text-xs flex items-center gap-0.5 transition-colors ${
           online ? 'text-green-500/70' : 'text-muted-foreground/40'

@@ -36,12 +36,22 @@ function DashboardCard({ dashboard }: { dashboard: ConsoleDashboard }) {
   const dispatch = useDispatch<AppDispatch>();
   const Icon = DEVICE_TYPE_ICONS[dashboard.deviceRef.deviceType] ?? LayoutDashboard;
   const colorCls = DEVICE_TYPE_COLORS[dashboard.deviceRef.deviceType] ?? '';
+  const open = () => router.push(`/console/${dashboard._id}`);
 
+  // A card that navigates, with its own Duplicate button inside: a focusable container, not a
+  // <button> (a <button> may not contain another one). Keys act only when the card itself has focus.
   return (
-    <motion.button
+    <motion.div
+      role="link"
+      tabIndex={0}
+      aria-label={`Open dashboard ${dashboard.name}`}
       whileHover={{ y: -2 }}
-      onClick={() => router.push(`/console/${dashboard._id}`)}
-      className="text-left rounded-xl border border-border/40 bg-card/60 backdrop-blur-sm p-4 space-y-3 hover:border-border/70 transition-all"
+      onClick={open}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+      }}
+      className="text-left cursor-pointer rounded-xl border border-border/40 bg-card/60 backdrop-blur-sm p-4 space-y-3 hover:border-border/70 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -57,11 +67,13 @@ function DashboardCard({ dashboard }: { dashboard: ConsoleDashboard }) {
           </div>
         </div>
         <button
+          type="button"
           onClick={e => { e.stopPropagation(); dispatch(duplicateDashboard(dashboard._id)); }}
           className="p-1 rounded-lg text-muted-foreground/40 hover:text-muted-foreground hover:bg-secondary/50 transition-colors shrink-0"
           title="Duplicate dashboard"
+          aria-label={`Duplicate dashboard ${dashboard.name}`}
         >
-          <Copy className="h-3.5 w-3.5" />
+          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
       <div className="flex items-center gap-2 flex-wrap">
@@ -80,7 +92,7 @@ function DashboardCard({ dashboard }: { dashboard: ConsoleDashboard }) {
           {new Date(dashboard.updatedAt).toLocaleDateString()}
         </span>
       </div>
-    </motion.button>
+    </motion.div>
   );
 }
 

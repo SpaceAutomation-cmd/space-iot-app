@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Cpu, Wifi, RotateCcw, ExternalLink, X, Loader2, AlertCircle, Eye, EyeOff } from 'lucide-react';
+import { Cpu, Wifi, RotateCcw, ExternalLink, X, Loader2, AlertCircle, Eye, EyeOff, Trash2 } from 'lucide-react';
 import { CardShell, RSSIBar, KvRow } from './DeviceShared';
 import { API_ENDPOINTS } from '@/lib/config';
 import { apiFetch } from '@/lib/apiFetch';
@@ -28,6 +28,8 @@ interface Props {
   device: ScadaDevice;
   onChangeWifi: (device: ScadaDevice) => void;
   onReboot: (device: ScadaDevice) => void;
+  /** Opens the delete confirmation (omitted = no delete action). */
+  onDelete?: (device: ScadaDevice) => void;
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -37,7 +39,7 @@ const isDeviceOnline = (lastSeen?: string) =>
 
 // ─── ScadaDeviceCard ─────────────────────────────────────────────────────────
 
-export function ScadaDeviceCard({ device, onChangeWifi, onReboot }: Props) {
+export function ScadaDeviceCard({ device, onChangeWifi, onReboot, onDelete }: Props) {
   const router = useRouter();
   const canControl = useCanControlEquipment();   // WiFi change and reboot are device commands
   const [liveRssi, setLiveRssi] = useState<number | undefined>();
@@ -72,7 +74,7 @@ export function ScadaDeviceCard({ device, onChangeWifi, onReboot }: Props) {
       status={online ? 'online' : 'offline'}
       lastSeen={device.lastSeen}
       onEdit={() => router.push(`/devices/${device._id}`)}
-      onDelete={() => onReboot(device)}
+      onDelete={() => onDelete?.(device)}
       menuItems={[
         {
           label: 'View Details',
@@ -89,6 +91,13 @@ export function ScadaDeviceCard({ device, onChangeWifi, onReboot }: Props) {
             label: 'Reboot',
             icon: <RotateCcw className="w-3.5 h-3.5" />,
             onClick: () => onReboot(device),
+          },
+        ] : []),
+        ...(onDelete ? [
+          {
+            label: 'Delete',
+            icon: <Trash2 className="w-3.5 h-3.5" />,
+            onClick: () => onDelete(device),
             destructive: true,
           },
         ] : []),

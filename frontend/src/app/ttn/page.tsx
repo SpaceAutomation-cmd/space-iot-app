@@ -807,10 +807,18 @@ export default function TTNPage() {
           >
             <div className="flex flex-wrap gap-3">
               {applications.map((app) => (
-                <motion.button
+                <motion.div
                   key={app._id}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={selectedApplication?._id === app._id}
                   onClick={() => dispatch(setSelectedApplication(app))}
-                  className={`px-4 py-2 rounded-xl text-sm font-medium transition-all flex items-center gap-2 ${
+                  onKeyDown={(e) => {
+                    // Only when the chip itself has focus (not its delete button).
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); dispatch(setSelectedApplication(app)); }
+                  }}
+                  className={`px-4 py-2 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xl text-sm font-medium transition-all flex items-center gap-2 ${
                     selectedApplication?._id === app._id
                       ? 'bg-gradient-to-r from-green-500 to-emerald-500 text-white shadow-lg'
                       : 'bg-secondary/50 hover:bg-secondary/80 border border-border/50'
@@ -831,16 +839,18 @@ export default function TTNPage() {
                   )}
                   {selectedApplication?._id === app._id && (
                     <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         setShowDeleteConfirm(true);
                       }}
-                      className="ml-1 hover:text-red-200"
+                      className="ml-1 hover:text-red-200 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      aria-label={`Delete application ${app.name}`}
                     >
-                      <X className="h-3 w-3" />
+                      <X className="h-3 w-3" aria-hidden="true" />
                     </button>
                   )}
-                </motion.button>
+                </motion.div>
               ))}
               {applications.length === 0 && (
                 <p className="text-muted-foreground text-sm">
