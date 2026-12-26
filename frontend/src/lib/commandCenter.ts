@@ -11,9 +11,6 @@
  *  - health is a list of reasons, never an invented score.
  */
 import type { ControllerView, GroundView, AssetHealth } from './assetOverview';
-import { canConfigureAlarms } from './controllerAlarms';
-import { canManageControllers } from './controllerRegistry';
-import { canControlEquipment } from './equipmentControl';
 import type { ActivityItem } from './dashboard';
 
 export type ModuleKey = 'ground' | 'controllers' | 'manifolds' | 'legacy' | 'network' | 'lorawan';
@@ -603,83 +600,4 @@ export function liveRows(input: { controllers?: ControllerView[] | null; grounds
   const time = (r: LiveRow) => (r.lastAt ? Date.parse(r.lastAt) || 0 : 0);
   rows.sort((a, b) => ROW_RANK[a.health] - ROW_RANK[b.health] || time(b) - time(a) || a.name.localeCompare(b.name));
   return { rows: rows.slice(0, Math.max(0, limit)), total: rows.length };
-}
-
-// ─── Quick actions ───────────────────────────────────────────────────────────
-
-export type QuickActionKey = 'add_device' | 'register_controller' | 'alert_rule' | 'report' | 'remote_control' | 'valve_control';
-export interface QuickAction {
-  key: QuickActionKey;
-  label: string;
-  desc: string;
-  /** Navigation target. Actions with a picker open a dialog first and navigate from there. */
-  href: string;
-  /** 'controller' = choose a controller in a confirmation dialog before opening it. */
-  picker: 'controller' | null;
-  /** Shown in the confirmation dialog: what the user is about to do. */
-  confirm: string | null;
-}
-
-/**
- * Shortcuts into the existing flows, each shown only to users who may finish it (the backend checks
- * again: page / module guards, CONTROLLER_CONTROL_ROLES, ALARM_CONFIG_ROLES, equipment roles). None
- * of them changes anything from the dashboard itself: the target page's own dialog / confirmation
- * performs the action.
- */
-export function quickActions(a: {
-  role: string | null | undefined;
-  hasPage: (page: string) => boolean;
-  hasModule: (key: string) => boolean;
-  canControllers: boolean;
-  canDeviceModule: boolean;
-}): QuickAction[] {
-  const out: QuickAction[] = [];
-  if (a.hasPage('devices') && a.canDeviceModule) {
-    out.push({ key: 'add_device', label: 'Add Device', desc: 'Register a Wi-Fi, GSM, LoRaWAN, Bluetooth or ESP32 device', href: '/devices', picker: null, confirm: null });
-  }
-  if (a.canControllers && canManageControllers(a.role)) {
-    out.push({ key: 'register_controller', label: 'Register Controller', desc: 'Add a 4G I/O controller and issue its credentials', href: '/scada/controllers', picker: null, confirm: null });
-  }
-  if (a.canControllers && canConfigureAlarms(a.role)) {
-    out.push({
-      key: 'alert_rule', label: 'Alert Rule', desc: 'AI limits and DI alarm rules on a controller', href: '/scada/controllers', picker: 'controller',
-      confirm: 'Opens the controller. Alarm rules are edited per channel (Channels → Configure) and saved only when you confirm there.',
-    });
-  }
-  const reportModules = ['reports.controllers', 'reports.ground_monitoring', 'reports.pump', 'reports.electrical', 'reports.oms', 'reports.rssi'];
-  if (a.hasPage('reports') && reportModules.some((k) => a.hasModule(k))) {
-    out.push({ key: 'report', label: 'Report', desc: 'Telemetry, alarm and health exports', href: '/reports', picker: null, confirm: null });
-  }
-  if (a.canControllers && canManageControllers(a.role)) {
-    out.push({
-      key: 'remote_control', label: 'Remote Control', desc: 'Operate a 4G controller\'s outputs', href: '/scada/controllers', picker: 'controller',
-      confirm: 'Outputs act on real equipment. Every command asks for confirmation again on the controller page and is tracked until the controller acknowledges it.',
-    });
-  } else if (a.hasPage('scada') && canControlEquipment(a.role)) {
-    out.push({
-      key: 'valve_control', label: 'Remote Control', desc: 'Valve manifold control (SCADA)', href: '/scada', picker: null,
-      confirm: 'Valves act on real equipment. Every valve command asks for confirmation on the SCADA page.',
-    });
-  }
-  return out;
-}
-
-export interface ControllerTarget { id: string; name: string; context: string | null; health: AssetHealth; eligible: boolean; reason: string | null; href: string }
-
-/**
- * Controllers offered by a picker. For remote control only a reporting controller (live, or alarm)
- * is selectable: a command to an offline controller would only expire. Alarm rules can be edited on
- * any controller. Sorted: selectable first, then by name.
- */
-export function controllerTargets(controllers: ControllerView[], purpose: 'remote_control' | 'alert_rule'): ControllerTarget[] {
-  return controllers.map((c) => {
-    const reporting = c.link === 'live';
-    const eligible = purpose === 'alert_rule' || reporting;
-    return {
-      id: c.id, name: c.name, context: [c.projectLabel, c.plantLabel, c.siteLabel].filter(Boolean).join(' › ') || c.assetId,
-      health: c.health, eligible,
-      reason: eligible ? null : c.link === 'provisioning' ? 'Has not reported yet' : 'Not reporting: commands would expire',
-      href: `/scada/controllers/${encodeURIComponent(c.id)}`,
-    };
-  }).sort((a, b) => Number(b.eligible) - Number(a.eligible) || a.name.localeCompare(b.name));
 }

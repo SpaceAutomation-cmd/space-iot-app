@@ -3,8 +3,7 @@
 /**
  * SpaceIoT Command Center: everything active across the platform at a glance.
  *
- * Quick actions (permission-gated shortcuts; operational ones confirm first) → status banner
- * (explainable platform health + broker / live-link chips) → headline KPIs → Device Activity trend
+ * Status banner (explainable platform health + broker / live-link chips) → headline KPIs → Device Activity trend
  * (fleet counts sampled live) and Online vs Offline breakdown → one card per module the user may see
  * (Groundwater, 4G Controllers, Valve Manifolds, Legacy Devices, Network Devices, LoRaWAN / TTN) →
  * Live Monitoring table and Device Locations map → what needs attention, controller alarms, recent
@@ -29,7 +28,7 @@ import type { AssetHealth } from '@/lib/assetOverview';
 import type { ActivityItem } from '@/lib/dashboard';
 import {
   TREND_BUCKET_MS, appendTrendSample, assessPlatform, attentionItems, controllerSummary, groundActivity, groundSummary, groundTransitions,
-  legacySummary, liveRows, lorawanSummary, manifoldSummary, networkSummary, platformTotals, quickActions, serviceStatuses, statusBreakdown,
+  legacySummary, liveRows, lorawanSummary, manifoldSummary, networkSummary, platformTotals, serviceStatuses, statusBreakdown,
   trendSeriesKey, type ModuleKey, type ModuleSummary, type TrendSample,
 } from '@/lib/commandCenter';
 import { browserSessionStorage, trendStore } from '@/lib/commandCenterTrendStore';
@@ -40,7 +39,7 @@ import { ModuleCard } from './ModuleCard';
 import { AttentionPanel, StatusBanner } from './CommandCenterPanels';
 import { ActivityFeed } from './ActivityFeed';
 import { TicketsPanel } from './DashboardPanels';
-import { ActivityTrendPanel, DeviceLocationsPanel, LiveMonitoringPanel, QuickActionsBar, StatusBreakdownPanel } from './CommandCenterWidgets';
+import { ActivityTrendPanel, DeviceLocationsPanel, LiveMonitoringPanel, StatusBreakdownPanel } from './CommandCenterWidgets';
 
 const MODULE_ICONS: Record<ModuleKey, typeof Cpu> = {
   ground: Droplets, controllers: Cpu, manifolds: Workflow, legacy: Boxes, network: Network, lorawan: Radio,
@@ -144,19 +143,7 @@ export function CommandCenter() {
   );
   const names = useMemo(() => new Map(overview.controllers.map((c) => [c.id, c.name])), [overview.controllers]);
 
-  // ── Quick actions: only what this role / module set may finish (the backend checks again) ──
-  const { hasPermission, canAccessModule } = access;
-  const actionList = quickActions({
-    role: cc.role,
-    hasPage: (p) => hasPermission(p as Parameters<typeof hasPermission>[0]),
-    hasModule: canAccessModule,
-    canControllers: access.canControllers,
-    canDeviceModule: access.canNetwork || access.canLegacy || access.canTtn,
-  });
-  const actionKey = actionList.map((a) => a.key).join(',');
-  // The list follows from the role and permissions; keyed on its content (useRole's functions are new per render).
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const actions = useMemo(() => actionList, [actionKey]);
+  const { hasPermission } = access;
 
   const settled = modules.some((m) => m.state !== 'loading');
   const allSettled = modules.length > 0 && modules.every((m) => m.state !== 'loading');
@@ -220,8 +207,6 @@ export function CommandCenter() {
           </button>
         </div>
       </header>
-
-      <QuickActionsBar actions={actions} controllers={access.canControllers ? overview.controllers : []} />
 
       {access.canControllers && (
         <div className="flex flex-wrap items-center gap-2">

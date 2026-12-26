@@ -401,38 +401,6 @@ describe('live monitoring rows', () => {
   });
 });
 
-describe('quick actions: shown only to roles that may finish them', () => {
-  const all = { hasPage: () => true, hasModule: () => true, canControllers: true, canDeviceModule: true };
-  const keys = (a) => C.quickActions(a).map((x) => x.key);
-  test('admin / engineer / operator', () => {
-    assert.deepEqual(keys({ ...all, role: 'admin' }), ['add_device', 'register_controller', 'alert_rule', 'report', 'remote_control']);
-    assert.deepEqual(keys({ ...all, role: 'engineer' }), ['add_device', 'register_controller', 'alert_rule', 'report', 'remote_control']);
-    assert.deepEqual(keys({ ...all, role: 'operator' }), ['add_device', 'report'], 'operators cannot register, configure alarms or operate');
-    assert.deepEqual(keys({ ...all, role: null }), ['add_device', 'report']);
-  });
-  test('pages and modules gate each action; remote control falls back to valve control', () => {
-    assert.deepEqual(keys({ ...all, role: 'admin', canControllers: false }), ['add_device', 'report', 'valve_control']);
-    assert.deepEqual(keys({ ...all, role: 'admin', canControllers: false, hasPage: (p) => p !== 'scada' && p !== 'reports' }), ['add_device']);
-    assert.deepEqual(keys({ ...all, role: 'admin', canDeviceModule: false, hasModule: () => false }), ['register_controller', 'alert_rule', 'remote_control']);
-    assert.deepEqual(keys({ ...all, role: 'supervisor' }), ['add_device', 'register_controller', 'report', 'remote_control'], 'supervisors operate but do not edit alarm rules');
-  });
-  test('operational actions confirm first; every target stays inside the app', () => {
-    for (const a of C.quickActions({ ...all, role: 'admin' })) {
-      assert.match(a.href, /^\/(?!\/)/);
-      if (a.key === 'remote_control' || a.key === 'alert_rule') { assert.equal(a.picker, 'controller'); assert.ok(a.confirm); }
-    }
-    assert.ok(C.quickActions({ ...all, role: 'admin', canControllers: false }).find((a) => a.key === 'valve_control').confirm);
-  });
-  test('remote control offers reporting controllers only; alarm rules any controller', () => {
-    const list = [ctrl({ id: 'z', name: 'Zeta' }), ctrl({ id: 'off', name: 'Alpha', link: 'offline', health: 'offline' }), ctrl({ id: 'p', name: 'Beta', link: 'provisioning', health: 'nodata' })];
-    const rc = C.controllerTargets(list, 'remote_control');
-    assert.deepEqual(rc.map((t) => [t.id, t.eligible]), [['z', true], ['off', false], ['p', false]]);
-    assert.match(rc[1].reason, /commands would expire/);
-    assert.equal(rc[2].reason, 'Has not reported yet');
-    assert.ok(C.controllerTargets(list, 'alert_rule').every((t) => t.eligible));
-  });
-});
-
 describe('CommandCenter renders and settles (no render loop) with the new widgets', async () => {
   const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
@@ -443,7 +411,7 @@ describe('CommandCenter renders and settles (no render loop) with the new widget
   const dir = mkdtempSync(join(tmpdir(), 'spaceiot-ccv-'));
   const fake = (name, code) => { const f = join(dir, `${name}.mjs`); writeFileSync(f, code); return pathToFileURL(f).href; };
   after(() => { rmSync(dir, { recursive: true, force: true }); delete globalThis.__ccv; });
-  const widgets = ['QuickActionsBar', 'ActivityTrendPanel', 'StatusBreakdownPanel', 'LiveMonitoringPanel', 'DeviceLocationsPanel'];
+  const widgets = ['ActivityTrendPanel', 'StatusBreakdownPanel', 'LiveMonitoringPanel', 'DeviceLocationsPanel'];
   const { CommandCenter } = await loadComponent('components/dashboard/CommandCenter.tsx', {
     real: ['@/lib/commandCenter', '@/lib/commandCenterTrendStore', '@/lib/hierarchy', '@/lib/controllerAlarms'],
     fakes: {
@@ -466,7 +434,7 @@ describe('CommandCenter renders and settles (no render loop) with the new widget
   const TICKETS = { list: EMPTY, stats: null, open: 0, urgent: 0, loading: false, error: null };
   globalThis.__ccv = () => ({
     role: 'admin',
-    access: { canScada: true, canControllers: true, canGround: true, canTickets: true, canNetwork: true, canLegacy: true, canTtn: true, networkProtocols: ['wifi'], hasPermission: () => true, canAccessModule: () => true },
+    access: { canScada: true, canControllers: true, canGround: true, canTickets: true, canNetwork: true, canLegacy: true, canTtn: true, networkProtocols: ['wifi'], hasPermission: () => true },
     overview: {
       canControllers: true, canGround: true, tree: null, scope: SCOPE, controllers: CONTROLLERS, grounds: GROUNDS, loading: false, errors: EMPTY,
       retry: () => {}, lastUpdate: null, groundLinked: true, groundBroker: { configured: true, connected: true, state: 'connected' }, groundTruncated: false,
@@ -477,19 +445,34 @@ describe('CommandCenter renders and settles (no render loop) with the new widget
   });
   const store = configureStore({ reducer: (s = { auth: { user: { _id: 'u1', name: 'Test User' } } }) => s });
 
-  test('settles, takes the first trend sample, and passes real counts and gated actions to the widgets', async () => {
+  test('settles, takes the first trend sample, and passes real counts to the widgets', async () => {
     const h = mount(CommandCenter, store);
     try {
     const tree = await h.settle();
     assert.ok(h.renders < 10, `settled after ${h.renders} renders`);
     const el = (name) => findAll(tree, (n) => typeof n.type === 'function' && n.type.name === name)[0];
-    assert.deepEqual(el('QuickActionsBar').props.actions.map((a) => a.key), ['add_device', 'register_controller', 'alert_rule', 'report', 'remote_control']);
     const samples = el('ActivityTrendPanel').props.samples;
     assert.equal(samples.length, 1);
     assert.deepEqual({ online: samples[0].online, down: samples[0].down }, { online: 3, down: 1 }, '2 controllers (1 live) + 1 well + 1 manifold');
     assert.equal(el('StatusBreakdownPanel').props.breakdown.total, 4);
     assert.deepEqual(el('LiveMonitoringPanel').props.rows.map((r) => r.name), ['Well House', 'Pump House', 'Well 1', 'North'], 'problems first; equal report times by name');
     assert.equal(el('DeviceLocationsPanel').props.canOpenMap, true);
+    for (const w of widgets) assert.ok(el(w), `${w} is rendered`);
     } finally { h.unmount(); }
+  });
+});
+
+describe('no Quick Actions bar on the Command Center', () => {
+  test('the bar, its dialog, model and styles are gone; every other section stays', () => {
+    const view = src('../src/components/dashboard/CommandCenter.tsx');
+    const widgets = src('../src/components/dashboard/CommandCenterWidgets.tsx');
+    const lib = src('../src/lib/commandCenter.ts');
+    const css = src('../src/app/globals.css');
+    for (const code of [view, widgets, lib]) assert.doesNotMatch(code, /QuickActionsBar|quickActions|controllerTargets|ActionDialog|aria-label="Quick actions"/);
+    assert.doesNotMatch(css, /\.cc-action/);
+    assert.match(css, /\.cc-card/);
+    for (const el of ['<StatusBanner', '<KpiTile', '<ActivityTrendPanel', '<StatusBreakdownPanel', '<ModuleCard', '<LiveMonitoringPanel', '<DeviceLocationsPanel', '<AttentionPanel', '<ControllerAlarmsPanel', '<ActivityFeed', '<TicketsPanel']) {
+      assert.ok(view.includes(el), `${el} still rendered`);
+    }
   });
 });

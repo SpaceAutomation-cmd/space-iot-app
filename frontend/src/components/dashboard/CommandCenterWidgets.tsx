@@ -1,22 +1,21 @@
 'use client';
 
 /**
- * Command Center widgets: Quick Actions bar (+ controller picker / confirmation dialog), Device
- * Activity trend, Online vs Offline breakdown, compact Live Monitoring table and Device Locations.
+ * Command Center widgets: Device Activity trend, Online vs Offline breakdown, compact Live
+ * Monitoring table and Device Locations.
  * Presentation only: data and permissions come from lib/commandCenter.ts and useCommandCenter.
  * No inline event-handler attributes (React props only), no HTML strings.
  */
-import { memo, useEffect, useId, useMemo, useRef, useState, type ElementType } from 'react';
+import { memo, useMemo } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import {
-  ArrowUpRight, BellPlus, ChevronRight, Cpu, FileBarChart, Gamepad2, Loader2, MapPinOff, MapPinned, Plus, Search, ShieldAlert, X,
+  ArrowUpRight, ChevronRight, Loader2, MapPinOff, MapPinned,
 } from 'lucide-react';
 import { HEALTH_COLORS, buildMapAssets, type ControllerView, type GroundView } from '@/lib/assetOverview';
 import type { HierarchyTree } from '@/lib/hierarchy';
 import {
-  TREND_SERIES, controllerTargets, type LiveRow, type QuickAction, type QuickActionKey, type StatusBreakdown, type TrendSample,
+  TREND_SERIES, type LiveRow, type StatusBreakdown, type TrendSample,
 } from '@/lib/commandCenter';
 import { relativeTime } from '@/lib/dashboard';
 import { Panel } from './KpiTile';
@@ -26,159 +25,6 @@ const chartLoading = () => <div className="h-full w-full rounded-xl bg-muted/40 
 const ActivityTrendChart = dynamic(() => import('./CommandCenterCharts').then((m) => m.ActivityTrendChart), { ssr: false, loading: chartLoading });
 const StatusDonut = dynamic(() => import('./CommandCenterCharts').then((m) => m.StatusDonut), { ssr: false, loading: chartLoading });
 const AssetMap = dynamic(() => import('@/components/gis/AssetMap'), { ssr: false, loading: chartLoading });
-
-// ─── Quick actions ───────────────────────────────────────────────────────────
-
-const ACTION_ICONS: Record<QuickActionKey, ElementType> = {
-  add_device: Plus, register_controller: Cpu, alert_rule: BellPlus, report: FileBarChart, remote_control: Gamepad2, valve_control: Gamepad2,
-};
-
-function QuickActionsBarImpl({ actions, controllers }: { actions: QuickAction[]; controllers: ControllerView[] }) {
-  const router = useRouter();
-  const [open, setOpen] = useState<QuickAction | null>(null);
-  if (!actions.length) return null;
-  return (
-    <nav aria-label="Quick actions" className="-mx-3 sm:mx-0 overflow-x-auto">
-      <ul className="flex gap-2 px-3 sm:px-0 min-w-max sm:min-w-0 sm:flex-wrap">
-        {actions.map((a) => {
-          const Icon = ACTION_ICONS[a.key];
-          const body = (
-            <>
-              <span className="grid place-items-center w-7 h-7 rounded-lg bg-brand-500/15 text-brand-700 dark:text-brand-300" aria-hidden="true">
-                <Icon className="w-4 h-4" />
-              </span>
-              <span className="text-left leading-tight">
-                <span className="block text-xs font-semibold text-foreground">{a.label}</span>
-                <span className="hidden md:block text-[11px] text-muted-foreground max-w-[14rem] truncate">{a.desc}</span>
-              </span>
-            </>
-          );
-          const cls = 'cc-action inline-flex items-center gap-2.5 h-12 pl-2 pr-3.5 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
-          return (
-            <li key={a.key}>
-              {a.picker || a.confirm ? (
-                <button type="button" className={cls} aria-haspopup="dialog" onClick={() => setOpen(a)} title={a.desc}>{body}</button>
-              ) : (
-                <Link href={a.href} className={cls} title={a.desc}>{body}</Link>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      {open && (
-        <ActionDialog action={open} controllers={controllers} onClose={() => setOpen(null)}
-          onGo={(href) => { setOpen(null); router.push(href); }} />
-      )}
-    </nav>
-  );
-}
-export const QuickActionsBar = memo(QuickActionsBarImpl);
-
-/**
- * Confirmation step before an operational flow. With a controller picker: choose the controller
- * (remote control: reporting ones only), then "Open". Nothing is sent from here; the target page
- * performs (and confirms again) every command or rule change.
- */
-function ActionDialog({ action, controllers, onClose, onGo }: {
-  action: QuickAction; controllers: ControllerView[]; onClose: () => void; onGo: (href: string) => void;
-}) {
-  const titleId = useId();
-  const boxRef = useRef<HTMLDivElement>(null);
-  const returnTo = useRef<Element | null>(null);
-  const [query, setQuery] = useState('');
-  const [picked, setPicked] = useState<string | null>(null);
-  const purpose = action.key === 'alert_rule' ? 'alert_rule' : 'remote_control';
-  const targets = useMemo(() => (action.picker ? controllerTargets(controllers, purpose) : []), [action.picker, controllers, purpose]);
-  const q = query.trim().toLowerCase();
-  const shown = q ? targets.filter((t) => `${t.name} ${t.context ?? ''}`.toLowerCase().includes(q)) : targets;
-  const target = targets.find((t) => t.id === picked && t.eligible) ?? null;
-  const href = action.picker ? target?.href ?? null : action.href;
-
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
-  useEffect(() => {
-    returnTo.current = document.activeElement;
-    boxRef.current?.querySelector<HTMLElement>('input, button:not([disabled])')?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); closeRef.current(); return; }
-      if (e.key !== 'Tab' || !boxRef.current) return;
-      const f = [...boxRef.current.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled])')];
-      if (!f.length) return;
-      if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
-      else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      if (returnTo.current instanceof HTMLElement) returnTo.current.focus();
-    };
-  }, []);
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-sm"
-      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={boxRef} role="dialog" aria-modal="true" aria-labelledby={titleId}
-        className="cc-card w-full sm:max-w-lg max-h-[88vh] flex flex-col rounded-b-none sm:rounded-2xl">
-        <header className="flex items-start justify-between gap-3 p-4 sm:p-5 border-b border-border/60">
-          <div className="min-w-0">
-            <h2 id={titleId} className="text-base font-semibold text-foreground">{action.label}</h2>
-            <p className="text-xs text-muted-foreground mt-0.5">{action.desc}</p>
-          </div>
-          <button type="button" onClick={onClose} aria-label="Close" className="p-1.5 rounded-lg hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-            <X className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </header>
-        <div className="p-4 sm:p-5 space-y-3 overflow-y-auto">
-          {action.confirm && (
-            <p className="flex gap-2 rounded-xl bg-amber-500/10 ring-1 ring-inset ring-amber-500/30 p-3 text-xs text-amber-900 dark:text-amber-200">
-              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />{action.confirm}
-            </p>
-          )}
-          {action.picker && (
-            targets.length === 0 ? (
-              <p className="text-sm text-muted-foreground text-center py-6">No 4G controllers in your current scope.</p>
-            ) : (
-              <fieldset className="space-y-2">
-                <legend className="text-xs font-semibold text-foreground mb-1">Choose a controller</legend>
-                {targets.length > 6 && (
-                  <label className="flex items-center gap-2 h-9 px-2.5 rounded-lg border border-border/70 bg-background focus-within:ring-2 focus-within:ring-ring">
-                    <Search className="w-3.5 h-3.5 text-muted-foreground" aria-hidden="true" />
-                    <span className="sr-only">Filter controllers</span>
-                    <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter by name or site"
-                      className="flex-1 bg-transparent text-sm outline-none" maxLength={64} />
-                  </label>
-                )}
-                <ul className="max-h-64 overflow-y-auto space-y-1 pr-1">
-                  {shown.map((t) => (
-                    <li key={t.id}>
-                      <label className={`flex items-center gap-3 rounded-lg px-3 py-2 ring-1 ring-inset ${picked === t.id ? 'ring-brand-500/60 bg-brand-500/10' : 'ring-border/60'} ${t.eligible ? 'cursor-pointer hover:bg-muted/40' : 'opacity-60 cursor-not-allowed'}`}>
-                        <input type="radio" name={`${titleId}-target`} value={t.id} checked={picked === t.id} disabled={!t.eligible}
-                          onChange={() => setPicked(t.id)} className="accent-brand-600" />
-                        <span className="w-2 h-2 rounded-full shrink-0" style={{ background: HEALTH_COLORS[t.health] }} aria-hidden="true" />
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-sm font-medium text-foreground truncate">{t.name}</span>
-                          <span className="block text-[11px] text-muted-foreground truncate">{t.reason ?? t.context ?? '—'}</span>
-                        </span>
-                      </label>
-                    </li>
-                  ))}
-                  {shown.length === 0 && <li className="text-xs text-muted-foreground px-1 py-2">No controller matches “{query}”.</li>}
-                </ul>
-              </fieldset>
-            )
-          )}
-        </div>
-        <footer className="flex justify-end gap-2 p-4 sm:p-5 border-t border-border/60">
-          <button type="button" onClick={onClose} className="h-9 px-3 rounded-lg text-sm font-medium border border-border/70 hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Cancel</button>
-          <button type="button" disabled={!href} onClick={() => { if (href) onGo(href); }}
-            className="h-9 px-4 rounded-lg text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-            {action.picker ? 'Open controller' : 'Continue'}
-          </button>
-        </footer>
-      </div>
-    </div>
-  );
-}
 
 // ─── Device activity trend ───────────────────────────────────────────────────
 
