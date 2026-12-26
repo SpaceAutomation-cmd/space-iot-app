@@ -182,7 +182,7 @@ export function useCommandCenter() {
 
   return {
     role,
-    access: { canScada, canControllers, canGround, canTickets, canNetwork, canLegacy, canTtn, networkProtocols, hasPermission },
+    access: { canScada, canControllers, canGround, canTickets, canNetwork, canLegacy, canTtn, networkProtocols, hasPermission, canAccessModule },
     overview,
     manifolds: {
       list: manifolds, capped: manifoldState.manifolds.length >= MANIFOLD_LIMIT,

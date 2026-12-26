@@ -3,10 +3,15 @@
 /**
  * SpaceIoT Command Center: everything active across the platform at a glance.
  *
- * Status banner (explainable platform health + broker / live-link chips) → headline KPIs → one card
- * per module the user may see (Groundwater, 4G Controllers, Valve Manifolds, Legacy Devices,
- * Network Devices, LoRaWAN / TTN) → what needs attention, controller alarms, recent activity
- * (controller events and command ACKs, Groundwater transitions), tickets and quick access.
+ * Quick actions (permission-gated shortcuts; operational ones confirm first) → status banner
+ * (explainable platform health + broker / live-link chips) → headline KPIs → Device Activity trend
+ * (fleet counts sampled live) and Online vs Offline breakdown → one card per module the user may see
+ * (Groundwater, 4G Controllers, Valve Manifolds, Legacy Devices, Network Devices, LoRaWAN / TTN) →
+ * Live Monitoring table and Device Locations map → what needs attention, controller alarms, recent
+ * activity (controller events and command ACKs, Groundwater transitions) and tickets.
+ *
+ * Render-loop safety: every effect that sets state is keyed on primitives (counts, strings, flags),
+ * and the trend update returns the previous state when nothing changed.
  *
  * Role-aware by construction: useCommandCenter loads a source only with its page / module, and a
  * module without permission is neither loaded nor rendered. Real data only (lib/commandCenter.ts):
@@ -14,9 +19,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
-import {
-  Activity, BarChart3, BellRing, Boxes, Cpu, Droplets, FileText, Gauge, Map as MapIcon, Network, Radio, RefreshCw, Ticket, WifiOff, Workflow,
-} from 'lucide-react';
+import { BellRing, Boxes, Cpu, Droplets, Gauge, Network, Radio, RefreshCw, Ticket, WifiOff, Workflow } from 'lucide-react';
 import type { AppDispatch, RootState } from '@/store/store';
 import { fetchControllerAlarms } from '@/store/slices/controllerSlice';
 import { useCommandCenter } from '@/hooks/useCommandCenter';
@@ -25,16 +28,19 @@ import { isScoped, scopeLabel } from '@/lib/hierarchy';
 import type { AssetHealth } from '@/lib/assetOverview';
 import type { ActivityItem } from '@/lib/dashboard';
 import {
-  assessPlatform, attentionItems, controllerSummary, groundActivity, groundSummary, groundTransitions, legacySummary,
-  lorawanSummary, manifoldSummary, networkSummary, platformTotals, serviceStatuses, type ModuleKey, type ModuleSummary,
+  TREND_BUCKET_MS, appendTrendSample, assessPlatform, attentionItems, controllerSummary, groundActivity, groundSummary, groundTransitions,
+  legacySummary, liveRows, lorawanSummary, manifoldSummary, networkSummary, platformTotals, quickActions, serviceStatuses, statusBreakdown,
+  trendSeriesKey, type ModuleKey, type ModuleSummary, type TrendSample,
 } from '@/lib/commandCenter';
+import { browserSessionStorage, trendStore } from '@/lib/commandCenterTrendStore';
 import { ControllerAlarmsPanel } from '@/components/controllers/ControllerAlarmsPanel';
 import { HierarchyScopeFilter } from '@/components/hierarchy/HierarchyScopeFilter';
 import { KpiTile } from './KpiTile';
 import { ModuleCard } from './ModuleCard';
 import { AttentionPanel, StatusBanner } from './CommandCenterPanels';
 import { ActivityFeed } from './ActivityFeed';
-import { QuickAccessPanel, TicketsPanel, type QuickLink } from './DashboardPanels';
+import { TicketsPanel } from './DashboardPanels';
+import { ActivityTrendPanel, DeviceLocationsPanel, LiveMonitoringPanel, QuickActionsBar, StatusBreakdownPanel } from './CommandCenterWidgets';
 
 const MODULE_ICONS: Record<ModuleKey, typeof Cpu> = {
   ground: Droplets, controllers: Cpu, manifolds: Workflow, legacy: Boxes, network: Network, lorawan: Radio,
@@ -138,26 +144,55 @@ export function CommandCenter() {
   );
   const names = useMemo(() => new Map(overview.controllers.map((c) => [c.id, c.name])), [overview.controllers]);
 
-  const { hasPermission } = access;
-  const quickLinks: QuickLink[] = useMemo(() => [
-    ...(access.canGround ? [{ href: '/scada/ground-monitoring', icon: Droplets, label: 'Ground Monitoring', desc: 'Live wells, calibration & events' }] : []),
-    ...(access.canControllers ? [{ href: '/scada/controllers', icon: Cpu, label: '4G Controllers', desc: 'I/O, commands & alarms' }] : []),
-    ...[
-      { href: '/scada', icon: Activity, label: 'SCADA Control', desc: 'Valve control & monitoring', perm: 'scada' },
-      { href: '/devices', icon: Radio, label: 'Network Devices', desc: 'Manage IoT fleet', perm: 'devices' },
-      { href: '/oms', icon: MapIcon, label: 'Operations', desc: 'Assets & alarms', perm: 'oms' },
-      { href: '/reports', icon: BarChart3, label: 'Reports', desc: 'Analytics & exports', perm: 'reports' },
-      { href: '/tickets', icon: Ticket, label: 'Tickets', desc: 'Issue tracker', perm: 'tickets' },
-      { href: '/documents', icon: FileText, label: 'Documents', desc: 'File management', perm: 'documents' },
-    ].filter((a) => hasPermission(a.perm as Parameters<typeof hasPermission>[0])).map(({ perm: _perm, ...l }) => l),
-  ], [access.canGround, access.canControllers, hasPermission]);
+  // ── Quick actions: only what this role / module set may finish (the backend checks again) ──
+  const { hasPermission, canAccessModule } = access;
+  const actionList = quickActions({
+    role: cc.role,
+    hasPage: (p) => hasPermission(p as Parameters<typeof hasPermission>[0]),
+    hasModule: canAccessModule,
+    canControllers: access.canControllers,
+    canDeviceModule: access.canNetwork || access.canLegacy || access.canTtn,
+  });
+  const actionKey = actionList.map((a) => a.key).join(',');
+  // The list follows from the role and permissions; keyed on its content (useRole's functions are new per render).
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const actions = useMemo(() => actionList, [actionKey]);
 
   const settled = modules.some((m) => m.state !== 'loading');
+  const allSettled = modules.length > 0 && modules.every((m) => m.state !== 'loading');
+  const breakdown = useMemo(() => statusBreakdown(modules), [modules]);
+  const live_ = useMemo(() => liveRows({
+    controllers: access.canControllers ? overview.controllers : null,
+    grounds: access.canGround ? overview.grounds : null,
+    manifolds: access.canScada ? cc.manifolds.list : null,
+  }), [access.canControllers, access.canGround, access.canScada, overview.controllers, overview.grounds, cc.manifolds.list]);
+
+  // ── Device Activity trend: real fleet counts sampled once a minute (+ on change within the minute) ──
+  const userId = user?._id ?? null;
+  const store = useMemo(() => trendStore(browserSessionStorage(), () => userId), [userId]);
+  const series = trendSeriesKey(JSON.stringify(overview.scope ?? null), modules);
+  const [trend, setTrend] = useState<{ series: string; samples: TrendSample[] }>({ series: '', samples: [] });
+  useEffect(() => { setTrend({ series, samples: store.load(series, Date.now()) }); }, [series, store]);
+  const minute = Math.floor(now / TREND_BUCKET_MS);
+  const sampleOnline = allSettled ? totals.online : null;
+  const sampleDown = totals.down ?? 0;
+  const sampleAlarms = totals.alarms ?? 0;
+  useEffect(() => {
+    if (sampleOnline === null) return;
+    setTrend((cur) => {
+      if (cur.series !== series) return cur;
+      const next = appendTrendSample(cur.samples, { t: Date.now(), online: sampleOnline, down: sampleDown, alarms: sampleAlarms });
+      return next === cur.samples ? cur : { series, samples: next };
+    });
+  }, [series, sampleOnline, sampleDown, sampleAlarms, minute]);
+  useEffect(() => { if (trend.series) store.save(trend.series, trend.samples); }, [trend, store]);
   const pct = totals.total ? Math.round(((totals.online ?? 0) / totals.total) * 100) : null;
   const live = (access.canGround && overview.groundLinked) || (access.canControllers && overview.controllersLoaded);
   const firstName = user?.name?.split(' ')[0];
 
   return (
+    <div className="relative isolate">
+    <div className="cc-glow pointer-events-none absolute inset-x-0 top-0 h-80 -z-10" aria-hidden="true" />
     <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-5 sm:py-6 space-y-5">
       <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div className="min-w-0">
@@ -185,6 +220,8 @@ export function CommandCenter() {
           </button>
         </div>
       </header>
+
+      <QuickActionsBar actions={actions} controllers={access.canControllers ? overview.controllers : []} />
 
       {access.canControllers && (
         <div className="flex flex-wrap items-center gap-2">
@@ -219,6 +256,13 @@ export function CommandCenter() {
         )}
       </section>
 
+      {modules.length > 0 && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="lg:col-span-2 min-w-0"><ActivityTrendPanel samples={trend.samples} loading={!allSettled} /></div>
+          <StatusBreakdownPanel breakdown={breakdown} loading={!allSettled} />
+        </div>
+      )}
+
       <section aria-labelledby="cc-modules" className="space-y-3">
         <h2 id="cc-modules" className="text-sm font-semibold text-foreground">Modules</h2>
         {modules.length === 0 ? (
@@ -231,6 +275,19 @@ export function CommandCenter() {
           </div>
         )}
       </section>
+
+      {(access.canControllers || access.canGround || access.canScada) && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className={`min-w-0 ${access.canControllers || access.canGround ? 'lg:col-span-2' : 'lg:col-span-3'}`}>
+            <LiveMonitoringPanel rows={live_.rows} total={live_.total} now={now} loading={!allSettled} />
+          </div>
+          {(access.canControllers || access.canGround) && (
+            <DeviceLocationsPanel tree={overview.tree} controllers={access.canControllers ? overview.controllers : []}
+              grounds={access.canGround ? overview.grounds : []} canOpenMap={hasPermission('scada')}
+              loading={(access.canControllers && !overview.controllersLoaded) || (access.canGround && !overview.groundLoaded)} />
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2 space-y-4 min-w-0">
@@ -256,9 +313,9 @@ export function CommandCenter() {
               empty={access.canControllers ? 'No activity yet.' : 'No Groundwater changes since this page opened.'} />
           )}
           {access.canTickets && <TicketsPanel tickets={cc.tickets.list} openCount={cc.tickets.open} loading={cc.tickets.loading} error={cc.tickets.error} />}
-          <QuickAccessPanel links={quickLinks} />
         </div>
       </div>
+    </div>
     </div>
   );
 }

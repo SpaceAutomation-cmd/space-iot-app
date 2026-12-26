@@ -11,6 +11,9 @@
  *  - health is a list of reasons, never an invented score.
  */
 import type { ControllerView, GroundView, AssetHealth } from './assetOverview';
+import { canConfigureAlarms } from './controllerAlarms';
+import { canManageControllers } from './controllerRegistry';
+import { canControlEquipment } from './equipmentControl';
 import type { ActivityItem } from './dashboard';
 
 export type ModuleKey = 'ground' | 'controllers' | 'manifolds' | 'legacy' | 'network' | 'lorawan';
@@ -143,12 +146,18 @@ export function controllerSummary(input: Base & {
 
 export interface ManifoldInput { id: string; name: string; status: string; valvesOn: number | null; valvesTotal: number; alarms: number | null }
 
+/** Fault or open alarms → alarm; Active → live; Offline → offline; anything else (Maintenance) → delayed. */
+export function manifoldHealth(m: ManifoldInput): AssetHealth {
+  if (m.status === 'Fault' || (m.alarms ?? 0) > 0) return 'alarm';
+  return m.status === 'Active' ? 'online' : m.status === 'Offline' ? 'offline' : 'stale';
+}
+
 export function manifoldSummary(input: Base & { manifolds: ManifoldInput[] | null; capped: boolean }): ModuleSummary {
   const head = ['manifolds', 'Valve Manifolds', '/scada', 'manifolds'] as const;
   const wait = pending(...head, input, input.manifolds !== null);
   if (wait) return wait;
   const list = input.manifolds ?? [];
-  const healths: AssetHealth[] = list.map((m) => (m.status === 'Fault' || (m.alarms ?? 0) > 0 ? 'alarm' : m.status === 'Active' ? 'online' : m.status === 'Offline' ? 'offline' : 'stale'));
+  const healths: AssetHealth[] = list.map(manifoldHealth);
   const active = list.filter((m) => m.status === 'Active').length;
   const faults = list.filter((m) => m.status === 'Fault').length;
   const alarmsKnown = list.every((m) => m.alarms !== null);
@@ -472,4 +481,205 @@ export function groundActivity(t: GroundTransition): ActivityItem {
     key: t.key, kind: `ground_${t.kind}`, severity: meta.severity, deviceId: `ground:${t.siteKey}`, at: t.at,
     title: meta.title, detail: null, source: 'live', subject: t.name, href: '/scada/ground-monitoring',
   };
+}
+
+// ─── Online vs offline breakdown (donut) ─────────────────────────────────────
+
+export interface BreakdownSlice { key: AssetHealth; label: string; count: number }
+export interface StatusBreakdown {
+  /** Fixed order (live, alarm, delayed, offline, no data); zero slices kept for a stable legend. */
+  slices: BreakdownSlice[];
+  total: number;
+  /** Modules counted (those with real counts: not loading, not failed, not empty). */
+  modules: Array<{ key: ModuleKey; title: string; online: number; total: number }>;
+}
+
+/** Every module's status segments summed. Loading / failed modules are left out, never guessed. */
+export function statusBreakdown(modules: ModuleSummary[]): StatusBreakdown {
+  const counts = new Map<AssetHealth, number>(SEGMENT_ORDER.map((k) => [k, 0]));
+  const used: StatusBreakdown['modules'] = [];
+  for (const m of modules) {
+    if (m.online === null || m.total === null || m.state === 'loading' || m.state === 'error' || m.total === 0) continue;
+    for (const seg of m.segments) counts.set(seg.key, (counts.get(seg.key) ?? 0) + seg.count);
+    used.push({ key: m.key, title: m.title, online: m.online, total: m.total });
+  }
+  const slices = SEGMENT_ORDER.map((key) => ({ key, label: SEGMENT_LABELS[key], count: counts.get(key) ?? 0 }));
+  return { slices, total: slices.reduce((n, x) => n + x.count, 0), modules: used };
+}
+
+// ─── Device activity trend (sampled live; there is no fleet history API) ─────
+
+export interface TrendSample { t: number; online: number; down: number; alarms: number }
+export const TREND_BUCKET_MS = 60_000;
+export const TREND_SERIES = [
+  { key: 'online', label: 'Online', color: '#10b981' },
+  { key: 'down', label: 'Not reporting', color: '#f59e0b' },
+  { key: 'alarms', label: 'Alarms & faults', color: '#ef4444' },
+] as const;
+export const TREND_MAX_AGE_MS = 6 * 60 * 60_000;
+
+/**
+ * One point per minute: a sample in the same minute as the last point replaces it (latest value of
+ * that minute), a new minute appends. Points older than TREND_MAX_AGE_MS are dropped. Returns the SAME
+ * array when nothing changed, so a React state update with it is a no-op (no extra render).
+ */
+export function appendTrendSample(list: TrendSample[], s: TrendSample, maxAgeMs = TREND_MAX_AGE_MS): TrendSample[] {
+  const last = list[list.length - 1];
+  const sameBucket = last && Math.floor(last.t / TREND_BUCKET_MS) === Math.floor(s.t / TREND_BUCKET_MS);
+  if (sameBucket && last.online === s.online && last.down === s.down && last.alarms === s.alarms) return list;
+  if (last && s.t < last.t) return list;   // clock went backwards: keep the series monotonic
+  const kept = (sameBucket ? list.slice(0, -1) : list).filter((p) => s.t - p.t <= maxAgeMs);
+  return [...kept, s];
+}
+
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < 1e7;
+
+/** Stored / foreign data → valid samples only (sorted, deduplicated per minute, bounded in age). */
+export function parseTrend(raw: unknown, now: number, maxAgeMs = TREND_MAX_AGE_MS): TrendSample[] {
+  if (!Array.isArray(raw)) return [];
+  let out: TrendSample[] = [];
+  const ok = raw.filter((p): p is TrendSample => !!p && typeof p === 'object'
+    && typeof (p as TrendSample).t === 'number' && Number.isFinite((p as TrendSample).t) && (p as TrendSample).t <= now
+    && isCount((p as TrendSample).online) && isCount((p as TrendSample).down) && isCount((p as TrendSample).alarms))
+    .map((p) => ({ t: p.t, online: p.online, down: p.down, alarms: p.alarms }))
+    .sort((a, b) => a.t - b.t);
+  for (const p of ok) out = appendTrendSample(out, p, Number.POSITIVE_INFINITY);
+  out = out.filter((p) => now - p.t <= maxAgeMs);
+  return out;
+}
+
+/** What a series measures: a scope or module change starts a new series instead of mixing them. */
+export const trendSeriesKey = (scopeKey: string, modules: ModuleSummary[]) => `${scopeKey}|${modules.map((m) => m.key).join(',')}`;
+
+// ─── Live monitoring table ───────────────────────────────────────────────────
+
+export interface LiveRow {
+  key: string;
+  kind: 'controller' | 'ground' | 'manifold';
+  kindLabel: string;
+  name: string;
+  /** Where it is (hierarchy path / site id), or null. */
+  context: string | null;
+  health: AssetHealth;
+  status: string;
+  /** Last report (ISO) or null (never reported / not reported by this source). */
+  lastAt: string | null;
+  /** One key reading: water level, open alarms, valves on. null = nothing to show. */
+  metric: string | null;
+  href: string;
+}
+
+export const HEALTH_STATUS: Record<AssetHealth, string> = { online: 'Live', alarm: 'Alarm', stale: 'Delayed', offline: 'Offline', nodata: 'No data' };
+const ROW_RANK: Record<AssetHealth, number> = { alarm: 0, offline: 1, stale: 2, nodata: 3, online: 4 };
+
+/** Assets that need eyes first (alarm, offline, delayed), then the most recently heard. Bounded. */
+export function liveRows(input: { controllers?: ControllerView[] | null; grounds?: GroundView[] | null; manifolds?: ManifoldInput[] | null }, limit = 8): { rows: LiveRow[]; total: number } {
+  const rows: LiveRow[] = [];
+  for (const c of input.controllers ?? []) {
+    rows.push({
+      key: `ctrl:${c.id}`, kind: 'controller', kindLabel: '4G Controller', name: c.name,
+      context: [c.projectLabel, c.plantLabel, c.siteLabel].filter(Boolean).join(' › ') || c.assetId,
+      health: c.health, status: c.link === 'provisioning' ? 'Awaiting telemetry' : HEALTH_STATUS[c.health], lastAt: c.lastTelemetryAt,
+      metric: c.activeAlarms ? plural(c.activeAlarms, 'alarm') : null, href: `/scada/controllers/${encodeURIComponent(c.id)}`,
+    });
+  }
+  for (const g of input.grounds ?? []) {
+    if (!g.enabled) continue;
+    const level = g.reading?.water_level_bgl_m;
+    rows.push({
+      key: `ground:${g.key}`, kind: 'ground', kindLabel: 'Groundwater', name: g.name, context: g.siteId,
+      health: g.health, status: g.fault && g.freshness === 'LIVE' ? 'Sensor fault' : HEALTH_STATUS[g.health], lastAt: g.telemetryAt,
+      metric: typeof level === 'number' ? `${level.toFixed(2)} m bgl` : null, href: '/scada/ground-monitoring',
+    });
+  }
+  for (const m of input.manifolds ?? []) {
+    const health = manifoldHealth(m);
+    rows.push({
+      key: `manifold:${m.id}`, kind: 'manifold', kindLabel: 'Valve manifold', name: m.name, context: null,
+      health, status: m.status === 'Fault' ? 'Fault' : m.status === 'Maintenance' ? 'Maintenance' : HEALTH_STATUS[health], lastAt: null,
+      metric: m.valvesOn === null ? null : `${m.valvesOn} / ${m.valvesTotal} valves on`, href: `/manifolds/${encodeURIComponent(m.id)}`,
+    });
+  }
+  const time = (r: LiveRow) => (r.lastAt ? Date.parse(r.lastAt) || 0 : 0);
+  rows.sort((a, b) => ROW_RANK[a.health] - ROW_RANK[b.health] || time(b) - time(a) || a.name.localeCompare(b.name));
+  return { rows: rows.slice(0, Math.max(0, limit)), total: rows.length };
+}
+
+// ─── Quick actions ───────────────────────────────────────────────────────────
+
+export type QuickActionKey = 'add_device' | 'register_controller' | 'alert_rule' | 'report' | 'remote_control' | 'valve_control';
+export interface QuickAction {
+  key: QuickActionKey;
+  label: string;
+  desc: string;
+  /** Navigation target. Actions with a picker open a dialog first and navigate from there. */
+  href: string;
+  /** 'controller' = choose a controller in a confirmation dialog before opening it. */
+  picker: 'controller' | null;
+  /** Shown in the confirmation dialog: what the user is about to do. */
+  confirm: string | null;
+}
+
+/**
+ * Shortcuts into the existing flows, each shown only to users who may finish it (the backend checks
+ * again: page / module guards, CONTROLLER_CONTROL_ROLES, ALARM_CONFIG_ROLES, equipment roles). None
+ * of them changes anything from the dashboard itself: the target page's own dialog / confirmation
+ * performs the action.
+ */
+export function quickActions(a: {
+  role: string | null | undefined;
+  hasPage: (page: string) => boolean;
+  hasModule: (key: string) => boolean;
+  canControllers: boolean;
+  canDeviceModule: boolean;
+}): QuickAction[] {
+  const out: QuickAction[] = [];
+  if (a.hasPage('devices') && a.canDeviceModule) {
+    out.push({ key: 'add_device', label: 'Add Device', desc: 'Register a Wi-Fi, GSM, LoRaWAN, Bluetooth or ESP32 device', href: '/devices', picker: null, confirm: null });
+  }
+  if (a.canControllers && canManageControllers(a.role)) {
+    out.push({ key: 'register_controller', label: 'Register Controller', desc: 'Add a 4G I/O controller and issue its credentials', href: '/scada/controllers', picker: null, confirm: null });
+  }
+  if (a.canControllers && canConfigureAlarms(a.role)) {
+    out.push({
+      key: 'alert_rule', label: 'Alert Rule', desc: 'AI limits and DI alarm rules on a controller', href: '/scada/controllers', picker: 'controller',
+      confirm: 'Opens the controller. Alarm rules are edited per channel (Channels → Configure) and saved only when you confirm there.',
+    });
+  }
+  const reportModules = ['reports.controllers', 'reports.ground_monitoring', 'reports.pump', 'reports.electrical', 'reports.oms', 'reports.rssi'];
+  if (a.hasPage('reports') && reportModules.some((k) => a.hasModule(k))) {
+    out.push({ key: 'report', label: 'Report', desc: 'Telemetry, alarm and health exports', href: '/reports', picker: null, confirm: null });
+  }
+  if (a.canControllers && canManageControllers(a.role)) {
+    out.push({
+      key: 'remote_control', label: 'Remote Control', desc: 'Operate a 4G controller\'s outputs', href: '/scada/controllers', picker: 'controller',
+      confirm: 'Outputs act on real equipment. Every command asks for confirmation again on the controller page and is tracked until the controller acknowledges it.',
+    });
+  } else if (a.hasPage('scada') && canControlEquipment(a.role)) {
+    out.push({
+      key: 'valve_control', label: 'Remote Control', desc: 'Valve manifold control (SCADA)', href: '/scada', picker: null,
+      confirm: 'Valves act on real equipment. Every valve command asks for confirmation on the SCADA page.',
+    });
+  }
+  return out;
+}
+
+export interface ControllerTarget { id: string; name: string; context: string | null; health: AssetHealth; eligible: boolean; reason: string | null; href: string }
+
+/**
+ * Controllers offered by a picker. For remote control only a reporting controller (live, or alarm)
+ * is selectable: a command to an offline controller would only expire. Alarm rules can be edited on
+ * any controller. Sorted: selectable first, then by name.
+ */
+export function controllerTargets(controllers: ControllerView[], purpose: 'remote_control' | 'alert_rule'): ControllerTarget[] {
+  return controllers.map((c) => {
+    const reporting = c.link === 'live';
+    const eligible = purpose === 'alert_rule' || reporting;
+    return {
+      id: c.id, name: c.name, context: [c.projectLabel, c.plantLabel, c.siteLabel].filter(Boolean).join(' › ') || c.assetId,
+      health: c.health, eligible,
+      reason: eligible ? null : c.link === 'provisioning' ? 'Has not reported yet' : 'Not reporting: commands would expire',
+      href: `/scada/controllers/${encodeURIComponent(c.id)}`,
+    };
+  }).sort((a, b) => Number(b.eligible) - Number(a.eligible) || a.name.localeCompare(b.name));
 }

@@ -29,7 +29,7 @@ export function KpiTile({ label, value, sub, icon: Icon, tone = 'neutral', href,
   const t = TONE[tone];
   const unavailable = value === null;
   const body = (
-    <div className={`relative h-full min-h-[112px] rounded-xl border border-border/50 bg-card p-3 sm:p-4 ${href ? 'hover:border-border transition-colors' : ''}`}>
+    <div className={`cc-card relative h-full min-h-[112px] overflow-hidden p-3 sm:p-4 ${href ? 'hover:border-brand-500/40 transition-colors' : ''}`}>
       <span className={`absolute left-0 top-3 bottom-3 w-[3px] rounded-full ${t.bar}`} aria-hidden="true" />
       <div className="flex items-start justify-between gap-2 pl-2">
         <div className="min-w-0">
@@ -51,7 +51,7 @@ export function KpiTile({ label, value, sub, icon: Icon, tone = 'neutral', href,
   );
   if (!href) return <div aria-busy={loading || undefined}>{body}</div>;
   return (
-    <Link href={href} className="block h-full rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    <Link href={href} className="block h-full rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       aria-label={`${label}: ${loading ? 'loading' : unavailable ? 'unavailable' : value}. Open details`}>
       {body}
     </Link>
@@ -63,7 +63,7 @@ export function Panel({ id, title, subtitle, action, children, className = '' }:
   id: string; title: string; subtitle?: ReactNode; action?: ReactNode; children: ReactNode; className?: string;
 }) {
   return (
-    <section aria-labelledby={id} className={`rounded-xl border border-border/50 bg-card p-4 sm:p-5 min-w-0 ${className}`}>
+    <section aria-labelledby={id} className={`cc-card p-4 sm:p-5 min-w-0 ${className}`}>
       <header className="flex flex-wrap items-start justify-between gap-2 mb-4">
         <div className="min-w-0">
           <h2 id={id} className="text-sm font-semibold text-foreground">{title}</h2>

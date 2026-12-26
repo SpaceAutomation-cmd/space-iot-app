@@ -1,10 +1,10 @@
 'use client';
 
 /**
- * Command Center side panels: recent tickets and quick access. Every count comes from data the
+ * Command Center side panel: recent tickets. Every count comes from data the
  * dashboard actually loaded (no store data from other pages).
  */
-import { memo, type ElementType } from 'react';
+import { memo } from 'react';
 import Link from 'next/link';
 import { AlertCircle, ArrowUpRight, CheckCircle2 } from 'lucide-react';
 import type { TicketSummary } from '@/hooks/useCommandCenter';
@@ -63,32 +63,4 @@ function TicketsPanelImpl({ tickets, openCount, loading, error }: { tickets: Tic
   );
 }
 
-// ── Quick access ──────────────────────────────────────────────────────────────
-
-export interface QuickLink { href: string; icon: ElementType; label: string; desc: string }
-
-function QuickAccessPanelImpl({ links }: { links: QuickLink[] }) {
-  if (links.length === 0) return null;
-  return (
-    <Panel id="dash-quick" title="Quick Access">
-      <nav aria-label="Quick access">
-        <ul className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-1.5">
-          {links.map(({ href, icon: Icon, label, desc }) => (
-            <li key={href}>
-              <Link href={href} className="flex items-center gap-3 p-2.5 rounded-lg border border-border/40 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                <span className="p-1.5 rounded-md bg-brand-500/10 text-brand-600 dark:text-brand-400 shrink-0" aria-hidden="true"><Icon className="w-4 h-4" /></span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-medium truncate">{label}</span>
-                  <span className="block text-xs text-muted-foreground truncate">{desc}</span>
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </nav>
-    </Panel>
-  );
-}
-
 export const TicketsPanel = memo(TicketsPanelImpl);
-export const QuickAccessPanel = memo(QuickAccessPanelImpl);

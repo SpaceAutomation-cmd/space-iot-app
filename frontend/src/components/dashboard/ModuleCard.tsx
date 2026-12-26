@@ -58,7 +58,7 @@ function ModuleCardImpl({ m, icon: Icon, now }: { m: ModuleSummary; icon: Elemen
   const headingId = `module-${m.key}`;
   return (
     <section aria-labelledby={headingId} aria-busy={busy || undefined}
-      className="relative flex flex-col rounded-2xl border border-border/60 bg-card shadow-sm overflow-hidden min-w-0">
+      className="cc-card relative flex flex-col overflow-hidden min-w-0">
       <span className={`absolute inset-x-0 top-0 h-1 bg-gradient-to-r ${st.accent}`} aria-hidden="true" />
       <div className="p-4 sm:p-5 flex flex-col gap-4 flex-1">
         <header className="flex items-start justify-between gap-3">

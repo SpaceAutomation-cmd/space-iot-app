@@ -198,7 +198,7 @@ describe('role-aware and safe by construction', () => {
   const page = src('../src/app/dashboard/page.tsx');
   const view = src('../src/components/dashboard/CommandCenter.tsx');
   const hook = src('../src/hooks/useCommandCenter.ts');
-  const dir = ['CommandCenter', 'CommandCenterPanels', 'ModuleCard', 'ActivityFeed', 'DashboardPanels', 'KpiTile'].map((f) => src(`../src/components/dashboard/${f}.tsx`)).join('\n');
+  const dir = ['CommandCenter', 'CommandCenterPanels', 'CommandCenterWidgets', 'CommandCenterCharts', 'ModuleCard', 'ActivityFeed', 'DashboardPanels', 'KpiTile'].map((f) => src(`../src/components/dashboard/${f}.tsx`)).join('\n');
 
   test('every module card is built only with its permission', () => {
     for (const [gate, builder] of [['canGround', 'groundSummary'], ['canControllers', 'controllerSummary'], ['canScada', 'manifoldSummary'], ['canLegacy', 'legacySummary'], ['canNetwork', 'networkSummary'], ['canTtn', 'lorawanSummary']]) {
@@ -310,5 +310,186 @@ describe('Command Center hooks settle (no render loop)', async () => {
     const h = mount(useCommandCenter, newStore());
     await assert.rejects(h.settle(), /still re-rendering/);
     h.unmount();
+  });
+});
+
+// ─── Dark SaaS refinement: breakdown, live trend, live table, quick actions, locations ──────────
+describe('online vs offline breakdown', () => {
+  test('sums real segments only; loading, failed and empty modules are left out', () => {
+    const g = C.groundSummary({ ...base, sites: [ground(), ground({ key: 'x', health: 'offline', freshness: 'OFFLINE' })], broker: null });
+    const c = C.controllerSummary({ ...base, controllers: [ctrl(), ctrl({ id: 'c2', link: 'stale', health: 'stale' })], unackedAlarms: 0, criticalAlarms: 0, brokerConnected: true });
+    const loading = C.manifoldSummary({ loading: true, error: null, manifolds: null, capped: false });
+    const failed = C.legacySummary({ loading: false, error: 'x', devices: null });
+    const empty = C.networkSummary({ ...base, devices: [], protocols: ['wifi'] });
+    const b = C.statusBreakdown([g, c, loading, failed, empty]);
+    assert.equal(b.total, 4);
+    assert.deepEqual(b.slices.map((s) => [s.key, s.count]), [['online', 2], ['alarm', 0], ['stale', 1], ['offline', 1], ['nodata', 0]]);
+    assert.deepEqual(b.modules.map((m) => [m.key, m.online, m.total]), [['ground', 1, 2], ['controllers', 1, 2]]);
+    assert.equal(C.statusBreakdown([loading, empty]).total, 0);
+  });
+});
+
+describe('device activity trend (sampled, never invented)', () => {
+  const s = (t, online, down = 0, alarms = 0) => ({ t, online, down, alarms });
+  test('one point per minute: same minute replaces, a new minute appends, unchanged returns the same array', () => {
+    let list = C.appendTrendSample([], s(T0, 5));
+    assert.equal(list.length, 1);
+    const same = C.appendTrendSample(list, s(T0 + 5_000, 5));
+    assert.equal(same, list, 'no change → same reference (React bails out, no extra render)');
+    list = C.appendTrendSample(list, s(T0 + 10_000, 4, 1));
+    assert.deepEqual(list, [s(T0 + 10_000, 4, 1)], 'same minute, new value → replaced');
+    list = C.appendTrendSample(list, s(T0 + 70_000, 4, 1));
+    assert.equal(list.length, 2);
+    assert.equal(C.appendTrendSample(list, s(T0, 9)), list, 'a sample from the past is ignored');
+    const old = C.appendTrendSample([s(T0 - C.TREND_MAX_AGE_MS - 60_000, 1)], s(T0, 2));
+    assert.deepEqual(old, [s(T0, 2)], 'points older than the window are dropped');
+  });
+
+  test('stored data: only valid counts, sorted, deduplicated per minute, within the window', () => {
+    const raw = [s(T0 + 60_000, 3), { t: 'x', online: 1, down: 0, alarms: 0 }, s(T0, 2), s(T0 + 1_000, -1), s(T0 + 2_000, 2.5), s(T0 + 3_000, 4), s(T0 + 9e9, 1), null, { ...s(T0 + 120_000, 1), extra: '<b>' }];
+    assert.deepEqual(C.parseTrend(raw, T0 + 120_000), [s(T0 + 3_000, 4), s(T0 + 60_000, 3), s(T0 + 120_000, 1)]);
+    assert.deepEqual(C.parseTrend('nope', T0), []);
+  });
+
+  test('a different scope or module set is a different series', () => {
+    const g = C.groundSummary({ ...base, sites: [ground()], broker: null });
+    const c = C.controllerSummary({ ...base, controllers: [ctrl()], unackedAlarms: 0, criticalAlarms: 0, brokerConnected: true });
+    assert.notEqual(C.trendSeriesKey('{}', [g]), C.trendSeriesKey('{}', [g, c]));
+    assert.notEqual(C.trendSeriesKey('{}', [g]), C.trendSeriesKey('{"siteId":"s1"}', [g]));
+  });
+
+  test('session store: per user, per series, counts only; bad ids and broken storage are harmless', async () => {
+    const { trendStore } = await import('../src/lib/commandCenterTrendStore.ts');
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v), removeItem: (k) => mem.delete(k) };
+    let user = 'u1';
+    const st = trendStore(storage, () => user);
+    st.save('a', [s(T0, 3)]);
+    assert.deepEqual([...mem.keys()], ['spaceiot.cc.trend.u1']);
+    assert.deepEqual(st.load('a', T0 + 1), [s(T0, 3)]);
+    assert.deepEqual(st.load('b', T0 + 1), [], 'another series starts empty');
+    user = 'u2';
+    assert.deepEqual(st.load('a', T0 + 1), [], 'another user sees nothing');
+    user = '../x';
+    st.save('a', [s(T0, 1)]);
+    assert.equal(mem.size, 1, 'unsafe ids are never used as a key');
+    mem.set('spaceiot.cc.trend.u1', '{not json');
+    user = 'u1';
+    assert.deepEqual(st.load('a', T0), []);
+    const throwing = trendStore({ getItem() { throw new Error('blocked'); }, setItem() { throw new Error('quota'); }, removeItem() {} }, () => 'u1');
+    assert.deepEqual(throwing.load('a', T0), []);
+    assert.doesNotThrow(() => throwing.save('a', [s(T0, 1)]));
+    assert.deepEqual(trendStore(null, () => 'u1').load('a', T0), []);
+  });
+});
+
+describe('live monitoring rows', () => {
+  test('alarm, offline and delayed first, then most recently heard; bounded; encoded links', () => {
+    const { rows, total } = C.liveRows({
+      controllers: [ctrl({ id: 'ok', name: 'OK', lastTelemetryAt: iso(T0) }), ctrl({ id: 'a/b', name: 'Down', link: 'offline', health: 'offline', activeAlarms: 0 }), ctrl({ id: 'al', name: 'Hot', health: 'alarm', activeAlarms: 2 })],
+      grounds: [ground({ name: 'Well', reading: { water_level_bgl_m: 12.345 }, telemetryAt: iso(T0 + 1000) }), ground({ key: 'off', enabled: false })],
+      manifolds: [{ id: 'm1', name: 'North', status: 'Maintenance', valvesOn: 1, valvesTotal: 4, alarms: 0 }],
+    }, 4);
+    assert.equal(total, 5, 'disabled sites are not monitored');
+    assert.deepEqual(rows.map((r) => r.name), ['Hot', 'Down', 'North', 'Well']);
+    assert.equal(rows[0].metric, '2 alarms');
+    assert.equal(rows[1].href, '/scada/controllers/a%2Fb');
+    assert.equal(rows[2].status, 'Maintenance');
+    assert.equal(rows[2].metric, '1 / 4 valves on');
+    assert.equal(rows[3].metric, '12.35 m bgl');
+    assert.deepEqual(C.liveRows({}), { rows: [], total: 0 });
+  });
+});
+
+describe('quick actions: shown only to roles that may finish them', () => {
+  const all = { hasPage: () => true, hasModule: () => true, canControllers: true, canDeviceModule: true };
+  const keys = (a) => C.quickActions(a).map((x) => x.key);
+  test('admin / engineer / operator', () => {
+    assert.deepEqual(keys({ ...all, role: 'admin' }), ['add_device', 'register_controller', 'alert_rule', 'report', 'remote_control']);
+    assert.deepEqual(keys({ ...all, role: 'engineer' }), ['add_device', 'register_controller', 'alert_rule', 'report', 'remote_control']);
+    assert.deepEqual(keys({ ...all, role: 'operator' }), ['add_device', 'report'], 'operators cannot register, configure alarms or operate');
+    assert.deepEqual(keys({ ...all, role: null }), ['add_device', 'report']);
+  });
+  test('pages and modules gate each action; remote control falls back to valve control', () => {
+    assert.deepEqual(keys({ ...all, role: 'admin', canControllers: false }), ['add_device', 'report', 'valve_control']);
+    assert.deepEqual(keys({ ...all, role: 'admin', canControllers: false, hasPage: (p) => p !== 'scada' && p !== 'reports' }), ['add_device']);
+    assert.deepEqual(keys({ ...all, role: 'admin', canDeviceModule: false, hasModule: () => false }), ['register_controller', 'alert_rule', 'remote_control']);
+    assert.deepEqual(keys({ ...all, role: 'supervisor' }), ['add_device', 'register_controller', 'report', 'remote_control'], 'supervisors operate but do not edit alarm rules');
+  });
+  test('operational actions confirm first; every target stays inside the app', () => {
+    for (const a of C.quickActions({ ...all, role: 'admin' })) {
+      assert.match(a.href, /^\/(?!\/)/);
+      if (a.key === 'remote_control' || a.key === 'alert_rule') { assert.equal(a.picker, 'controller'); assert.ok(a.confirm); }
+    }
+    assert.ok(C.quickActions({ ...all, role: 'admin', canControllers: false }).find((a) => a.key === 'valve_control').confirm);
+  });
+  test('remote control offers reporting controllers only; alarm rules any controller', () => {
+    const list = [ctrl({ id: 'z', name: 'Zeta' }), ctrl({ id: 'off', name: 'Alpha', link: 'offline', health: 'offline' }), ctrl({ id: 'p', name: 'Beta', link: 'provisioning', health: 'nodata' })];
+    const rc = C.controllerTargets(list, 'remote_control');
+    assert.deepEqual(rc.map((t) => [t.id, t.eligible]), [['z', true], ['off', false], ['p', false]]);
+    assert.match(rc[1].reason, /commands would expire/);
+    assert.equal(rc[2].reason, 'Has not reported yet');
+    assert.ok(C.controllerTargets(list, 'alert_rule').every((t) => t.eligible));
+  });
+});
+
+describe('CommandCenter renders and settles (no render loop) with the new widgets', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+  const { configureStore } = await import('@reduxjs/toolkit');
+  const { mount, findAll } = await import('./helpers/hookRuntime.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'spaceiot-ccv-'));
+  const fake = (name, code) => { const f = join(dir, `${name}.mjs`); writeFileSync(f, code); return pathToFileURL(f).href; };
+  after(() => { rmSync(dir, { recursive: true, force: true }); delete globalThis.__ccv; });
+  const widgets = ['QuickActionsBar', 'ActivityTrendPanel', 'StatusBreakdownPanel', 'LiveMonitoringPanel', 'DeviceLocationsPanel'];
+  const { CommandCenter } = await loadComponent('components/dashboard/CommandCenter.tsx', {
+    real: ['@/lib/commandCenter', '@/lib/commandCenterTrendStore', '@/lib/hierarchy', '@/lib/controllerAlarms'],
+    fakes: {
+      '@/hooks/useCommandCenter': fake('useCommandCenter', 'export const useCommandCenter = () => globalThis.__ccv();'),
+      './CommandCenterWidgets': fake('widgets', widgets.map((w) => `export function ${w}() { return null; }`).join('\n')),
+    },
+  });
+
+  // Stable data, but (like the real hook) a NEW outer object and new functions on every render.
+  const CONTROLLERS = [ctrl(), ctrl({ id: 'c2', name: 'Well House', link: 'offline', health: 'offline' })];
+  const GROUNDS = [ground()];
+  const MANIFOLDS = [{ id: 'm1', name: 'North', status: 'Active', valvesOn: 1, valvesTotal: 4, alarms: 0 }];
+  const ALARMS = { items: [], loaded: true, loading: false, error: null };
+  const EMPTY = [];
+  const SCOPE = {};
+  const TTN = { apps: EMPTY, stats: null, statsOf: 0, capped: false, loading: false, error: null };
+  const ACTIVITY = { items: EMPTY, loading: false, error: null };
+  const MAN = { list: MANIFOLDS, capped: false, loading: false, error: null };
+  const LIST = { list: EMPTY, loading: false, error: null };
+  const TICKETS = { list: EMPTY, stats: null, open: 0, urgent: 0, loading: false, error: null };
+  globalThis.__ccv = () => ({
+    role: 'admin',
+    access: { canScada: true, canControllers: true, canGround: true, canTickets: true, canNetwork: true, canLegacy: true, canTtn: true, networkProtocols: ['wifi'], hasPermission: () => true, canAccessModule: () => true },
+    overview: {
+      canControllers: true, canGround: true, tree: null, scope: SCOPE, controllers: CONTROLLERS, grounds: GROUNDS, loading: false, errors: EMPTY,
+      retry: () => {}, lastUpdate: null, groundLinked: true, groundBroker: { configured: true, connected: true, state: 'connected' }, groundTruncated: false,
+      controllersLoaded: true, groundLoaded: true, controllerError: null, groundError: null, alarms: ALARMS, brokerConnected: true, entryCount: 2,
+    },
+    manifolds: MAN, network: LIST, legacy: LIST, ttn: TTN, activity: ACTIVITY, tickets: TICKETS,
+    refresh: () => {}, refreshing: false, lastRefreshed: null,
+  });
+  const store = configureStore({ reducer: (s = { auth: { user: { _id: 'u1', name: 'Test User' } } }) => s });
+
+  test('settles, takes the first trend sample, and passes real counts and gated actions to the widgets', async () => {
+    const h = mount(CommandCenter, store);
+    try {
+    const tree = await h.settle();
+    assert.ok(h.renders < 10, `settled after ${h.renders} renders`);
+    const el = (name) => findAll(tree, (n) => typeof n.type === 'function' && n.type.name === name)[0];
+    assert.deepEqual(el('QuickActionsBar').props.actions.map((a) => a.key), ['add_device', 'register_controller', 'alert_rule', 'report', 'remote_control']);
+    const samples = el('ActivityTrendPanel').props.samples;
+    assert.equal(samples.length, 1);
+    assert.deepEqual({ online: samples[0].online, down: samples[0].down }, { online: 3, down: 1 }, '2 controllers (1 live) + 1 well + 1 manifold');
+    assert.equal(el('StatusBreakdownPanel').props.breakdown.total, 4);
+    assert.deepEqual(el('LiveMonitoringPanel').props.rows.map((r) => r.name), ['Well House', 'Pump House', 'Well 1', 'North'], 'problems first; equal report times by name');
+    assert.equal(el('DeviceLocationsPanel').props.canOpenMap, true);
+    } finally { h.unmount(); }
   });
 });
