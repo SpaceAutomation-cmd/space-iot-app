@@ -510,7 +510,7 @@ export function AddDeviceModal({ open, initialProtocol, device: editDevice, onCl
                   type="submit"
                   form="add-device-form"
                   disabled={loading || !name.trim()}
-                  className="flex items-center gap-2 px-5 py-2 text-sm font-medium bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                  className="flex items-center gap-2 px-5 py-2 text-sm font-medium btn-primary bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
                   {loading && (
                     <motion.div

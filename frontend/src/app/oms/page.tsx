@@ -405,7 +405,7 @@ export default function OmsPage() {
                     return (
                       <div
                         key={m._id}
-                        className="rounded-2xl border border-border/50 bg-card/60 backdrop-blur-sm p-5 space-y-4 hover:border-brand-500/30 hover:-translate-y-0.5 hover:shadow-lg transition-all duration-300"
+                        className="surface-card rounded-2xl border border-border/50 bg-card/60 backdrop-blur-sm p-5 space-y-4 hover:border-brand-500/30 hover:-translate-y-0.5 hover:shadow-lg transition-all duration-300"
                       >
                         <div className="flex items-center justify-between">
                           <h3 className="font-bold text-sm">{m.name}</h3>
@@ -548,7 +548,7 @@ export default function OmsPage() {
                   <p className="text-muted-foreground text-sm">No alarms match the current filter.</p>
                 </div>
               ) : (
-                <div className="rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-hidden">
+                <div className="surface-card rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-hidden">
                   <div className="overflow-x-auto">
                     <table className="w-full text-sm">
                       <thead>
@@ -663,7 +663,7 @@ export default function OmsPage() {
                   <p className="text-muted-foreground text-sm">No components registered.</p>
                 </div>
               ) : (
-                <div className="rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-hidden">
+                <div className="surface-card rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-hidden">
                   <div className="overflow-x-auto">
                     <table className="w-full text-sm">
                       <thead>

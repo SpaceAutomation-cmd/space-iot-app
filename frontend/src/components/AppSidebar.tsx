@@ -74,16 +74,16 @@ function NavItem({ href, icon: Icon, label, collapsed, active, variant = 'defaul
   const content = (
     <div
       className={`
-        group relative flex items-center gap-3 rounded-lg cursor-pointer select-none
+        group relative flex items-center gap-3 rounded-lg cursor-pointer select-none font-medium
         transition-all duration-150
         ${collapsed ? 'justify-center p-2.5' : 'px-3 py-2.5'}
         ${active
-          ? isDanger
-            ? 'bg-red-500/10 text-red-400'
-            : 'bg-cyan-500/10 text-cyan-700 dark:bg-[#00e5ff]/10 dark:text-[#00e5ff]'
+          ? `bg-nav-active text-white font-semibold shadow-md shadow-brand-500/25 dark:font-medium dark:shadow-none ${isDanger
+            ? 'dark:bg-red-500/10 dark:text-red-400'
+            : 'dark:bg-[#00e5ff]/10 dark:text-[#00e5ff]'}`
           : isDanger
-            ? 'text-muted-foreground/70 hover:text-red-400 hover:bg-red-500/8'
-            : 'text-muted-foreground/70 hover:text-foreground hover:bg-muted/50'
+            ? 'text-muted-foreground dark:text-muted-foreground/70 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10'
+            : 'text-muted-foreground dark:text-muted-foreground/70 hover:text-brand-700 dark:hover:text-foreground hover:bg-secondary dark:hover:bg-muted/50'
         }
       `}
     >
@@ -91,7 +91,7 @@ function NavItem({ href, icon: Icon, label, collapsed, active, variant = 'defaul
       {active && (
         <motion.div
           layoutId={`${idPrefix}-pill-${isDanger ? 'danger' : 'default'}`}
-          className={`absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-r-full ${isDanger ? 'bg-red-400' : 'bg-cyan-600 dark:bg-[#00e5ff]'}`}
+          className={`absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-r-full bg-white/90 ${isDanger ? 'dark:bg-red-400' : 'dark:bg-[#00e5ff]'}`}
           transition={{ type: 'spring', stiffness: 500, damping: 40 }}
         />
       )}
@@ -109,7 +109,7 @@ function NavItem({ href, icon: Icon, label, collapsed, active, variant = 'defaul
             animate={{ opacity: 1, width: 'auto' }}
             exit={{ opacity: 0, width: 0 }}
             transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-            className="text-sm font-medium whitespace-nowrap overflow-hidden tracking-tight"
+            className="text-sm [font-weight:inherit] whitespace-nowrap overflow-hidden tracking-tight"
           >
             {label}
           </motion.span>
@@ -149,7 +149,7 @@ function SectionLabel({ label, collapsed }: { label: string; collapsed: boolean 
     return <div className="mx-3 my-1.5 h-px bg-border/40" />;
   }
   return (
-    <p className="px-3 pt-3 pb-1 text-[10px] font-semibold text-muted-foreground/40 uppercase tracking-[1.5px]">
+    <p className="px-3 pt-3 pb-1 text-[10px] font-semibold text-muted-foreground dark:text-muted-foreground/40 uppercase tracking-[1.5px]">
       {label}
     </p>
   );
@@ -214,9 +214,9 @@ function SidebarInner({ isMobile = false, collapsed, primary, secondary, showAdm
             >
               <p className="font-display font-bold text-base leading-none tracking-wide">
                 <span className="text-foreground">Space</span>
-                <span className="text-cyan-600 dark:text-[#00e5ff]">IoT</span>
+                <span className="text-primary dark:text-[#00e5ff]">IoT</span>
               </p>
-              <p className="text-[9px] text-muted-foreground/40 mt-0.5 font-data tracking-[2px] uppercase">Platform</p>
+              <p className="text-[9px] text-muted-foreground dark:text-muted-foreground/40 mt-0.5 font-data tracking-[2px] uppercase">Platform</p>
             </motion.div>
           )}
         </AnimatePresence>
@@ -301,7 +301,7 @@ function SidebarInner({ isMobile = false, collapsed, primary, secondary, showAdm
                 {/* Avatar */}
                 <div
                   className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 text-xs font-bold text-white"
-                  style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
+                  style={{ background: 'var(--gradient-cta)' }}
                 >
                   {initials}
                 </div>
@@ -323,7 +323,7 @@ function SidebarInner({ isMobile = false, collapsed, primary, secondary, showAdm
           <div className="flex justify-center">
             <div
               className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-white cursor-default"
-              style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
+              style={{ background: 'var(--gradient-cta)' }}
               title={user.name || user.email}
             >
               {initials}
@@ -419,7 +419,7 @@ export function AppSidebar() {
     <>
       {/* ── Desktop sidebar ────────────────────────────────── */}
       <motion.aside
-        className="hidden lg:flex flex-col bg-card/95 border-r border-border/50 relative z-30 h-screen shrink-0"
+        className="hidden lg:flex flex-col bg-sidebar dark:bg-sidebar/95 border-r border-border dark:border-border/50 relative z-30 h-screen shrink-0"
         // Mount at the restored width (no 57→64 px settle on navigation/reload); only user toggles animate.
         initial={false}
         animate={{ width: collapsed ? 64 : 232 }}
@@ -463,7 +463,7 @@ export function AppSidebar() {
               onClick={() => setMobileOpen(false)}
             />
             <motion.aside
-              className="app-safe-y lg:hidden fixed inset-y-0 left-0 w-60 bg-card border-r border-border/50 z-50 flex flex-col shadow-xl"
+              className="app-safe-y lg:hidden fixed inset-y-0 left-0 w-60 bg-sidebar border-r border-border dark:border-border/50 z-50 flex flex-col shadow-xl"
               initial={{ x: -260 }}
               animate={{ x: 0 }}
               exit={{ x: -260 }}

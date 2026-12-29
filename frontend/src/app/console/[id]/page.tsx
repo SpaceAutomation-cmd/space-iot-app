@@ -245,7 +245,7 @@ export default function ConsoleDashboardPage() {
                     size="sm"
                     onClick={handleDone}
                     disabled={saving}
-                    className="gap-1.5 h-8 text-xs bg-brand-500 hover:bg-brand-600 text-white"
+                    className="gap-1.5 h-8 text-xs btn-primary bg-brand-500 hover:bg-brand-600 text-white"
                   >
                     {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
                     Done
@@ -389,7 +389,7 @@ export default function ConsoleDashboardPage() {
                   size="sm"
                   onClick={handleMetaSave}
                   disabled={!metaForm.name.trim()}
-                  className="flex-1 bg-brand-500 hover:bg-brand-600 text-white"
+                  className="flex-1 btn-primary bg-brand-500 hover:bg-brand-600 text-white"
                 >
                   Save
                 </Button>

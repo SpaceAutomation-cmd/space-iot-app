@@ -1,3 +1,18 @@
+/**
+ * Status accents for fills, borders, rings and gradients. Light takes the --status-* tokens from
+ * globals.css; dark (token unset) falls back to the stock Tailwind colour. Text utilities keep the
+ * stock scale: the bright accents are too light to read as text on white.
+ */
+const accent = (token, fallback) => ({ 500: `rgb(var(--status-${token}, ${fallback}) / <alpha-value>)` });
+const statusAccents = {
+  emerald: accent('success', '16 185 129'),
+  green: accent('success', '34 197 94'),
+  amber: accent('warning', '245 158 11'),
+  sky: accent('info', '14 165 233'),
+};
+const brand = Object.fromEntries([50, 100, 200, 300, 400, 500, 600, 700, 800, 900]
+  .map((step) => [step, `rgb(var(--brand-${step}) / <alpha-value>)`]));
+
 /** @type {import('tailwindcss').Config} */
 module.exports = {
   darkMode: ["class"],
@@ -29,6 +44,7 @@ module.exports = {
         },
         background: 'hsl(var(--background) / <alpha-value>)',
         foreground: 'hsl(var(--foreground) / <alpha-value>)',
+        sidebar: 'hsl(var(--sidebar) / <alpha-value>)',
         card: 'hsl(var(--card) / <alpha-value>)',
         'card-foreground': 'hsl(var(--card-foreground) / <alpha-value>)',
         popover: 'hsl(var(--popover) / <alpha-value>)',
@@ -46,19 +62,17 @@ module.exports = {
         border: 'hsl(var(--border) / <alpha-value>)',
         input: 'hsl(var(--input) / <alpha-value>)',
         ring: 'hsl(var(--ring) / <alpha-value>)',
+        signal: 'rgb(var(--signal) / <alpha-value>)',
         // Premium brand colors
-        brand: {
-          50: '#f0f4ff',
-          100: '#e0e9ff',
-          200: '#c7d7fe',
-          300: '#a5b8fc',
-          400: '#818cf8',
-          500: '#6366f1',
-          600: '#4f46e5',
-          700: '#4338ca',
-          800: '#3730a3',
-          900: '#312e81',
-        },
+        brand,
+      },
+      backgroundColor: statusAccents,
+      borderColor: statusAccents,
+      ringColor: statusAccents,
+      gradientColorStops: statusAccents,
+      backgroundImage: {
+        'primary-gradient': 'var(--gradient-primary)',
+        'nav-active': 'var(--gradient-nav-active)',
       },
       borderRadius: {
         lg: "var(--radius)",
@@ -72,7 +86,7 @@ module.exports = {
         'glow-sm': '0 0 10px rgba(99, 102, 241, 0.2)',
         'glow-lg': '0 0 30px rgba(99, 102, 241, 0.4)',
         'inner-glow': 'inset 0 0 20px rgba(99, 102, 241, 0.1)',
-        'card': '0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px -1px rgba(0, 0, 0, 0.1)',
+        'card': 'var(--shadow-card)',
         'card-hover': '0 10px 40px -10px rgba(99, 102, 241, 0.2), 0 2px 8px -2px rgba(0, 0, 0, 0.05)',
         'iot-cyan': '0 0 20px rgba(0,229,255,0.35)',
         'iot-cyan-lg': '0 0 50px rgba(0,229,255,0.4), 0 0 100px rgba(0,229,255,0.15)',

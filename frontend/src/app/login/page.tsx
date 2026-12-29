@@ -290,12 +290,12 @@ function LoginForm() {
         {/* Mobile logo */}
         <div className="lg:hidden flex items-center gap-2.5 px-6 pt-6">
           <div className="relative">
-            <div className="absolute inset-0 bg-[#00e5ff]/20 rounded-xl blur-sm" />
+            <div className="absolute inset-0 bg-signal/20 rounded-xl blur-sm" />
             <Image src="/icon.png" alt="Space IoT" width={32} height={32} className="relative w-8 h-8 rounded-xl object-contain" />
           </div>
           <span className="font-display font-bold text-xl">
             <span className="text-foreground">Space</span>
-            <span style={{ color: '#00e5ff' }}>IoT</span>
+            <span style={{ color: 'rgb(var(--signal))' }}>IoT</span>
           </span>
         </div>
 
@@ -312,7 +312,7 @@ function LoginForm() {
               <h2 className="text-2xl font-bold tracking-tight">Sign in</h2>
               <p className="text-sm text-muted-foreground mt-1.5">
                 Don&apos;t have an account?{' '}
-                <Link href="/register" className="font-medium transition-colors hover:opacity-80" style={{ color: '#00e5ff' }}>
+                <Link href="/register" className="font-medium transition-colors hover:opacity-80" style={{ color: 'rgb(var(--signal))' }}>
                   Create one free
                 </Link>
               </p>
@@ -354,10 +354,10 @@ function LoginForm() {
                 <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Email</label>
                 <div className={`relative rounded-xl border transition-all duration-150 ${
                   focused === 'email'
-                    ? 'border-[#00e5ff]/50 ring-4 ring-[#00e5ff]/6 shadow-[0_0_0_1px_rgba(0,229,255,0.1)]'
+                    ? 'border-signal/50 ring-4 ring-signal/6 shadow-[0_0_0_1px_rgba(0,229,255,0.1)]'
                     : 'border-border/60 hover:border-border'
                 }`}>
-                  <Mail className={`absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 transition-colors ${focused === 'email' ? 'text-[#00e5ff]' : 'text-muted-foreground/60'}`} />
+                  <Mail className={`absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 transition-colors ${focused === 'email' ? 'text-signal' : 'text-muted-foreground/60'}`} />
                   <input
                     type="email"
                     required
@@ -377,10 +377,10 @@ function LoginForm() {
                 <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Password</label>
                 <div className={`relative rounded-xl border transition-all duration-150 ${
                   focused === 'password'
-                    ? 'border-[#00e5ff]/50 ring-4 ring-[#00e5ff]/6 shadow-[0_0_0_1px_rgba(0,229,255,0.1)]'
+                    ? 'border-signal/50 ring-4 ring-signal/6 shadow-[0_0_0_1px_rgba(0,229,255,0.1)]'
                     : 'border-border/60 hover:border-border'
                 }`}>
-                  <Lock className={`absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 transition-colors ${focused === 'password' ? 'text-[#00e5ff]' : 'text-muted-foreground/60'}`} />
+                  <Lock className={`absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 transition-colors ${focused === 'password' ? 'text-signal' : 'text-muted-foreground/60'}`} />
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
@@ -404,7 +404,7 @@ function LoginForm() {
 
               {/* Forgot password */}
               <div className="flex justify-end -mt-1">
-                <Link href="/forgot-password" className="text-xs font-medium hover:opacity-80 transition-colors" style={{ color: '#00e5ff' }}>
+                <Link href="/forgot-password" className="text-xs font-medium hover:opacity-80 transition-colors" style={{ color: 'rgb(var(--signal))' }}>
                   Forgot password?
                 </Link>
               </div>
@@ -414,7 +414,7 @@ function LoginForm() {
                 type="submit"
                 disabled={loading || !email || !password}
                 className="relative w-full py-3 rounded-xl font-semibold text-sm text-white disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 group overflow-hidden"
-                style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
+                style={{ background: 'var(--gradient-cta)' }}
               >
                 {/* Shimmer on hover */}
                 <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-700" />
@@ -478,7 +478,7 @@ function LoginForm() {
                       onClick={handle2FASubmit}
                       disabled={twoFACode.length !== 6 || twoFALoading}
                       className="relative w-full py-3 rounded-xl font-semibold text-sm text-white disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 group overflow-hidden mb-4"
-                      style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
+                      style={{ background: 'var(--gradient-cta)' }}
                     >
                       <span className="relative z-10 flex items-center justify-center gap-2">
                         {twoFALoading ? (
@@ -504,7 +504,7 @@ function LoginForm() {
               <div className="grid grid-cols-2 gap-2">
                 {([
                   { id: 'individual' as const, icon: Shield, title: 'Individual', desc: 'Personal admin, standalone deployment', color: 'text-emerald-400', activeBg: 'bg-emerald-500/8 border-emerald-500/40', inactiveBg: 'bg-emerald-500/3 border-emerald-500/10' },
-                  { id: 'team' as const,       icon: Users,  title: 'Team',       desc: 'Role-based, multi-user collaboration',  color: 'text-[#00e5ff]',  activeBg: 'bg-[#00e5ff]/8 border-[#00e5ff]/40', inactiveBg: 'bg-[#00e5ff]/3 border-[#00e5ff]/10' },
+                  { id: 'team' as const,       icon: Users,  title: 'Team',       desc: 'Role-based, multi-user collaboration',  color: 'text-signal',  activeBg: 'bg-signal/8 border-signal/40', inactiveBg: 'bg-signal/3 border-signal/10' },
                 ]).map(c => {
                   const active = loginMode === c.id;
                   return (
@@ -512,12 +512,12 @@ function LoginForm() {
                       key={c.id}
                       type="button"
                       onClick={() => handleModeSelect(c.id)}
-                      className={`rounded-xl border p-3 text-left transition-all duration-150 ${active ? c.activeBg : c.inactiveBg} ${active ? 'ring-1 ring-inset ' + (c.id === 'individual' ? 'ring-emerald-500/30' : 'ring-[#00e5ff]/30') : ''}`}
+                      className={`rounded-xl border p-3 text-left transition-all duration-150 ${active ? c.activeBg : c.inactiveBg} ${active ? 'ring-1 ring-inset ' + (c.id === 'individual' ? 'ring-emerald-500/30' : 'ring-signal/30') : ''}`}
                     >
                       <div className="flex items-center gap-1.5 mb-1">
                         <c.icon className={`w-3.5 h-3.5 ${active ? c.color : 'text-muted-foreground/50'}`} />
                         <p className={`text-xs font-semibold ${active ? c.color : 'text-muted-foreground/70'}`}>{c.title}</p>
-                        {active && <span className="ml-auto w-1.5 h-1.5 rounded-full" style={{ background: c.id === 'individual' ? '#22c55e' : '#00e5ff' }} />}
+                        {active && <span className="ml-auto w-1.5 h-1.5 rounded-full" style={{ background: c.id === 'individual' ? '#22c55e' : 'rgb(var(--signal))' }} />}
                       </div>
                       <p className="text-[10px] text-muted-foreground/50 leading-relaxed">{c.desc}</p>
                     </button>

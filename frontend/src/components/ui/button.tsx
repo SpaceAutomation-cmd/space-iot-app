@@ -22,7 +22,7 @@ const buttonVariants = cva(
         link: "text-primary underline-offset-4 hover:underline",
         // Premium variants
         premium:
-          "relative overflow-hidden bg-gradient-to-r from-brand-500 via-purple-500 to-brand-600 text-white shadow-md hover:shadow-glow transition-all duration-300",
+          "relative overflow-hidden bg-primary-gradient dark:bg-gradient-to-r dark:from-brand-500 dark:via-purple-500 dark:to-brand-600 text-white shadow-md hover:shadow-glow transition-all duration-300",
         success:
           "bg-gradient-to-r from-emerald-500 to-green-600 text-white shadow-sm hover:shadow-md hover:shadow-emerald-500/30 hover:from-emerald-600 hover:to-green-700",
         glow: "relative bg-primary/90 text-primary-foreground shadow-glow hover:shadow-glow-lg transition-all duration-300",
@@ -47,6 +47,10 @@ const buttonVariants = cva(
   }
 )
 
+/** The primary gradient, unless the caller sets its own background (a red "Delete" must stay red). */
+const primarySurface = (variant: ButtonProps["variant"], className?: string) =>
+  (variant ?? "default") === "default" && !/(^|\s)bg-/.test(className ?? "") ? "btn-primary" : ""
+
 export interface ButtonProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement>,
     VariantProps<typeof buttonVariants> {
@@ -62,7 +66,7 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     if (noAnimation || asChild) {
       return (
         <Comp
-          className={cn(buttonVariants({ variant, size, className }))}
+          className={cn(buttonVariants({ variant, size }), primarySurface(variant, className), className)}
           ref={ref}
           {...props}
         />
@@ -79,7 +83,7 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         variants={buttonAnimationVariants}
       >
         <button
-          className={cn(buttonVariants({ variant, size, className }))}
+          className={cn(buttonVariants({ variant, size }), primarySurface(variant, className), className)}
           ref={ref}
           {...props}
         />

@@ -139,7 +139,7 @@ export function PendingDevicesInbox({ inbox, onChanged }: Props) {
                     <td className="px-3 py-2.5">
                       <div className="flex justify-end gap-2">
                         <button type="button" onClick={() => setApproveTarget(p)} disabled={!!blocker} title={blocker ?? 'Register, arm and connect this controller'}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-gradient-to-r from-brand-500 to-cyan-500 text-white whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed">
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-primary-gradient text-white whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed">
                           <PlugZap className="w-3.5 h-3.5" aria-hidden="true" /> Approve &amp; Connect
                         </button>
                         <button type="button" onClick={() => setRejectTarget(p)} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-border/60 hover:border-red-500/40 hover:text-red-700 dark:hover:text-red-400">
@@ -269,7 +269,7 @@ export function ApprovePendingDialog({ device, onClose, onApproved }: { device: 
           It appears in the Registry now and turns online after its next retry.
         </p>
         <div className="flex justify-end">
-          <button type="button" onClick={onClose} className="px-4 py-2 text-sm font-semibold rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white">Done</button>
+          <button type="button" onClick={onClose} className="px-4 py-2 text-sm font-semibold rounded-xl bg-primary-gradient text-white">Done</button>
         </div>
       </DialogShell>
     );
@@ -368,7 +368,7 @@ export function ApprovePendingDialog({ device, onClose, onApproved }: { device: 
         )}
         <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
           <button type="button" onClick={onClose} disabled={busy} className="px-4 py-2 text-sm rounded-xl border border-border/50 disabled:opacity-50">Cancel</button>
-          <button type="submit" disabled={busy || !board.ok} className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white disabled:opacity-50 disabled:cursor-not-allowed">
+          <button type="submit" disabled={busy || !board.ok} className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl bg-primary-gradient text-white disabled:opacity-50 disabled:cursor-not-allowed">
             {busy ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <PlugZap className="w-4 h-4" aria-hidden="true" />} Approve &amp; Connect
           </button>
         </div>

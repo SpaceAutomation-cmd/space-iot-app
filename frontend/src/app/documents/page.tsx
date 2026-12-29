@@ -40,7 +40,7 @@ export default function DocumentsPage() {
             </p>
           </section>
 
-          <section className="rounded-xl border border-border/50 bg-card/60 p-5">
+          <section className="surface-card rounded-xl border border-border/50 bg-card/60 p-5">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
               <Paperclip className="h-4 w-4 text-brand-600 dark:text-brand-400" aria-hidden="true" />
               Where documents work today

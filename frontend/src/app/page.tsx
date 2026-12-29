@@ -374,8 +374,8 @@ export default function HomePage() {
           <motion.div initial="hidden" animate="visible" variants={stagger}>
             {/* Badge */}
             <motion.div variants={fadeUp} className="flex justify-center mb-7">
-              <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full border border-[#00e5ff]/20 bg-[#00e5ff]/5 text-xs font-medium tracking-widest uppercase font-data" style={{ color: '#00e5ff' }}>
-                <span className="w-2 h-2 rounded-full node-pulse-1" style={{ background: '#00e5ff' }} />
+              <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full border border-signal/20 bg-signal/5 text-xs font-medium tracking-widest uppercase font-data" style={{ color: 'rgb(var(--signal))' }}>
+                <span className="w-2 h-2 rounded-full node-pulse-1" style={{ background: 'rgb(var(--signal))' }} />
                 Industrial IoT Monitoring Platform
               </span>
             </motion.div>
@@ -386,7 +386,7 @@ export default function HomePage() {
               className="font-display text-6xl md:text-7xl lg:text-8xl font-bold text-foreground leading-[0.9] mb-6 tracking-tight"
             >
               Monitor Every{' '}
-              <span className="bg-gradient-to-r from-[#00e5ff] to-brand-400 bg-clip-text text-transparent">Machine.</span>
+              <span className="bg-gradient-to-r from-signal to-brand-400 bg-clip-text text-transparent">Machine.</span>
               <br />
               <span style={{ color: PURPLE }}>Every Sensor.</span>
               <br />
@@ -406,7 +406,7 @@ export default function HomePage() {
               <Link
                 href="/dashboard"
                 className="relative inline-flex items-center justify-center gap-2 px-8 py-4 rounded-full font-display font-bold text-base tracking-wide text-white overflow-hidden group transition-all duration-300 hover:scale-[1.02]"
-                style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
+                style={{ background: 'var(--gradient-cta)' }}
               >
                 <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-700" />
                 <span className="relative z-10 flex items-center gap-2">
@@ -416,8 +416,8 @@ export default function HomePage() {
               {!isLoggedIn && (
                 <Link
                   href="/login"
-                  className="inline-flex items-center justify-center gap-2 px-8 py-4 rounded-full font-display font-bold text-base tracking-wide transition-all duration-300 border border-[#00e5ff]/25 bg-[#00e5ff]/5 hover:bg-[#00e5ff]/10 hover:border-[#00e5ff]/40"
-                  style={{ color: '#00e5ff' }}
+                  className="inline-flex items-center justify-center gap-2 px-8 py-4 rounded-full font-display font-bold text-base tracking-wide transition-all duration-300 border border-signal/25 bg-signal/5 hover:bg-signal/10 hover:border-signal/40"
+                  style={{ color: 'rgb(var(--signal))' }}
                 >
                   Sign In to Portal
                 </Link>
@@ -430,7 +430,7 @@ export default function HomePage() {
               className="mt-16 pt-10 grid grid-cols-2 md:grid-cols-4 gap-6 max-w-3xl mx-auto border-t border-border/40"
             >
               {[
-                { v: '247+',   l: 'Devices Online',    color: '#00e5ff' },
+                { v: '247+',   l: 'Devices Online',    color: 'rgb(var(--signal))' },
                 { v: '12.4k',  l: 'Data Streams/sec',  color: PURPLE },
                 { v: '24/7',   l: 'Monitoring Window', color: GREEN },
                 { v: 'RBAC',   l: 'Access Model',      color: BRAND4 },
@@ -1170,7 +1170,7 @@ export default function HomePage() {
               <Link
                 href="/dashboard"
                 className="relative inline-flex items-center justify-center gap-3 px-10 py-5 rounded-full font-display font-bold text-lg tracking-wide text-white overflow-hidden group transition-all duration-300 hover:scale-[1.02]"
-                style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
+                style={{ background: 'var(--gradient-cta)' }}
               >
                 <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-700" />
                 <span className="relative z-10 flex items-center gap-3">

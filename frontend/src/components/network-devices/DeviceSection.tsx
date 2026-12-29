@@ -95,7 +95,7 @@ export function DeviceSection({ protocol, devices, loading, onAdd, onEdit, onDel
         {/* Add button */}
         <button
           onClick={onAdd}
-          className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-gradient-to-r from-brand-500 via-cyan-500 to-brand-600 text-white rounded-xl hover:shadow-lg hover:shadow-brand-500/20 transition-all whitespace-nowrap"
+          className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-primary-gradient dark:bg-gradient-to-r dark:from-brand-500 dark:via-cyan-500 dark:to-brand-600 text-white rounded-xl hover:shadow-lg hover:shadow-brand-500/20 transition-all whitespace-nowrap"
         >
           <Plus className="w-4 h-4" />
           Add Device
@@ -163,7 +163,7 @@ export function DeviceSection({ protocol, devices, loading, onAdd, onEdit, onDel
           {!search && statusFilter === 'all' && (
             <button
               onClick={onAdd}
-              className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-primary text-primary-foreground rounded-xl hover:bg-primary/90 transition-colors"
+              className="flex items-center gap-2 px-4 py-2 text-sm font-medium btn-primary bg-primary text-primary-foreground rounded-xl hover:bg-primary/90 transition-colors"
             >
               <Plus className="w-4 h-4" />
               Add Your First Device

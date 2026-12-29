@@ -10,12 +10,11 @@
 import { memo, useMemo } from 'react';
 import { Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useTheme } from 'next-themes';
-import { TREND_SERIES, type StatusBreakdown, type TrendSample } from '@/lib/commandCenter';
-import { HEALTH_COLORS } from '@/lib/assetOverview';
+import { STATUS_COLORS, TREND_SERIES, type StatusBreakdown, type TrendSample } from '@/lib/commandCenter';
 
 const PALETTE = {
   dark: { grid: 'rgba(148,163,184,0.12)', axis: '#94a3b8', tip: '#0f172a', tipBorder: 'rgba(148,163,184,0.25)', text: '#e2e8f0', empty: 'rgba(148,163,184,0.18)' },
-  light: { grid: 'rgba(100,116,139,0.15)', axis: '#64748b', tip: '#ffffff', tipBorder: 'rgba(100,116,139,0.25)', text: '#0f172a', empty: 'rgba(100,116,139,0.15)' },
+  light: { grid: '#DBE5F4', axis: '#64748B', tip: '#FFFFFF', tipBorder: '#DBE5F4', text: '#101B35', empty: '#DBE5F4' },
 };
 function usePalette() {
   const { resolvedTheme } = useTheme();
@@ -76,7 +75,7 @@ function StatusDonutImpl({ breakdown }: { breakdown: StatusBreakdown }) {
           <Pie data={data.length ? data : [{ key: 'none', count: 1 }]} dataKey="count" nameKey="label" innerRadius="70%" outerRadius="100%"
             paddingAngle={data.length > 1 ? 2 : 0} stroke="none" isAnimationActive={false} startAngle={90} endAngle={-270}>
             {(data.length ? data : [{ key: 'none' }]).map((s) => (
-              <Cell key={s.key} fill={s.key === 'none' ? p.empty : HEALTH_COLORS[s.key as keyof typeof HEALTH_COLORS]} />
+              <Cell key={s.key} fill={s.key === 'none' ? p.empty : STATUS_COLORS[s.key as keyof typeof STATUS_COLORS]} />
             ))}
           </Pie>
         </PieChart>

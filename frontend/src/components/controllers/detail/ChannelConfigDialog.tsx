@@ -198,7 +198,7 @@ export function ChannelConfigDialog({ deviceId, controllerName, channels, counts
 
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} disabled={busy} className="px-4 py-2 text-sm font-medium rounded-xl border border-border/50 disabled:opacity-50">Cancel</button>
-          <button type="button" onClick={save} disabled={busy} className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white disabled:opacity-50">
+          <button type="button" onClick={save} disabled={busy} className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl bg-primary-gradient text-white disabled:opacity-50">
             {busy && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />} Save
           </button>
         </div>

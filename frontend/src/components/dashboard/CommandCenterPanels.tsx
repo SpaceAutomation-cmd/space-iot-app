@@ -12,11 +12,11 @@ import { relativeTime } from '@/lib/dashboard';
 import { Panel } from './KpiTile';
 
 const LEVEL = {
-  healthy: { ring: 'ring-emerald-500/40', bg: 'from-emerald-500/15 via-emerald-500/5', text: 'text-emerald-800 dark:text-emerald-300', icon: ShieldCheck },
-  degraded: { ring: 'ring-amber-500/50', bg: 'from-amber-500/20 via-amber-500/5', text: 'text-amber-900 dark:text-amber-300', icon: AlertTriangle },
-  critical: { ring: 'ring-red-500/60', bg: 'from-red-500/20 via-red-500/5', text: 'text-red-800 dark:text-red-300', icon: AlertOctagon },
-  unknown: { ring: 'ring-border', bg: 'from-muted/70 via-muted/20', text: 'text-muted-foreground', icon: HelpCircle },
-  loading: { ring: 'ring-border', bg: 'from-muted/60 via-muted/20', text: 'text-muted-foreground', icon: Loader2 },
+  healthy: { ring: 'ring-emerald-500/40', bg: 'cc-status-healthy', text: 'text-emerald-800 dark:text-emerald-300', icon: ShieldCheck },
+  degraded: { ring: 'ring-amber-500/50', bg: 'cc-status-degraded', text: 'text-amber-900 dark:text-amber-300', icon: AlertTriangle },
+  critical: { ring: 'ring-red-500/60', bg: 'cc-status-critical', text: 'text-red-800 dark:text-red-300', icon: AlertOctagon },
+  unknown: { ring: 'ring-border', bg: 'cc-status-neutral', text: 'text-muted-foreground', icon: HelpCircle },
+  loading: { ring: 'ring-border', bg: 'cc-status-neutral', text: 'text-muted-foreground', icon: Loader2 },
 } as const;
 
 const SERVICE_DOT: Record<ServiceStatus['state'], string> = {
@@ -28,7 +28,7 @@ function StatusBannerImpl({ health, services }: { health: PlatformHealth; servic
   const Icon = l.icon;
   const [first, ...rest] = health.reasons;
   return (
-    <section aria-labelledby="cc-status" className={`rounded-2xl ring-1 ${l.ring} bg-gradient-to-r ${l.bg} to-transparent bg-card p-4 sm:p-5`}>
+    <section aria-labelledby="cc-status" className={`rounded-[18px] ring-1 ${l.ring} ${l.bg} bg-card p-4 sm:p-5`}>
       <div className="flex flex-col lg:flex-row lg:items-center gap-4 lg:gap-6">
         <div className="flex items-start gap-3 min-w-0 flex-1">
           <span className={`grid place-items-center w-11 h-11 rounded-xl bg-card/80 ring-1 ring-inset ${l.ring} shrink-0`} aria-hidden="true">

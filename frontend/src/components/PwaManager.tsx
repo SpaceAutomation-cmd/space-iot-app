@@ -103,7 +103,7 @@ export function PwaManager() {
             <button
               type="button"
               onClick={() => void install()}
-              className="shrink-0 rounded-xl bg-brand-600 px-3 py-2 text-sm font-semibold text-white hover:bg-brand-500"
+              className="shrink-0 rounded-xl btn-primary bg-brand-600 px-3 py-2 text-sm font-semibold text-white hover:bg-brand-500"
             >
               Install SpaceIoT App
             </button>

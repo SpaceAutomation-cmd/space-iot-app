@@ -54,10 +54,10 @@ function Field({
       </label>
       <div className={`relative rounded-xl border transition-all duration-150 ${
         focused
-          ? 'border-[#00e5ff]/50 ring-4 ring-[#00e5ff]/6'
+          ? 'border-signal/50 ring-4 ring-signal/6'
           : 'border-border/60 hover:border-border'
       }`}>
-        <Icon className={`absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 transition-colors ${focused ? 'text-[#00e5ff]' : 'text-muted-foreground/60'}`} />
+        <Icon className={`absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 transition-colors ${focused ? 'text-signal' : 'text-muted-foreground/60'}`} />
         <input
           type={type}
           value={value}
@@ -90,10 +90,10 @@ function PasswordField({
       <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">{label}</label>
       <div className={`relative rounded-xl border transition-all duration-150 ${
         focused
-          ? 'border-[#00e5ff]/50 ring-4 ring-[#00e5ff]/6'
+          ? 'border-signal/50 ring-4 ring-signal/6'
           : 'border-border/60 hover:border-border'
       }`}>
-        <Lock className={`absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 transition-colors ${focused ? 'text-[#00e5ff]' : 'text-muted-foreground/60'}`} />
+        <Lock className={`absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 transition-colors ${focused ? 'text-signal' : 'text-muted-foreground/60'}`} />
         <input
           type={show ? 'text' : 'password'}
           autoComplete={autoComplete}
@@ -307,7 +307,7 @@ export default function SettingsPage() {
                   type="submit"
                   disabled={loading}
                   className="relative px-5 py-2.5 rounded-xl font-semibold text-sm text-white disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 group overflow-hidden"
-                  style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
+                  style={{ background: 'var(--gradient-cta)' }}
                 >
                   <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-700" />
                   <span className="relative z-10">{loading ? 'Saving…' : 'Save Changes'}</span>
@@ -322,10 +322,10 @@ export default function SettingsPage() {
               <h2 className="font-semibold text-lg">Security</h2>
 
               {user?.authProvider === 'google' ? (
-                <div className="flex items-start gap-3 px-4 py-3 rounded-xl bg-[#00e5ff]/5 border border-[#00e5ff]/20">
-                  <Info className="w-4 h-4 text-[#00e5ff] mt-0.5 shrink-0" />
+                <div className="flex items-start gap-3 px-4 py-3 rounded-xl bg-signal/5 border border-signal/20">
+                  <Info className="w-4 h-4 text-signal mt-0.5 shrink-0" />
                   <div>
-                    <p className="text-sm font-semibold" style={{ color: '#00e5ff' }}>Google Sign-In account</p>
+                    <p className="text-sm font-semibold" style={{ color: 'rgb(var(--signal))' }}>Google Sign-In account</p>
                     <p className="text-xs text-muted-foreground/60 mt-0.5">
                       Your account uses Google Sign-In. Password changes are not available for this account type.
                     </p>
@@ -370,7 +370,7 @@ export default function SettingsPage() {
                       type="submit"
                       disabled={securityLoading || !currentPwd || !newPwd || !confirmPwd}
                       className="relative px-5 py-2.5 rounded-xl font-semibold text-sm text-white disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 group overflow-hidden"
-                      style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
+                      style={{ background: 'var(--gradient-cta)' }}
                     >
                       <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-700" />
                       <span className="relative z-10">{securityLoading ? 'Updating…' : 'Change Password'}</span>
@@ -427,8 +427,8 @@ export default function SettingsPage() {
                       } finally { setTwoFALoading(false); }
                     }}
                     disabled={twoFALoading}
-                    className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium border border-[#00e5ff]/30 bg-[#00e5ff]/5 hover:bg-[#00e5ff]/10 transition-colors disabled:opacity-50"
-                    style={{ color: '#00e5ff' }}
+                    className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium border border-signal/30 bg-signal/5 hover:bg-signal/10 transition-colors disabled:opacity-50"
+                    style={{ color: 'rgb(var(--signal))' }}
                   >
                     <KeyRound className="w-3.5 h-3.5" />
                     {twoFALoading ? 'Setting up…' : 'Enable 2FA'}
@@ -479,8 +479,8 @@ export default function SettingsPage() {
 
                     <button
                       onClick={() => setTwoFAStep('confirm')}
-                      className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium border border-[#00e5ff]/30 bg-[#00e5ff]/5 hover:bg-[#00e5ff]/10 transition-colors"
-                      style={{ color: '#00e5ff' }}
+                      className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium border border-signal/30 bg-signal/5 hover:bg-signal/10 transition-colors"
+                      style={{ color: 'rgb(var(--signal))' }}
                     >
                       I&apos;ve scanned the QR code →
                     </button>
@@ -511,7 +511,7 @@ export default function SettingsPage() {
                         }}
                         disabled={twoFACode.length !== 6 || twoFALoading}
                         className="px-4 py-2 rounded-xl text-sm font-medium text-white disabled:opacity-50 transition-all"
-                        style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
+                        style={{ background: 'var(--gradient-cta)' }}
                       >
                         {twoFALoading ? 'Verifying…' : 'Enable 2FA'}
                       </button>
@@ -598,7 +598,7 @@ export default function SettingsPage() {
                   {user?.userType === 'individual' ? (
                     <Shield className="w-4 h-4 text-emerald-400 mt-0.5 shrink-0" />
                   ) : (
-                    <Users className="w-4 h-4 text-[#00e5ff] mt-0.5 shrink-0" />
+                    <Users className="w-4 h-4 text-signal mt-0.5 shrink-0" />
                   )}
                   <div className="flex-1">
                     <p className="text-xs text-muted-foreground/60 uppercase tracking-wide font-semibold">Account Type</p>
@@ -606,8 +606,8 @@ export default function SettingsPage() {
                       <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border ${
                         user?.userType === 'individual'
                           ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                          : 'bg-[#00e5ff]/10 border-[#00e5ff]/20'
-                      }`} style={user?.userType !== 'individual' ? { color: '#00e5ff' } : undefined}>
+                          : 'bg-signal/10 border-signal/20'
+                      }`} style={user?.userType !== 'individual' ? { color: 'rgb(var(--signal))' } : undefined}>
                         {user?.userType === 'individual' ? 'Individual' : 'Team'}
                       </span>
                     </div>
@@ -680,11 +680,11 @@ export default function SettingsPage() {
                         onClick={() => setTheme(opt.id)}
                         className={`flex-1 flex flex-col items-center gap-2 px-3 py-3 rounded-xl border transition-all duration-150 ${
                           active
-                            ? 'bg-[#00e5ff]/8 border-[#00e5ff]/40 text-foreground'
+                            ? 'bg-signal/8 border-signal/40 text-foreground'
                             : 'border-border/50 text-muted-foreground hover:border-border hover:text-foreground'
                         }`}
                       >
-                        <Icon className={`w-5 h-5 ${active ? '' : ''}`} style={active ? { color: '#00e5ff' } : {}} />
+                        <Icon className={`w-5 h-5 ${active ? '' : ''}`} style={active ? { color: 'rgb(var(--signal))' } : {}} />
                         <span className="text-xs font-medium">{opt.label}</span>
                       </button>
                     );

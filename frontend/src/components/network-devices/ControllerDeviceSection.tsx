@@ -42,7 +42,7 @@ function ControllerDeviceSectionImpl({ devices, loading, canRegister, canDelete,
         </Link>
         {canRegister && (
           <button type="button" onClick={onAdd}
-            className="flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium bg-gradient-to-r from-brand-500 via-cyan-500 to-brand-600 text-white rounded-xl hover:shadow-lg hover:shadow-brand-500/20 transition-all whitespace-nowrap">
+            className="flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium bg-primary-gradient dark:bg-gradient-to-r dark:from-brand-500 dark:via-cyan-500 dark:to-brand-600 text-white rounded-xl hover:shadow-lg hover:shadow-brand-500/20 transition-all whitespace-nowrap">
             <Plus className="w-4 h-4" aria-hidden="true" /> Register controller
           </button>
         )}
@@ -65,7 +65,7 @@ function ControllerDeviceSectionImpl({ devices, loading, canRegister, canDelete,
           {shown.map((d) => {
             const st = STATUS[d.status] ?? STATUS.offline;
             return (
-              <li key={d._id} className="rounded-2xl border border-border/50 bg-card/70 p-4 flex flex-col gap-3 min-w-0">
+              <li key={d._id} className="surface-card rounded-2xl border border-border/50 bg-card/70 p-4 flex flex-col gap-3 min-w-0">
                 <div className="flex items-start gap-3 min-w-0">
                   <span className="grid place-items-center w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 shrink-0" aria-hidden="true">
                     <Cpu className="w-4 h-4 text-emerald-500" />

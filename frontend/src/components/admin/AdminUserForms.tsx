@@ -524,11 +524,11 @@ export function CreateUserModal({
             </Button>
           )}
           {step === 1 ? (
-            <Button size="sm" onClick={handleNext} className="bg-brand-500 hover:bg-brand-600 text-white px-6">
+            <Button size="sm" onClick={handleNext} className="btn-primary bg-brand-500 hover:bg-brand-600 text-white px-6">
               Next →
             </Button>
           ) : (
-            <Button size="sm" onClick={handleSubmit} disabled={loading} className="bg-brand-500 hover:bg-brand-600 text-white px-6 gap-2">
+            <Button size="sm" onClick={handleSubmit} disabled={loading} className="btn-primary bg-brand-500 hover:bg-brand-600 text-white px-6 gap-2">
               {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserCheck className="h-4 w-4" />}
               Create User
             </Button>
@@ -772,7 +772,7 @@ export function EditUserDrawer({
                 size="sm"
                 onClick={saveProfile}
                 disabled={saving}
-                className="w-full bg-brand-500 hover:bg-brand-600 text-white gap-2"
+                className="w-full btn-primary bg-brand-500 hover:bg-brand-600 text-white gap-2"
               >
                 {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
                 Save Profile
@@ -817,7 +817,7 @@ export function EditUserDrawer({
                     size="sm"
                     onClick={saveRole}
                     disabled={saving || form.role === targetUser.role}
-                    className="w-full bg-brand-500 hover:bg-brand-600 text-white gap-2"
+                    className="w-full btn-primary bg-brand-500 hover:bg-brand-600 text-white gap-2"
                   >
                     {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Key className="h-4 w-4" />}
                     Update Role
@@ -916,7 +916,7 @@ export function EditUserDrawer({
                   size="sm"
                   onClick={savePermissions}
                   disabled={saving}
-                  className="w-full bg-brand-500 hover:bg-brand-600 text-white gap-2"
+                  className="w-full btn-primary bg-brand-500 hover:bg-brand-600 text-white gap-2"
                 >
                   {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Shield className="h-4 w-4" />}
                   Save Permissions

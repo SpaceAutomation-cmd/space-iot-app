@@ -327,7 +327,7 @@ export function GroundSitesManagerDialog({ open, role, canCalibrate = false, onC
               {formError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{formError}</p>}
               <div className="flex flex-wrap justify-end gap-2">
                 <button type="button" onClick={cancelForm} disabled={busy} className={`${buttonClass} border border-border/60 hover:bg-muted/60`}>Cancel</button>
-                <button type="submit" disabled={busy} className={`${buttonClass} bg-brand-600 text-white hover:bg-brand-700`}>
+                <button type="submit" disabled={busy} className={`${buttonClass} btn-primary bg-brand-600 text-white hover:bg-brand-700`}>
                   {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
                   {mode.kind === 'create' ? 'Register site' : 'Save changes'}
                 </button>
@@ -422,7 +422,7 @@ export function GroundSitesManagerDialog({ open, role, canCalibrate = false, onC
           <button type="button" onClick={reload} disabled={loading || busy} className={`${buttonClass} border border-border/60 hover:bg-muted/60`}>
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" /> Refresh
           </button>
-          <button type="button" onClick={() => startCreate()} disabled={busy || mode.kind === 'create'} className={`${buttonClass} bg-brand-600 text-white hover:bg-brand-700`}>
+          <button type="button" onClick={() => startCreate()} disabled={busy || mode.kind === 'create'} className={`${buttonClass} btn-primary bg-brand-600 text-white hover:bg-brand-700`}>
             <Plus className="h-4 w-4" aria-hidden="true" /> Add site
           </button>
         </footer>

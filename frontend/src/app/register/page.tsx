@@ -99,11 +99,11 @@ function Field({
       </label>
       <div className={`relative rounded-xl border transition-all duration-150 ${
         focused
-          ? 'border-[#00e5ff]/50 ring-4 ring-[#00e5ff]/6 shadow-[0_0_0_1px_rgba(0,229,255,0.1)]'
+          ? 'border-signal/50 ring-4 ring-signal/6 shadow-[0_0_0_1px_rgba(0,229,255,0.1)]'
           : 'border-border/60 hover:border-border'
       }`}>
         <Icon className={`absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 transition-colors ${
-          focused ? 'text-[#00e5ff]' : 'text-muted-foreground/60'
+          focused ? 'text-signal' : 'text-muted-foreground/60'
         }`} />
         <input
           id={id}
@@ -142,11 +142,11 @@ function PasswordField({
       </label>
       <div className={`relative rounded-xl border transition-all duration-150 ${
         focused
-          ? 'border-[#00e5ff]/50 ring-4 ring-[#00e5ff]/6 shadow-[0_0_0_1px_rgba(0,229,255,0.1)]'
+          ? 'border-signal/50 ring-4 ring-signal/6 shadow-[0_0_0_1px_rgba(0,229,255,0.1)]'
           : 'border-border/60 hover:border-border'
       }`}>
         <Lock className={`absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 transition-colors ${
-          focused ? 'text-[#00e5ff]' : 'text-muted-foreground/60'
+          focused ? 'text-signal' : 'text-muted-foreground/60'
         }`} />
         <input
           id={id}
@@ -393,12 +393,12 @@ function RegisterForm() {
         {/* Mobile logo */}
         <div className="lg:hidden flex items-center gap-2.5 px-6 pt-6">
           <div className="relative">
-            <div className="absolute inset-0 bg-[#00e5ff]/20 rounded-xl blur-sm" />
+            <div className="absolute inset-0 bg-signal/20 rounded-xl blur-sm" />
             <Image src="/icon.png" alt="Space IoT" width={32} height={32} className="relative w-8 h-8 rounded-xl object-contain" />
           </div>
           <span className="font-display font-bold text-xl">
             <span className="text-foreground">Space</span>
-            <span style={{ color: '#00e5ff' }}>IoT</span>
+            <span style={{ color: 'rgb(var(--signal))' }}>IoT</span>
           </span>
         </div>
 
@@ -413,7 +413,7 @@ function RegisterForm() {
               <h2 className="text-2xl font-bold tracking-tight">Create your account</h2>
               <p className="text-sm text-muted-foreground mt-1.5">
                 Already have one?{' '}
-                <Link href="/login" className="font-medium transition-colors hover:opacity-80" style={{ color: '#00e5ff' }}>
+                <Link href="/login" className="font-medium transition-colors hover:opacity-80" style={{ color: 'rgb(var(--signal))' }}>
                   Sign in
                 </Link>
               </p>
@@ -457,7 +457,7 @@ function RegisterForm() {
                     <select
                       value={purposeType}
                       onChange={e => setPurposeType(e.target.value)}
-                      className="w-full px-3.5 py-3 rounded-xl border border-border/60 bg-background text-sm outline-none focus:border-[#00e5ff]/50 focus:ring-4 focus:ring-[#00e5ff]/6 transition-all"
+                      className="w-full px-3.5 py-3 rounded-xl border border-border/60 bg-background text-sm outline-none focus:border-signal/50 focus:ring-4 focus:ring-signal/6 transition-all"
                     >
                       {PURPOSE_OPTIONS.map(o => (
                         <option key={o.value} value={o.value}>{o.label}</option>
@@ -473,7 +473,7 @@ function RegisterForm() {
                       onChange={e => setPurposeDescription(e.target.value.slice(0, 500))}
                       placeholder="Describe how you plan to use RTC features…"
                       rows={2}
-                      className="w-full px-3.5 py-3 rounded-xl border border-border/60 bg-background text-sm outline-none focus:border-[#00e5ff]/50 focus:ring-4 focus:ring-[#00e5ff]/6 transition-all resize-none placeholder:text-muted-foreground/40"
+                      className="w-full px-3.5 py-3 rounded-xl border border-border/60 bg-background text-sm outline-none focus:border-signal/50 focus:ring-4 focus:ring-signal/6 transition-all resize-none placeholder:text-muted-foreground/40"
                     />
                     <p className="text-xs text-muted-foreground/40 text-right">{purposeDescription.length}/500</p>
                   </div>
@@ -562,7 +562,7 @@ function RegisterForm() {
                 type="submit"
                 disabled={loading || !name || !email || !password || !confirmPassword}
                 className="relative w-full py-3 mt-1 rounded-xl font-semibold text-sm text-white disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 group overflow-hidden"
-                style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
+                style={{ background: 'var(--gradient-cta)' }}
               >
                 {/* Shimmer on hover */}
                 <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-700" />
@@ -593,16 +593,16 @@ function RegisterForm() {
                 className={`flex items-start gap-3 px-3.5 py-3 rounded-xl border text-sm ${
                   mode === 'individual'
                     ? 'bg-emerald-500/5 border-emerald-500/15'
-                    : 'bg-[#00e5ff]/5 border-[#00e5ff]/15'
+                    : 'bg-signal/5 border-signal/15'
                 }`}
               >
                 {mode === 'individual'
                   ? <Shield className="w-4 h-4 text-emerald-400 mt-0.5 shrink-0" />
-                  : <Users className="w-4 h-4 mt-0.5 shrink-0" style={{ color: '#00e5ff' }} />
+                  : <Users className="w-4 h-4 mt-0.5 shrink-0" style={{ color: 'rgb(var(--signal))' }} />
                 }
                 <div>
                   <p className={`text-xs font-semibold ${mode === 'individual' ? 'text-emerald-400' : ''}`}
-                    style={mode === 'team' ? { color: '#00e5ff' } : undefined}>
+                    style={mode === 'team' ? { color: 'rgb(var(--signal))' } : undefined}>
                     {mode === 'individual' ? 'Individual — First-time system setup' : 'Team — Join as operator'}
                   </p>
                   <p className="text-xs text-muted-foreground/60 mt-0.5">

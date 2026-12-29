@@ -51,7 +51,7 @@ function DashboardCard({ dashboard }: { dashboard: ConsoleDashboard }) {
         if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
       }}
-      className="text-left cursor-pointer rounded-xl border border-border/40 bg-card/60 backdrop-blur-sm p-4 space-y-3 hover:border-border/70 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="surface-card text-left cursor-pointer rounded-xl border border-border/40 bg-card/60 backdrop-blur-sm p-4 space-y-3 hover:border-border/70 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -135,7 +135,7 @@ export default function ConsolePage() {
               </div>
               <p className="text-sm text-muted-foreground">Blynk-style dashboards — real-time device monitoring &amp; control</p>
             </div>
-            <Button onClick={() => setShowCreate(true)} className="bg-brand-500 hover:bg-brand-600 text-white gap-2">
+            <Button onClick={() => setShowCreate(true)} className="btn-primary bg-brand-500 hover:bg-brand-600 text-white gap-2">
               <Plus className="h-4 w-4" /> New Dashboard
             </Button>
           </motion.div>
@@ -179,7 +179,7 @@ export default function ConsolePage() {
                 <p className="font-semibold">No dashboards yet</p>
                 <p className="text-sm text-muted-foreground">Create your first dashboard to start monitoring devices in real-time</p>
               </div>
-              <Button onClick={() => setShowCreate(true)} className="bg-brand-500 hover:bg-brand-600 text-white gap-2 mt-2">
+              <Button onClick={() => setShowCreate(true)} className="btn-primary bg-brand-500 hover:bg-brand-600 text-white gap-2 mt-2">
                 <Plus className="h-4 w-4" /> Create Dashboard
               </Button>
             </div>

@@ -202,7 +202,7 @@ export function CreateDashboardModal({ onClose }: Props) {
 
         <div className="mt-5 flex gap-2">
           <Button variant="outline" size="sm" onClick={onClose} className="flex-1">Cancel</Button>
-          <Button size="sm" onClick={handleSubmit} disabled={!name.trim() || saving} className="flex-1 bg-brand-500 hover:bg-brand-600 text-white gap-2">
+          <Button size="sm" onClick={handleSubmit} disabled={!name.trim() || saving} className="flex-1 btn-primary bg-brand-500 hover:bg-brand-600 text-white gap-2">
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
             Create Dashboard
           </Button>

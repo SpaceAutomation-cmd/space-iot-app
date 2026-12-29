@@ -235,7 +235,7 @@ export function AppTopBar() {
 
   return (
     <>
-      <header className="app-topbar border-b border-border/40 bg-card/75 backdrop-blur-xl flex items-center px-4 sm:px-6 gap-3 shrink-0 z-20">
+      <header className="app-topbar border-b border-border dark:border-border/40 bg-card dark:bg-card/75 backdrop-blur-xl flex items-center px-4 sm:px-6 gap-3 shrink-0 z-20">
         <div className="lg:hidden w-8 shrink-0" />
 
         <div className="flex items-center gap-1.5 min-w-0">

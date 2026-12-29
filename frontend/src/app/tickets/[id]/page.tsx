@@ -140,7 +140,7 @@ function WorkflowStepper({ stage }: { stage: WorkflowStage }) {
   }
 
   return (
-    <div className="rounded-xl border border-border/40 bg-secondary/5 p-4">
+    <div className="surface-card rounded-xl border border-border/40 bg-secondary/5 p-4">
       <div className="flex items-center gap-0 overflow-x-auto">
         {steps.map((s, i) => {
           const cfg = STAGE_CONFIG[s];
@@ -429,7 +429,7 @@ function ActionPanel({ ticket, onUpdated, showToast }: {
       )}
 
       {/* Add Comment */}
-      <div className="rounded-xl border border-border/40 p-4 space-y-3">
+      <div className="surface-card rounded-xl border border-border/40 p-4 space-y-3">
         <div className="flex items-center gap-2">
           <MessageSquare className="h-4 w-4 text-muted-foreground" />
           <p className="text-sm font-semibold">Add Comment</p>
@@ -444,7 +444,7 @@ function ActionPanel({ ticket, onUpdated, showToast }: {
         <Button size="sm"
           onClick={() => doAction(API_ENDPOINTS.TICKET_COMMENT(ticket._id), { text: commentText }, 'comment')}
           disabled={loading === 'comment' || !commentText.trim()}
-          className="bg-brand-500 hover:bg-brand-600 text-white gap-1.5">
+          className="btn-primary bg-brand-500 hover:bg-brand-600 text-white gap-1.5">
           {loading === 'comment' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
           Post Comment
         </Button>
@@ -650,7 +650,7 @@ export default function TicketDetailPage() {
           <div className="lg:col-span-1 space-y-4">
 
             {/* Meta card */}
-            <div className="rounded-xl border border-border/40 p-4 space-y-3">
+            <div className="surface-card rounded-xl border border-border/40 p-4 space-y-3">
               <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Ticket Details</p>
               <div className="space-y-3 text-sm">
                 <DetailField label="Category" value={CATEGORY_LABELS[ticket.category]} icon={Tag} />
@@ -669,7 +669,7 @@ export default function TicketDetailPage() {
 
             {/* Location card */}
             {(ticket.village || ticket.minar || ticket.projectName || ticket.oms) && (
-              <div className="rounded-xl border border-border/40 p-4 space-y-3">
+              <div className="surface-card rounded-xl border border-border/40 p-4 space-y-3">
                 <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Location</p>
                 <div className="space-y-2">
                   <DetailField label="Village" value={ticket.village} icon={MapPin} />
@@ -682,7 +682,7 @@ export default function TicketDetailPage() {
 
             {/* Assignment panel (admin only) */}
             {isAdminRole && (
-              <div className="rounded-xl border border-border/40 p-4 space-y-3">
+              <div className="surface-card rounded-xl border border-border/40 p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                     <UserCheck className="h-3.5 w-3.5" /> Assignment
@@ -758,7 +758,7 @@ export default function TicketDetailPage() {
 
           {/* Right: timeline + documents */}
           <div className="lg:col-span-2 space-y-4">
-            <div className="rounded-xl border border-border/40 overflow-hidden">
+            <div className="surface-card rounded-xl border border-border/40 overflow-hidden">
               {/* Section toggle */}
               <div className="flex border-b border-border/30 overflow-x-auto">
                 {[

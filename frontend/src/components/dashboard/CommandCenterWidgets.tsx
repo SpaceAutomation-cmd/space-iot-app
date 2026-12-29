@@ -12,7 +12,7 @@ import Link from 'next/link';
 import {
   ArrowUpRight, ChevronRight, Loader2, MapPinOff, MapPinned,
 } from 'lucide-react';
-import { HEALTH_COLORS, buildMapAssets, type ControllerView, type GroundView } from '@/lib/assetOverview';
+import { buildMapAssets, type ControllerView, type GroundView } from '@/lib/assetOverview';
 import type { HierarchyTree } from '@/lib/hierarchy';
 import {
   TREND_SERIES, type LiveRow, type StatusBreakdown, type TrendSample,
@@ -138,7 +138,7 @@ function LiveMonitoringPanelImpl({ rows, total, now, loading }: { rows: LiveRow[
                   </td>
                   <td className="px-3 py-2.5 whitespace-nowrap">
                     <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset ${STATUS_PILL[r.health]}`}>
-                      <span className="w-1.5 h-1.5 rounded-full" style={{ background: HEALTH_COLORS[r.health] }} aria-hidden="true" />{r.status}
+                      <span className={`w-1.5 h-1.5 rounded-full ${SEGMENT_CLASS[r.health]}`} aria-hidden="true" />{r.status}
                     </span>
                   </td>
                   <td className="px-3 py-2.5 hidden md:table-cell text-xs tabular-nums text-foreground/90 whitespace-nowrap">{r.metric ?? <span className="text-muted-foreground">—</span>}</td>

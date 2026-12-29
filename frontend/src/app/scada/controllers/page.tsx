@@ -274,7 +274,7 @@ function ControllersListing() {
             <button
               type="button"
               onClick={() => setEditor({})}
-              className="flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white hover:shadow-lg hover:shadow-brand-500/25 transition-shadow"
+              className="flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-xl bg-primary-gradient text-white hover:shadow-lg hover:shadow-brand-500/25 transition-shadow"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
               Register 4G Controller
@@ -326,7 +326,7 @@ function ControllersListing() {
               type="button"
               onClick={() => dispatch(fetchControllers())}
               disabled={loading}
-              className="px-4 py-2 text-sm font-medium rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white disabled:opacity-50"
+              className="px-4 py-2 text-sm font-medium rounded-xl bg-primary-gradient text-white disabled:opacity-50"
             >
               {loading ? 'Retrying…' : 'Retry'}
             </button>
@@ -437,7 +437,7 @@ function ControllersListing() {
                       : 'Controllers you own appear here once they have been registered.'}
                   </p>
                   {canManage && (
-                    <button type="button" onClick={() => setEditor({})} className="mt-4 flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white">
+                    <button type="button" onClick={() => setEditor({})} className="mt-4 flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-xl bg-primary-gradient text-white">
                       <Plus className="w-4 h-4" aria-hidden="true" /> Register 4G Controller
                     </button>
                   )}

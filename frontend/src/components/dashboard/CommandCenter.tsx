@@ -179,9 +179,9 @@ export function CommandCenter() {
 
   return (
     <div className="relative isolate">
-    <div className="cc-glow pointer-events-none absolute inset-x-0 top-0 h-80 -z-10" aria-hidden="true" />
+    <div className="cc-glow hidden dark:block pointer-events-none absolute inset-x-0 top-0 h-80 -z-10" aria-hidden="true" />
     <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-5 sm:py-6 space-y-5">
-      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+      <header className="cc-card cc-header p-4 sm:p-5 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div className="min-w-0">
           <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-brand-700 dark:text-brand-300">SpaceIoT</p>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight font-display text-foreground">Command Center</h1>
@@ -251,7 +251,7 @@ export function CommandCenter() {
       <section aria-labelledby="cc-modules" className="space-y-3">
         <h2 id="cc-modules" className="text-sm font-semibold text-foreground">Modules</h2>
         {modules.length === 0 ? (
-          <p className="rounded-2xl border border-dashed border-border/70 bg-card p-6 text-sm text-muted-foreground text-center">
+          <p className="rounded-2xl border border-dashed border-border bg-card p-6 text-sm text-muted-foreground text-center">
             No monitoring modules are enabled for your account. Ask an administrator to grant Ground Monitoring, 4G Controllers, SCADA or Devices access.
           </p>
         ) : (

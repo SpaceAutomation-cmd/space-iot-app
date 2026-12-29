@@ -151,7 +151,7 @@ export default function ForgotPasswordPage() {
                     type="submit"
                     disabled={loading || !email.trim()}
                     className="relative w-full py-3.5 rounded-xl font-semibold text-sm text-white disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 group overflow-hidden"
-                    style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
+                    style={{ background: 'var(--gradient-cta)' }}
                   >
                     <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-700" />
                     <span className="relative z-10 flex items-center justify-center gap-2">

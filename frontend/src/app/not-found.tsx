@@ -62,7 +62,7 @@ export default function NotFound() {
             Go back
           </button>
           <Link href="/dashboard">
-            <div className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-brand-600 to-purple-600 text-white text-sm font-medium hover:from-brand-500 hover:to-purple-500 transition-all duration-150">
+            <div className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary-gradient dark:bg-gradient-to-r dark:from-brand-600 dark:to-purple-600 text-white text-sm font-medium hover:from-brand-500 hover:to-purple-500 transition-all duration-150">
               <LayoutDashboard className="w-4 h-4" />
               Go to Dashboard
             </div>

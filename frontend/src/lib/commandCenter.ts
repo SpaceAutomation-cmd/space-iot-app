@@ -508,10 +508,15 @@ export function statusBreakdown(modules: ModuleSummary[]): StatusBreakdown {
 
 export interface TrendSample { t: number; online: number; down: number; alarms: number }
 export const TREND_BUCKET_MS = 60_000;
+/** Chart colours: the light theme's --status-* tokens (globals.css), else the dark-theme colour. */
+export const STATUS_COLORS: Record<AssetHealth, string> = {
+  online: 'rgb(var(--status-success, 16 185 129))', alarm: '#ef4444', stale: 'rgb(var(--status-warning, 245 158 11))',
+  offline: '#64748b', nodata: '#94a3b8',
+};
 export const TREND_SERIES = [
-  { key: 'online', label: 'Online', color: '#10b981' },
-  { key: 'down', label: 'Not reporting', color: '#f59e0b' },
-  { key: 'alarms', label: 'Alarms & faults', color: '#ef4444' },
+  { key: 'online', label: 'Online', color: STATUS_COLORS.online },
+  { key: 'down', label: 'Not reporting', color: STATUS_COLORS.stale },
+  { key: 'alarms', label: 'Alarms & faults', color: STATUS_COLORS.alarm },
 ] as const;
 export const TREND_MAX_AGE_MS = 6 * 60 * 60_000;
 

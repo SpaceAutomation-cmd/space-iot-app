@@ -98,7 +98,7 @@ export function BulkImportModal({ onClose, onImported }: { onClose: () => void; 
           <div aria-live="polite" className="space-y-1">
             <p className="text-xs text-muted-foreground">{phase === 'validating' ? 'Validating' : 'Importing'} batch {Math.min(progress.done + 1, progress.total)} of {progress.total}…</p>
             <div className="h-2 rounded-full bg-muted/40 overflow-hidden" role="progressbar" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.done}>
-              <div className="h-full bg-gradient-to-r from-brand-500 to-cyan-500 transition-all" style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }} />
+              <div className="h-full bg-primary-gradient transition-all" style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }} />
             </div>
           </div>
         )}
@@ -142,7 +142,7 @@ export function BulkImportModal({ onClose, onImported }: { onClose: () => void; 
                 {phase === 'validating' && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />} Validate (dry run)
               </button>
               <button type="button" onClick={() => run(false)} disabled={busy || phase !== 'validated' || !summary || summary.valid === 0}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white disabled:opacity-50">
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl bg-primary-gradient text-white disabled:opacity-50">
                 {phase === 'importing' && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />} Import {summary ? summary.valid.toLocaleString() : ''} valid rows
               </button>
             </>

@@ -191,7 +191,7 @@ export function GroundSiteAccessPanel({ users, showToast }: GroundSiteAccessPane
               ))}
             </ul>
             <p className="text-[11px] text-muted-foreground">Unchecking a user removes their access at once, the current owner included (you become the owner).</p>
-            <button type="button" onClick={() => void save()} disabled={busy || !dirty} className={`${buttonClass} w-full bg-brand-500 py-2 text-white hover:bg-brand-600`}>
+            <button type="button" onClick={() => void save()} disabled={busy || !dirty} className={`${buttonClass} w-full btn-primary bg-brand-500 py-2 text-white hover:bg-brand-600`}>
               {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : dirty ? <Save className="h-4 w-4" aria-hidden="true" /> : <CheckCircle className="h-4 w-4" aria-hidden="true" />}
               {dirty ? 'Save' : 'Saved'}
             </button>

@@ -153,7 +153,7 @@ export function Navbar() {
               whileHover={{ scale: 1.05 }}
               whileTap={{ scale: 0.95 }}
             >
-              <div className="absolute inset-0 bg-[#00e5ff]/30 rounded-lg blur-md group-hover:bg-[#00e5ff]/50 transition-all duration-300" />
+              <div className="absolute inset-0 bg-signal/30 rounded-lg blur-md group-hover:bg-signal/50 transition-all duration-300" />
               <div className="relative w-8 h-8 rounded-lg overflow-hidden shadow-[0_0_16px_rgba(0,229,255,0.35)]">
                 <Image src="/icon.png" alt="SpaceIoT" fill className="object-contain" />
               </div>
@@ -163,7 +163,7 @@ export function Navbar() {
               whileHover={{ scale: 1.01 }}
             >
               <span className="text-foreground">Space</span>
-              <span className="text-[#00e5ff]">IoT</span>
+              <span className="text-signal">IoT</span>
             </motion.span>
           </Link>
 
@@ -310,7 +310,7 @@ export function Navbar() {
                   <Button
                     size="sm"
                     asChild
-                    className="bg-gradient-to-r from-brand-500 to-purple-500 hover:from-brand-600 hover:to-purple-600 text-white border-0 rounded-full px-5 shadow-lg shadow-brand-500/25 hover:shadow-brand-500/40 transition-all duration-300"
+                    className="bg-primary-gradient dark:bg-gradient-to-r dark:from-brand-500 dark:to-purple-500 dark:hover:from-brand-600 dark:hover:to-purple-600 text-white border-0 rounded-full px-5 shadow-lg shadow-brand-500/25 hover:shadow-brand-500/40 transition-all duration-300"
                   >
                     <Link href="/register" className="flex items-center gap-1">
                       Register
@@ -387,7 +387,7 @@ export function Navbar() {
                   </div>
                   <span className="font-display font-bold text-xl">
                     <span className="text-foreground">Space</span>
-                    <span className="text-[#00e5ff]">IoT</span>
+                    <span className="text-signal">IoT</span>
                   </span>
                 </div>
                 <motion.button
@@ -500,7 +500,7 @@ export function Navbar() {
                     </Button>
                     <Button
                       asChild
-                      className="w-full justify-center bg-gradient-to-r from-brand-500 to-purple-500 text-white border-0 rounded-xl h-12"
+                      className="w-full justify-center bg-primary-gradient dark:bg-gradient-to-r dark:from-brand-500 dark:to-purple-500 text-white border-0 rounded-xl h-12"
                     >
                       <Link href="/register" onClick={() => setIsMenuOpen(false)}>Register</Link>
                     </Button>

@@ -317,7 +317,7 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
               <FirmwareFilesPanel input={firmwareInput} profile={firmwareProfile} controllerId={values.assetId.trim() || null} />
             </div>
             <footer className="px-5 py-3 border-t border-border/50 flex justify-end">
-              <button type="button" onClick={() => onSaved(registered.message)} className="px-4 py-2 text-sm font-medium rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white">
+              <button type="button" onClick={() => onSaved(registered.message)} className="px-4 py-2 text-sm font-medium rounded-xl bg-primary-gradient text-white">
                 Done
               </button>
             </footer>
@@ -597,7 +597,7 @@ export function RegisterControllerModal({ device, onClose, onSaved }: Props) {
               <button type="button" onClick={onClose} disabled={saving} className="px-4 py-2 text-sm font-medium rounded-xl border border-border/50 hover:bg-muted/40 disabled:opacity-50">
                 Cancel
               </button>
-              <button type="submit" disabled={saving || !ready} className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white disabled:opacity-50 disabled:cursor-not-allowed">
+              <button type="submit" disabled={saving || !ready} className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-xl bg-primary-gradient text-white disabled:opacity-50 disabled:cursor-not-allowed">
                 {saving && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
                 {isEdit ? 'Save changes' : 'Register controller'}
               </button>

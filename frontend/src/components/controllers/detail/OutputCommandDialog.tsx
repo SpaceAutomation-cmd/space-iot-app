@@ -130,7 +130,7 @@ export function OutputCommandDialog({ target, onSent, onClose }: Props) {
             type="button"
             onClick={send}
             disabled={busy || blockedBy.length > 0}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white disabled:opacity-50"
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl bg-primary-gradient text-white disabled:opacity-50"
           >
             {busy && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />} Turn {action}
           </button>

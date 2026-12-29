@@ -42,7 +42,7 @@ export function ControllerDetailHeader({
   name, controllerId, assetId, model, link, ageMs, lastTelemetryAt, uptime, firmware, signal, imei, operator, supply, canControl,
 }: Props) {
   return (
-    <section className="rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm p-4 sm:p-5" aria-label="Controller summary">
+    <section className="surface-card rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm p-4 sm:p-5" aria-label="Controller summary">
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div className="flex items-start gap-3 min-w-0">
           <div className="relative shrink-0">

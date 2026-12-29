@@ -40,7 +40,7 @@ function AuthSessionBridge() {
 export function Providers({ children }: { children: ReactNode }) {
   return (
     <StoreProvider>
-      <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
+      <ThemeProvider attribute="class" defaultTheme="light" enableSystem>
         <AuthSessionBridge />
         <ConfigLoader />
         <AuthGuard>

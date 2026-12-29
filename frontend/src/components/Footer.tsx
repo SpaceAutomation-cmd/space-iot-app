@@ -79,7 +79,7 @@ export function Footer() {
         {/* Top fade */}
         <div className="absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-background to-transparent" />
         {/* Glow orbs */}
-        <div className="absolute bottom-0 left-1/4 w-96 h-48 bg-[#00e5ff]/3 rounded-full blur-[80px]" />
+        <div className="absolute bottom-0 left-1/4 w-96 h-48 bg-signal/3 rounded-full blur-[80px]" />
         <div className="absolute bottom-0 right-1/4 w-72 h-40 bg-brand-500/4 rounded-full blur-[80px]" />
       </div>
 
@@ -96,14 +96,14 @@ export function Footer() {
           <motion.div className="col-span-2 md:col-span-3 lg:col-span-2 mb-6 lg:mb-0" variants={itemVariants}>
             <Link href="/" className="inline-flex items-center gap-2.5 group mb-5">
               <div className="relative">
-                <div className="absolute inset-0 bg-[#00e5ff]/25 rounded-lg blur-sm group-hover:bg-[#00e5ff]/40 transition-all duration-300" />
+                <div className="absolute inset-0 bg-signal/25 rounded-lg blur-sm group-hover:bg-signal/40 transition-all duration-300" />
                 <div className="relative w-8 h-8 rounded-lg overflow-hidden shadow-[0_0_14px_rgba(0,229,255,0.3)]">
                   <Image src="/icon.png" alt="SpaceIoT" fill className="object-contain" />
                 </div>
               </div>
               <span className="font-display font-bold text-[1.3rem] leading-none tracking-wide">
                 <span className="text-foreground">Space</span>
-                <span className="text-[#00e5ff]">IoT</span>
+                <span className="text-signal">IoT</span>
               </span>
             </Link>
 
@@ -121,7 +121,7 @@ export function Footer() {
               </div>
               <a
                 href="mailto:support@spaceautotech.com"
-                className="text-xs text-muted-foreground hover:text-[#00e5ff] transition-colors flex items-center gap-1 group"
+                className="text-xs text-muted-foreground hover:text-signal transition-colors flex items-center gap-1 group"
               >
                 support@spaceautotech.com
                 <ArrowUpRight className="w-3 h-3 opacity-0 group-hover:opacity-100 transition-opacity" />
@@ -142,7 +142,7 @@ export function Footer() {
                     href={social.href}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="w-9 h-9 rounded-lg bg-muted/40 border border-border/50 flex items-center justify-center text-muted-foreground hover:text-[#00e5ff] hover:border-[#00e5ff]/30 hover:bg-[#00e5ff]/5 hover:scale-110 transition-all duration-200"
+                    className="w-9 h-9 rounded-lg bg-muted/40 border border-border/50 flex items-center justify-center text-muted-foreground hover:text-signal hover:border-signal/30 hover:bg-signal/5 hover:scale-110 transition-all duration-200"
                     aria-label={social.name}
                   >
                     <social.icon className="h-4 w-4" />
@@ -173,7 +173,7 @@ export function Footer() {
                     >
                       <span className="relative">
                         {link.name}
-                        <span className="absolute -bottom-0.5 left-0 w-0 h-px bg-[#00e5ff]/60 group-hover:w-full transition-all duration-300" />
+                        <span className="absolute -bottom-0.5 left-0 w-0 h-px bg-signal/60 group-hover:w-full transition-all duration-300" />
                       </span>
                     </Link>
                   </motion.li>
@@ -211,7 +211,7 @@ export function Footer() {
           <div className="flex items-center gap-3">
             {/* Uptime badge */}
             <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-border/40 bg-muted/20 text-[11px] text-muted-foreground/60 font-data">
-              <span className="font-semibold text-[#00e5ff]/80">99.97%</span> uptime
+              <span className="font-semibold text-signal/80">99.97%</span> uptime
             </div>
 
             {/* Status indicator */}

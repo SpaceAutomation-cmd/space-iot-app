@@ -545,7 +545,7 @@ export default function CreateManifoldPage() {
               <Button
                 onClick={handleNext}
                 disabled={!canProceed()}
-                className="bg-gradient-to-r from-brand-500 via-purple-500 to-brand-600 hover:shadow-glow text-white border-0"
+                className="bg-primary-gradient dark:bg-gradient-to-r dark:from-brand-500 dark:via-purple-500 dark:to-brand-600 hover:shadow-glow text-white border-0"
               >
                 Next
                 <ArrowRight className="h-4 w-4 ml-2" />

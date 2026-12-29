@@ -873,7 +873,7 @@ function LoRaWANSection({
         </p>
         <Link
           href="/ttn"
-          className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-primary text-primary-foreground rounded-xl hover:bg-primary/90 transition-colors"
+          className="flex items-center gap-2 px-4 py-2 text-sm font-medium btn-primary bg-primary text-primary-foreground rounded-xl hover:bg-primary/90 transition-colors"
         >
           <Radio className="w-4 h-4" />
           Go to TTN Management
@@ -1083,7 +1083,7 @@ const scadaIsOnline = (lastSeen?: string) =>
 
 function HowToConnectGuide({ onAddEsp }: { onAddEsp: () => void }) {
   return (
-    <div className="rounded-2xl border border-border/50 bg-card/50 overflow-hidden">
+    <div className="surface-card rounded-2xl border border-border/50 bg-card/50 overflow-hidden">
       <div className="p-5 border-b border-border/40 bg-cyan-500/5 flex items-center justify-between">
         <h3 className="font-semibold text-sm flex items-center gap-2">
           <Info className="h-4 w-4 text-cyan-400" />
@@ -1924,7 +1924,7 @@ export default function DevicesPage() {
               type="button"
               onClick={() => setChooserOpen(true)}
               aria-haspopup="dialog"
-              className="flex items-center gap-2 px-5 py-2.5 text-sm font-medium bg-gradient-to-r from-brand-500 via-cyan-500 to-brand-600 text-white rounded-xl hover:shadow-lg hover:shadow-brand-500/25 transition-all duration-200 whitespace-nowrap group"
+              className="flex items-center gap-2 px-5 py-2.5 text-sm font-medium bg-primary-gradient dark:bg-gradient-to-r dark:from-brand-500 dark:via-cyan-500 dark:to-brand-600 text-white rounded-xl hover:shadow-lg hover:shadow-brand-500/25 transition-all duration-200 whitespace-nowrap group"
             >
               <Plus className="w-4 h-4 transition-transform group-hover:rotate-90" />
               Add Device

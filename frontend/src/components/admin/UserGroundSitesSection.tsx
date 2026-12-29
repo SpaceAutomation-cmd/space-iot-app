@@ -97,7 +97,7 @@ export function UserGroundSitesSection({ userId, role, showToast }: UserGroundSi
             ))}
           </ul>
           <p className="text-[11px] text-muted-foreground">View access only (live data, Live SLD, Command Area Map, Groundwater reports). Unchecking a site removes access at once.</p>
-          <button type="button" onClick={() => void save()} disabled={busy || !dirty} className={`${buttonClass} w-full bg-brand-500 py-2 text-white hover:bg-brand-600`}>
+          <button type="button" onClick={() => void save()} disabled={busy || !dirty} className={`${buttonClass} w-full btn-primary bg-brand-500 py-2 text-white hover:bg-brand-600`}>
             {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : dirty ? <Save className="h-4 w-4" aria-hidden="true" /> : <CheckCircle className="h-4 w-4" aria-hidden="true" />}
             {dirty ? 'Save Ground Sites' : 'Saved'}
           </button>

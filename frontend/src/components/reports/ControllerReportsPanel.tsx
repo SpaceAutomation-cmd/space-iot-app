@@ -74,7 +74,7 @@ export function ControllerReportsPanel() {
   const scopeText = scopeLabel(scope, tree);
   return (
     <div className="space-y-5">
-      <section className="rounded-xl border border-border/50 bg-card/60 p-4 space-y-4" aria-label="Report options">
+      <section className="surface-card rounded-xl border border-border/50 bg-card/60 p-4 space-y-4" aria-label="Report options">
         <div role="radiogroup" aria-label="Report type" className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           {REPORT_TYPES.map((t) => (
             <button
@@ -145,7 +145,7 @@ export function ControllerReportsPanel() {
       </section>
 
       {preview && (
-        <section className="rounded-xl border border-border/50 bg-card/60 p-4 space-y-3" aria-label="Report preview">
+        <section className="surface-card rounded-xl border border-border/50 bg-card/60 p-4 space-y-3" aria-label="Report preview">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h3 className="text-sm font-semibold">{preview.title}</h3>
             <p className="text-xs text-muted-foreground">

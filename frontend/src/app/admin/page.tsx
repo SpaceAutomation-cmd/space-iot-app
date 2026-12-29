@@ -380,7 +380,7 @@ export default function AdminPage() {
         </div>
 
         {/* Role distribution */}
-        <div className="rounded-xl border border-border/40 p-5">
+        <div className="surface-card rounded-xl border border-border/40 p-5">
           <div className="flex items-center gap-2 mb-4">
             <BarChart3 className="h-4 w-4 text-muted-foreground" />
             <h3 className="text-sm font-semibold">Role Distribution</h3>
@@ -410,7 +410,7 @@ export default function AdminPage() {
         </div>
 
         {/* Recent users */}
-        <div className="rounded-xl border border-border/40 p-5">
+        <div className="surface-card rounded-xl border border-border/40 p-5">
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-sm font-semibold flex items-center gap-2">
               <Users className="h-4 w-4 text-muted-foreground" />
@@ -485,7 +485,7 @@ export default function AdminPage() {
             size="sm"
             onClick={() => setIsCreateOpen(true)}
             data-testid="create-user"
-            className="bg-brand-500 hover:bg-brand-600 text-white gap-1.5 shrink-0"
+            className="btn-primary bg-brand-500 hover:bg-brand-600 text-white gap-1.5 shrink-0"
           >
             <Plus className="h-4 w-4" />
             <span className="hidden sm:inline">Create User</span>
@@ -510,7 +510,7 @@ export default function AdminPage() {
           <p>No users found</p>
         </div>
       ) : (
-        <div className="rounded-xl border border-border/40 overflow-hidden">
+        <div className="surface-card rounded-xl border border-border/40 overflow-hidden">
           <div className="hidden md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,1.6fr)_7rem_7rem] gap-4 border-b border-border/30 bg-secondary/30 px-4 py-2.5 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground" aria-hidden="true">
             <span>User</span><span>Role</span><span>Status</span><span className="text-right">Actions</span>
           </div>
@@ -643,7 +643,7 @@ export default function AdminPage() {
   const renderSystemTab = () => (
     <div className="space-y-6">
       {/* Mode toggle */}
-      <div className="rounded-xl border border-border/40 p-5 space-y-4">
+      <div className="surface-card rounded-xl border border-border/40 p-5 space-y-4">
         <div className="flex items-center gap-2 mb-1">
           <Settings className="h-4 w-4 text-muted-foreground" />
           <h3 className="text-sm font-semibold">System Mode</h3>
@@ -754,14 +754,14 @@ export default function AdminPage() {
             className="w-full h-9 rounded-lg border border-border/50 bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/30" />
         </div>
         <Button size="sm" onClick={saveSystemConfig} disabled={systemSaving}
-          className="bg-brand-500 hover:bg-brand-600 text-white gap-2">
+          className="btn-primary bg-brand-500 hover:bg-brand-600 text-white gap-2">
           {systemSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
           Save System Config
         </Button>
       </div>
 
       {/* Activity Log */}
-      <div className="rounded-xl border border-border/40 p-5 space-y-4">
+      <div className="surface-card rounded-xl border border-border/40 p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <History className="h-4 w-4 text-muted-foreground" />

@@ -220,7 +220,7 @@ function GroundwaterReportsPanel() {
 
   return (
     <div className="space-y-5">
-      <section className="rounded-xl border border-border/50 bg-card/60 p-4 space-y-4" aria-label="Groundwater report options">
+      <section className="surface-card rounded-xl border border-border/50 bg-card/60 p-4 space-y-4" aria-label="Groundwater report options">
         <div>
           <h2 className="text-sm font-semibold">Groundwater Monitoring history</h2>
           <p className="text-xs text-muted-foreground mt-0.5">GLT500T water level (m below ground), temperature, sensor voltages, signal and sensor status, from the permanent historian.</p>
@@ -290,7 +290,7 @@ function GroundwaterReportsPanel() {
               </div>
             ))}
           </div>
-          <div className="rounded-xl border border-border/50 bg-card/60 p-4 space-y-3">
+          <div className="surface-card rounded-xl border border-border/50 bg-card/60 p-4 space-y-3">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h3 className="text-sm font-semibold">{preview.title}</h3>
               <p className="text-xs text-muted-foreground">
@@ -624,7 +624,7 @@ export default function ReportsPage() {
 
               {/* Status distribution bar */}
               {allValves.length > 0 && (
-                <div className="rounded-xl border border-border/50 bg-card/60 p-4 space-y-2">
+                <div className="surface-card rounded-xl border border-border/50 bg-card/60 p-4 space-y-2">
                   <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest">Valve Status Distribution</p>
                   <div className="flex h-3 rounded-full overflow-hidden gap-0.5">
                     {valveOn > 0 && (
@@ -663,7 +663,7 @@ export default function ReportsPage() {
                   <p className="text-muted-foreground text-sm">No valve data. Load manifold details first.</p>
                 </div>
               ) : (
-                <div className="rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-x-auto">
+                <div className="surface-card rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="border-b border-border/50 bg-muted/20">
@@ -731,7 +731,7 @@ export default function ReportsPage() {
                   <p className="text-muted-foreground text-sm">No valve data available.</p>
                 </div>
               ) : (
-                <div className="rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-x-auto">
+                <div className="surface-card rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="border-b border-border/50 bg-muted/20">
@@ -773,7 +773,7 @@ export default function ReportsPage() {
               )}
 
               {/* Manifold hydraulic specs */}
-              <div className="rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-x-auto">
+              <div className="surface-card rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-x-auto">
                 <div className="px-4 py-3 border-b border-border/50">
                   <h3 className="text-sm font-semibold">Manifold Hydraulic Specifications</h3>
                 </div>
@@ -852,7 +852,7 @@ export default function ReportsPage() {
                   <p className="text-muted-foreground text-sm">No component data available.</p>
                 </div>
               ) : (
-                <div className="rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-x-auto">
+                <div className="surface-card rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="border-b border-border/50 bg-muted/20">
@@ -969,7 +969,7 @@ export default function ReportsPage() {
               {/* RSSI summary stats */}
               {rssiStats && (
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div className="rounded-xl border border-border/50 bg-card/60 p-4">
+                  <div className="surface-card rounded-xl border border-border/50 bg-card/60 p-4">
                     <p className="text-xs text-muted-foreground mb-1">Avg RSSI</p>
                     <p className={`text-2xl font-bold font-mono ${rssiColor(parseFloat(rssiStats.avg))}`}>{rssiStats.avg} <span className="text-sm font-normal">dBm</span></p>
                   </div>
@@ -1005,7 +1005,7 @@ export default function ReportsPage() {
                   <p className="text-muted-foreground text-sm">No uplinks in the selected time range.</p>
                 </div>
               ) : (
-                <div className="rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-x-auto">
+                <div className="surface-card rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-x-auto">
                   <div className="px-4 py-2.5 border-b border-border/40 flex items-center justify-between">
                     <span className="text-xs text-muted-foreground">{filteredUplinks.length} uplinks</span>
                     <span className="text-[10px] text-muted-foreground/60">Sorted by newest first</span>

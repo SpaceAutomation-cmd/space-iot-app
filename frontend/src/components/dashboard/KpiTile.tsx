@@ -51,7 +51,7 @@ export function KpiTile({ label, value, sub, icon: Icon, tone = 'neutral', href,
   );
   if (!href) return <div aria-busy={loading || undefined}>{body}</div>;
   return (
-    <Link href={href} className="block h-full rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    <Link href={href} className="block h-full rounded-[18px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       aria-label={`${label}: ${loading ? 'loading' : unavailable ? 'unavailable' : value}. Open details`}>
       {body}
     </Link>

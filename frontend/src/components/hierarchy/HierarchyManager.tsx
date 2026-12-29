@@ -150,7 +150,7 @@ function NodeEditorDialog({ editor, onClose, onSaved }: { editor: Editor; onClos
         {serverError && <p role="alert" className="text-sm text-red-700 dark:text-red-400">{serverError}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} disabled={busy} className="px-4 py-2 text-sm font-medium rounded-xl border border-border/50 disabled:opacity-50">Cancel</button>
-          <button type="submit" disabled={busy} className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white disabled:opacity-50">
+          <button type="submit" disabled={busy} className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl bg-primary-gradient text-white disabled:opacity-50">
             {busy && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />} {editor.mode === 'edit' ? 'Save changes' : 'Create'}
           </button>
         </div>
@@ -213,7 +213,7 @@ export function HierarchyManager() {
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" /> Refresh
           </button>
           {canManage && (
-            <button type="button" onClick={() => setEditor({ mode: 'create', kind: 'project' })} className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-semibold rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white">
+            <button type="button" onClick={() => setEditor({ mode: 'create', kind: 'project' })} className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-semibold rounded-xl bg-primary-gradient text-white">
               <Plus className="w-4 h-4" aria-hidden="true" /> New project
             </button>
           )}
@@ -237,7 +237,7 @@ export function HierarchyManager() {
       ) : (
         <ul className="space-y-3">
           {projects.map((p) => (
-            <li key={p.id} className="rounded-2xl border border-border/50 bg-card/60 p-4">
+            <li key={p.id} className="surface-card rounded-2xl border border-border/50 bg-card/60 p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="flex flex-wrap items-center gap-2 font-semibold"><Building2 className="w-4 h-4 text-brand-600 dark:text-brand-400" aria-hidden="true" />{p.name}<span className="text-xs font-mono text-muted-foreground">{p.code}</span><StatusBadge status={p.status} /></p>

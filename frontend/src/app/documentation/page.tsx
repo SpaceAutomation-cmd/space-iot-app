@@ -795,7 +795,7 @@ export default function DocumentationPage() {
                       {faqs.map((faq, index) => (
                         <motion.div
                           key={faq.id}
-                          className="rounded-2xl border border-border/50 overflow-hidden bg-card/50 backdrop-blur-sm"
+                          className="surface-card rounded-2xl border border-border/50 overflow-hidden bg-card/50 backdrop-blur-sm"
                           initial={{ opacity: 0, y: 20 }}
                           animate={{ opacity: 1, y: 0 }}
                           transition={{ delay: index * 0.05 }}

@@ -183,14 +183,14 @@ export default function OnboardingPage() {
         {/* Mobile logo */}
         <div className="lg:hidden flex items-center gap-2.5 px-6 pt-6">
           <div className="relative">
-            <div className="absolute inset-0 bg-[#00e5ff]/20 rounded-xl blur-sm" />
-            <div className="relative w-8 h-8 rounded-xl bg-gradient-to-br from-[#00e5ff] to-brand-600 flex items-center justify-center">
+            <div className="absolute inset-0 bg-signal/20 rounded-xl blur-sm" />
+            <div className="relative w-8 h-8 rounded-xl bg-gradient-to-br from-signal to-brand-600 flex items-center justify-center">
               <Zap className="w-4 h-4 text-white" strokeWidth={2.5} />
             </div>
           </div>
           <span className="font-display font-bold text-xl">
             <span className="text-foreground">Space</span>
-            <span style={{ color: '#00e5ff' }}>IoT</span>
+            <span style={{ color: 'rgb(var(--signal))' }}>IoT</span>
           </span>
         </div>
 
@@ -204,12 +204,12 @@ export default function OnboardingPage() {
             <div>
               <div className="flex items-center gap-2 mb-4">
                 <div className="flex items-center gap-1.5">
-                  <div className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold text-white" style={{ background: '#00e5ff' }}>✓</div>
+                  <div className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold text-white" style={{ background: 'rgb(var(--signal))' }}>✓</div>
                   <span className="text-xs text-muted-foreground">Account Created</span>
                 </div>
                 <div className="flex-1 h-px bg-border/60" />
                 <div className="flex items-center gap-1.5">
-                  <div className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold text-white bg-gradient-to-br from-[#00e5ff] to-brand-600">2</div>
+                  <div className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold text-white bg-gradient-to-br from-signal to-brand-600">2</div>
                   <span className="text-xs font-semibold text-foreground">Your Profile</span>
                 </div>
               </div>
@@ -266,7 +266,7 @@ export default function OnboardingPage() {
                 <select
                   value={purposeType}
                   onChange={e => setPurposeType(e.target.value)}
-                  className="w-full px-3.5 py-3 rounded-xl border border-border/60 bg-background text-sm outline-none focus:border-[#00e5ff]/50 focus:ring-4 focus:ring-[#00e5ff]/6 transition-all"
+                  className="w-full px-3.5 py-3 rounded-xl border border-border/60 bg-background text-sm outline-none focus:border-signal/50 focus:ring-4 focus:ring-signal/6 transition-all"
                 >
                   {PURPOSE_OPTIONS.map(o => (
                     <option key={o.value} value={o.value}>{o.label}</option>
@@ -285,7 +285,7 @@ export default function OnboardingPage() {
                   onChange={e => setPurposeDescription(e.target.value.slice(0, 500))}
                   placeholder="Describe how you plan to use RTC features…"
                   rows={3}
-                  className="w-full px-3.5 py-3 rounded-xl border border-border/60 bg-background text-sm outline-none focus:border-[#00e5ff]/50 focus:ring-4 focus:ring-[#00e5ff]/6 transition-all resize-none placeholder:text-muted-foreground/40"
+                  className="w-full px-3.5 py-3 rounded-xl border border-border/60 bg-background text-sm outline-none focus:border-signal/50 focus:ring-4 focus:ring-signal/6 transition-all resize-none placeholder:text-muted-foreground/40"
                 />
                 <p className="text-xs text-muted-foreground/40 text-right">{purposeDescription.length}/500</p>
               </div>
@@ -301,7 +301,7 @@ export default function OnboardingPage() {
                 type="submit"
                 disabled={loading}
                 className="relative w-full py-3 mt-1 rounded-xl font-semibold text-sm text-white disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 group overflow-hidden"
-                style={{ background: 'linear-gradient(135deg, #00b8d4 0%, #4f46e5 100%)' }}
+                style={{ background: 'var(--gradient-cta)' }}
               >
                 <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-700" />
                 <span className="relative z-10 flex items-center justify-center gap-2">

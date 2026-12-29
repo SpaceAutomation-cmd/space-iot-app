@@ -61,7 +61,7 @@ const ACTIVE_STAGES: WorkflowStage[] = ['draft', 'manager', 'executive', 'superv
 
 function StagePipeline({ stats }: { stats: TicketStats | null }) {
   return (
-    <div className="rounded-xl border border-border/40 bg-secondary/5 p-4">
+    <div className="surface-card rounded-xl border border-border/40 bg-secondary/5 p-4">
       <div className="flex items-center gap-0 overflow-x-auto">
         {ACTIVE_STAGES.map((stage, i) => {
           const cfg = STAGE_CONFIG[stage];
@@ -247,12 +247,12 @@ function CreateTicketModal({ onClose, onCreated }: {
           <div className="flex-1" />
           {step === 1 ? (
             <Button size="sm" onClick={() => { if (!form.title.trim()) { setError('Title is required'); return; } setError(''); setStep(2); }}
-              className="bg-brand-500 hover:bg-brand-600 text-white gap-1.5">
+              className="btn-primary bg-brand-500 hover:bg-brand-600 text-white gap-1.5">
               Next <ChevronRight className="h-4 w-4" />
             </Button>
           ) : (
             <Button size="sm" onClick={handleSubmit} disabled={loading}
-              className="bg-brand-500 hover:bg-brand-600 text-white gap-2">
+              className="btn-primary bg-brand-500 hover:bg-brand-600 text-white gap-2">
               {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
               Create Ticket
             </Button>
@@ -278,7 +278,7 @@ function TicketCard({ ticket, onClick }: { ticket: TicketSummary; onClick: () =>
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
       onClick={onClick}
-      className="group rounded-xl border border-border/40 bg-secondary/5 hover:bg-secondary/15 hover:border-border/70 cursor-pointer transition-all p-4"
+      className="surface-card group rounded-xl border border-border/40 bg-secondary/5 hover:bg-secondary/15 hover:border-border/70 cursor-pointer transition-all p-4"
     >
       <div className="flex items-start justify-between gap-3 mb-3">
         <div className="flex-1 min-w-0">
@@ -487,7 +487,7 @@ export default function TicketsPage() {
             </Button>
             {(isAdminRole || canWrite) && (
               <Button size="sm" onClick={() => setIsCreateOpen(true)}
-                className="bg-brand-500 hover:bg-brand-600 text-white gap-1.5">
+                className="btn-primary bg-brand-500 hover:bg-brand-600 text-white gap-1.5">
                 <Plus className="h-4 w-4" />
                 <span className="hidden sm:inline">New Ticket</span>
               </Button>
@@ -591,7 +591,7 @@ export default function TicketsPage() {
             </motion.div>
           ) : (
             <motion.div key="table" initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-              className="rounded-xl border border-border/40 overflow-hidden">
+              className="surface-card rounded-xl border border-border/40 overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>

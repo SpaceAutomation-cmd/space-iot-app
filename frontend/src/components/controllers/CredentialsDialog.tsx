@@ -170,7 +170,7 @@ export function CredentialsDialog({ target, onIssued, onClose }: Props) {
             {error && <p role="alert" className="text-sm text-red-700 dark:text-red-400">{error}</p>}
             <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
               <button type="button" onClick={close} disabled={busy} className="px-4 py-2 text-sm font-medium rounded-xl border border-border/50 hover:bg-muted/40 disabled:opacity-50">Cancel</button>
-              <button type="button" onClick={submit} disabled={!canSubmit} className={`inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-xl text-white disabled:opacity-50 disabled:cursor-not-allowed ${rotating ? 'bg-amber-600 hover:bg-amber-700' : 'bg-gradient-to-r from-brand-500 to-cyan-500'}`}>
+              <button type="button" onClick={submit} disabled={!canSubmit} className={`inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-xl text-white disabled:opacity-50 disabled:cursor-not-allowed ${rotating ? 'bg-amber-600 hover:bg-amber-700' : 'bg-primary-gradient'}`}>
                 {busy && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
                 {rotating ? 'Rotate credentials' : 'Issue credentials'}
               </button>
@@ -235,7 +235,7 @@ export function CredentialsDialog({ target, onIssued, onClose }: Props) {
               <span>I have stored this password securely.</span>
             </label>
             <div className="flex justify-end">
-              <button type="button" onClick={close} disabled={!stored} className="px-4 py-2 text-sm font-medium rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white disabled:opacity-50 disabled:cursor-not-allowed">
+              <button type="button" onClick={close} disabled={!stored} className="px-4 py-2 text-sm font-medium rounded-xl bg-primary-gradient text-white disabled:opacity-50 disabled:cursor-not-allowed">
                 Done
               </button>
             </div>

@@ -196,7 +196,7 @@ function ControllerDetail({ id }: { id: string }) {
           <h1 className="text-base font-semibold mb-1">Could not load controller</h1>
           <p className="text-sm text-muted-foreground max-w-md mb-5">{err.message}</p>
           <div className="flex gap-3">
-            <button type="button" onClick={loadDetail} disabled={detail.loading} className="px-4 py-2 text-sm font-medium rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 text-white disabled:opacity-50">
+            <button type="button" onClick={loadDetail} disabled={detail.loading} className="px-4 py-2 text-sm font-medium rounded-xl bg-primary-gradient text-white disabled:opacity-50">
               {detail.loading ? 'Retrying…' : 'Retry'}
             </button>
             {err.status === 401 && (
