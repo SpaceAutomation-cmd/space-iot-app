@@ -6,7 +6,7 @@ import { useSelector, useDispatch } from 'react-redux';
 import {
   Bell, Search, ChevronRight,
   LayoutDashboard, Radio, Activity, Map, BarChart3,
-  Ticket, FileText, ShieldAlert, LogOut, X, ArrowRight, Cpu, FolderKanban, Rocket, Droplets,
+  Ticket, FileText, ShieldAlert, LogOut, X, ArrowRight, Cpu, FolderKanban, Rocket, Droplets, Binary,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import Link from 'next/link';
@@ -21,6 +21,7 @@ const ROUTE_META: { prefix: string; label: string; icon: React.ElementType; pare
   { prefix: '/dashboard',  label: 'Dashboard',             icon: LayoutDashboard },
   { prefix: '/devices',    label: 'Network Devices',       icon: Radio },
   // More specific prefixes must come before '/scada' (first match wins).
+  { prefix: '/scada/controllers/programming', label: 'Controller Programming', icon: Binary, parent: { label: '4G Controllers', href: '/scada/controllers' } },
   { prefix: '/scada/controllers/', label: 'Controller Detail', icon: Cpu, parent: { label: '4G Controllers', href: '/scada/controllers' } },
   { prefix: '/scada/controllers', label: '4G Controllers', icon: Cpu, parent: { label: 'SCADA', href: '/scada' } },
   { prefix: '/scada/hierarchy', label: 'Projects & Sites', icon: FolderKanban, parent: { label: 'SCADA', href: '/scada' } },
@@ -80,6 +81,15 @@ const QUICK_LINKS: QuickLink[] = [
     module: 'scada.controllers',
     description: 'Live I/O, alarms and commands',
     keywords: ['controller', '4g', 'telemetry', 'alarms', 'io']
+  },
+  {
+    href: '/scada/controllers/programming',
+    label: 'Controller Programming',
+    icon: Binary,
+    permission: 'scada',
+    module: 'scada.controllers',
+    description: 'Rules, tags and USB upload for controllers',
+    keywords: ['plc', 'program', 'rules', 'logic', 'timer', 'wcplc', 'usb']
   },
   {
     href: '/scada/hierarchy',
