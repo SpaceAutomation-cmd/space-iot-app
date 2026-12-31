@@ -66,4 +66,4 @@
 
 // ── Analog input scaling and output safety ──
 static const float AI_TERMINAL_SCALE[2] = {1.0f, 1.0f};   // ADC pin volts -> terminal volts
-#define FAILSAFE_AFTER_S      0   // seconds without MQTT before outputs go safe; 0 = hold
+#define FAILSAFE_AFTER_S      300   // seconds without MQTT before outputs go safe; 0 = hold

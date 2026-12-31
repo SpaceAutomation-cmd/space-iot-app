@@ -357,3 +357,18 @@ export const reportPreviewLimiter = rateLimit({
     res.status(429).json({ error: 'Too many requests', message: 'Too many report preview requests. Try again later.', code: 'RATE_LIMITED' });
   },
 });
+
+/**
+ * Manifold settings read by the controller itself (no user session), per source IP and 15 minutes.
+ * The firmware polls once a minute (15 calls per window), so 600 covers 40 units behind one router.
+ */
+export const manifoldDeviceConfigLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: () => envMax('MANIFOLD_CONFIG_RATE_LIMIT_PER_IP', 600),
+  keyGenerator: (req) => `ip:${ipKeyGenerator(req.ip ?? '')}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (_req, res) => {
+    res.status(429).json({ error: 'Too many requests', message: 'Too many settings requests from this network. Retry later.', code: 'RATE_LIMITED' });
+  },
+});

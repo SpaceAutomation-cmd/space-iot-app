@@ -13,7 +13,7 @@ import { useMemo, useState } from 'react';
 import { AlertTriangle, Check, Copy, Download, Eye, EyeOff } from 'lucide-react';
 import {
   CONFIG_H_FILENAME, ConfigHInput, CodeToken, TokenKind, configHDownload, firmwareTarget, generateConfigH, hasPlaceholders,
-  ioCountsOfPins, shortHash, tokenizeConfigLine,
+  DEFAULT_FAILSAFE_AFTER_S, FAILSAFE_CHOICES, ioCountsOfPins, shortHash, tokenizeConfigLine,
 } from '@/lib/boardProfiles';
 import { MCU_CATALOG, MCU_IDS, MODEM_CATALOG, MODEM_IDS, mcuSpec, modemSpec } from '@/lib/hardwareCatalog';
 import { ioSummary } from '@/lib/controllerChannels';
@@ -31,7 +31,9 @@ const TOKEN_CLS: Record<TokenKind, string> = {
 const mask = (v: string | null | undefined) => (v ? '*'.repeat(Math.min(Math.max(v.length, 8), 24)) : v);
 
 /** The download is always named exactly config.h — the sketch includes it by that name. */
-export function ConfigHCard({ input, compact = false, hideHardware = false, sketch }: { input: ConfigHInput; compact?: boolean; hideHardware?: boolean; sketch?: string }) {
+export function ConfigHCard({ input: base, compact = false, hideHardware = false, sketch }: { input: ConfigHInput; compact?: boolean; hideHardware?: boolean; sketch?: string }) {
+  const [failsafeAfterS, setFailsafeAfterS] = useState(base.failsafeAfterS ?? DEFAULT_FAILSAFE_AFTER_S);
+  const input = useMemo<ConfigHInput>(() => ({ ...base, failsafeAfterS }), [base, failsafeAfterS]);
   const [revealed, setRevealed] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,6 +103,16 @@ export function ConfigHCard({ input, compact = false, hideHardware = false, sket
           </select></label>
         <p className="sm:col-span-2 text-[11px]">Set by the board profile; clone a new hardware revision to change them.</p>
       </div>}
+      <label className="block"><span className="block text-[11px] mb-0.5">Turn outputs off after losing the connection for</span>
+        <select aria-label="Output fail-safe time" value={failsafeAfterS} onChange={(e) => setFailsafeAfterS(Number(e.target.value))} className="w-full sm:w-1/2 px-2 py-1 text-xs rounded-lg bg-card/80 border border-border/50 dark:[color-scheme:dark]">
+          {FAILSAFE_CHOICES.map((c) => <option key={c.seconds} value={c.seconds}>{c.label}</option>)}
+        </select></label>
+      {failsafeAfterS === 0 && (
+        <p role="alert" className="flex items-start gap-1.5 text-amber-700 dark:text-amber-400" data-testid="failsafe-hold-warning">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+          Pumps and valves stay as they are when the connection is lost, and nobody can switch them off remotely.
+        </p>
+      )}
       <p className="text-[11px]" data-testid="config-h-save-hint">
         Save directly into <code className="font-mono text-foreground">{target.dir}/{CONFIG_H_FILENAME}</code> and open{' '}
         <code className="font-mono text-foreground">{target.file}</code> in Arduino IDE.

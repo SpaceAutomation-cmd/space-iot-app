@@ -57,14 +57,22 @@ int main() {
   CHECK(SpaceIoTBoard::apply(&board, 'A', 0, 2.5f, &reject) && g_pwm[9] == 128);
   CHECK(board.state().aoV[0] > 2.50f && board.state().aoV[0] < 2.52f);
 
-  // The generated example config sets FAILSAFE_AFTER_S 0 = hold the last state on link loss.
-  CHECK(FAILSAFE_AFTER_S == 0);
+  // The generated example config sets FAILSAFE_AFTER_S 300: outputs go safe after 5 minutes offline (F-01).
+  CHECK(FAILSAFE_AFTER_S == 300);
   board.failsafe(false);
-  g_now += 3600UL * 1000UL;
+  g_now += 299UL * 1000UL;
   board.failsafe(false);
-  CHECK(g_level[11] == HIGH && g_pwm[9] == 128);  // held
-  board.allSafe();
+  CHECK(g_level[11] == HIGH && g_pwm[9] == 128);  // short outage: unchanged
+  board.failsafe(true);                           // the link returns: the timer starts again
+  board.failsafe(false);
+  g_now += 299UL * 1000UL;
+  board.failsafe(false);
+  CHECK(g_level[11] == HIGH && g_pwm[9] == 128);
+  g_now += 1000UL;
+  board.failsafe(false);
   CHECK(g_level[11] == LOW && g_pwm[9] == 0);
+  board.failsafe(true);
+  CHECK(g_level[11] == LOW && g_pwm[9] == 0);     // stays off until a new command
 
   printf("board_smoke: %s\n", failed ? "FAILED" : "ok");
   return failed ? 1 : 0;
