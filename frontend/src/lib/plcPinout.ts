@@ -63,6 +63,10 @@ export const presetPins = (): PinAssignment[] =>
 /** The controller channel the rule firmware has on this pin, or null. */
 export const firmwareChannel = (gpio: number): PinAssignment | null => presetPins().find((p) => p.gpio === gpio) ?? null;
 
+/** Pins the rule firmware sets up on every start although the custom map leaves them unused. */
+export const unassignedFirmwarePins = (pins: PinAssignment[]): PinAssignment[] =>
+  presetPins().filter((own) => !pins.some((p) => p.gpio === own.gpio));
+
 /**
  * Gives a pin a role (null = unused). It takes the firmware's channel number for that pin when free,
  * otherwise the lowest free one; the other pins keep theirs.

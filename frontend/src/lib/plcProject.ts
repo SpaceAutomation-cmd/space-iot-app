@@ -8,7 +8,7 @@
 
 import { PlcHardware, hardwareBom, hardwareOf, hasKnownPins, parseHardware, withHardware } from '@/lib/plcHardware';
 import {
-  CHANNEL_TYPES, CPU_PINS, PinAssignment, PlcPinout, assignPin, firmwareChannel, parsePinout, pinAddress, pinChannels, presetPins,
+  CHANNEL_TYPES, CPU_PINS, PinAssignment, PlcPinout, assignPin, firmwareChannel, parsePinout, pinAddress, pinChannels, presetPins, unassignedFirmwarePins,
 } from '@/lib/plcPinout';
 
 export const PROJECT_FORMAT = 'wcplc-project';
@@ -244,6 +244,14 @@ export function cpuPinProblem(p: Pick<PlcProject, 'rules'> & Pins): string | nul
   }
   return null;
 }
+
+/** Firmware pins the custom map leaves unused. The firmware still operates them, so nothing may be wired there. */
+export const unusedFirmwarePins = (p: Pins): PinAssignment[] => {
+  const custom = customPins(p);
+  return custom ? unassignedFirmwarePins(custom) : [];
+};
+/** "GPIO23 (CPU.DO1), GPIO19 (CPU.DO2)" */
+export const pinList = (pins: PinAssignment[]): string => pins.map((x) => `GPIO${x.gpio} (${pinAddress(x)})`).join(', ');
 
 // ─── Validation ──────────────────────────────────────────────────────────────
 

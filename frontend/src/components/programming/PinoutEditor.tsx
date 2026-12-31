@@ -3,7 +3,7 @@
 import type { CSSProperties } from 'react';
 import { AlertTriangle, CircuitBoard, ClipboardCheck, Lock } from 'lucide-react';
 import type { ChannelType, PlcProject } from '@/lib/plcProject';
-import { cpuPinProblem, customPins, rulesUsing, tagOf, withPin } from '@/lib/plcProject';
+import { cpuPinProblem, customPins, pinList, rulesUsing, tagOf, unusedFirmwarePins, withPin } from '@/lib/plcProject';
 import { CHANNEL_TYPES, HEADER, HeaderPin, isInputOnly, isUsbSerial, pinAddress, pinChannels, pinModeError, pinWarnings } from '@/lib/plcPinout';
 import { DetailCard } from '@/components/controllers/detail/DetailCard';
 import type { UpdateProject } from '@/components/programming/ControllerProgramming';
@@ -110,6 +110,7 @@ export function PinSummary({ project, read }: { project: PlcProject; read?: (add
   const channels = pinChannels(customPins(project) ?? []);
   const warnings = channels.filter((c) => pinWarnings(c.gpio, c.type).length).length;
   const problem = cpuPinProblem(project);
+  const unused = pinList(unusedFirmwarePins(project));
   return (
     <DetailCard title="Finalized pins" icon={ClipboardCheck} className="surface-card" subtitle="Use these channels and names for the rules in step 3 and when you set up the points in SCADA.">
       <ul className="mb-4 flex flex-wrap gap-2" aria-label="Assigned pins by type">
@@ -123,6 +124,7 @@ export function PinSummary({ project, read }: { project: PlcProject; read?: (add
           <Notice tone={problem ? 'warning' : 'info'}>
             {problem ? `USB rule upload is blocked so that a rule cannot switch the wrong pin. ${problem} Change the pins to match, or write your own firmware.` : 'The pins used by your rules match the rule firmware. That firmware does not operate the other assigned pins: they need your own firmware.'}
           </Notice>
+          {unused && <Notice tone="warning">The rule firmware also operates {unused}, which you left unused. Wire nothing to {unused.includes(',') ? 'these pins' : 'this pin'} if you upload rules; step 4 asks you to confirm it.</Notice>}
           <div className="overflow-x-auto">
             <table className="w-full min-w-[36rem] text-left text-sm">
               <thead><tr className="border-b border-border text-xs text-muted-foreground">

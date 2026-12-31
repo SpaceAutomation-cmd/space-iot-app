@@ -6,7 +6,7 @@
  * Outputs reported here are commands the controller issued, not electrical feedback.
  */
 import {
-  CardChannel, PlcProject, PlcRule, cpuPinProblem, customPins, normalizeRule, programError, usesExpansion,
+  CardChannel, PlcProject, PlcRule, cpuPinProblem, customPins, normalizeRule, pinList, programError, unusedFirmwarePins, usesExpansion,
 } from '@/lib/plcProject';
 import { hardwareCapabilities, hardwareOf } from '@/lib/plcHardware';
 
@@ -307,18 +307,34 @@ export async function readIds(link: PlcLink, withModule: boolean): Promise<{ cpu
 
 export interface UploadCheck { key: string; label: string; ok: boolean; hint: string }
 
+/** The user's statement that nothing is wired to these pins of this controller. Never saved with the project. */
+export interface UnusedPinsConfirmation { cpuId: string; pins: string }
+
+export const confirmUnusedPins = (p: PlcProject, cpuId: string): UnusedPinsConfirmation => ({ cpuId, pins: pinList(unusedFirmwarePins(p)) });
+
+/** True when no firmware pin is left unused, or the user confirmed exactly these pins on this controller. */
+const unusedPinsConfirmed = (p: PlcProject, cpuId: string | null | undefined, confirmed: UnusedPinsConfirmation | null): boolean => {
+  const pins = pinList(unusedFirmwarePins(p));
+  return !pins || (!!cpuId && confirmed?.cpuId === cpuId && confirmed.pins === pins);
+};
+
 /** Everything that must hold before an upload. The upload button stays disabled until all are ok. */
-export function uploadChecks(p: PlcProject, t: PlcTelemetry, connected: boolean, now: number): UploadCheck[] {
+export function uploadChecks(p: PlcProject, t: PlcTelemetry, connected: boolean, now: number, confirmed: UnusedPinsConfirmation | null = null): UploadCheck[] {
   const live = connected && isFresh(t.at, now);
   const error = programError(p);
   const hardware = hardwareCapabilities(hardwareOf(p));
   const pins = cpuPinProblem(p);
+  const unused = pinList(unusedFirmwarePins(p));
   const expansion = usesExpansion(p.rules);
   const busOk = live && (t.i2c === 'OK' || (!expansion && t.i2c === 'SKIPPED'));
   return [
     { key: 'rules', label: 'Rules are complete', ok: !error, hint: error ?? '' },
     { key: 'board', label: 'Board can run uploaded rules', ok: hardware.usbUpload, hint: hardware.upload },
     ...(customPins(p) ? [{ key: 'pins', label: 'Pins match the rule firmware', ok: !pins, hint: `${pins} Upload is blocked so that a rule cannot switch the wrong pin. Change the pins in step 2.` }] : []),
+    ...(unused ? [{
+      key: 'unused', label: 'Nothing is wired to unused firmware pins', ok: connected && unusedPinsConfirmed(p, t.cpuId, confirmed),
+      hint: `The rule firmware also operates ${unused}, which your pinout leaves unused. ${connected && t.cpuId ? 'Check the wiring, then confirm below.' : 'You can confirm the wiring once the controller is connected.'}`,
+    }] : []),
     { key: 'usb', label: 'Controller connected over USB', ok: connected, hint: 'Connect the controller in step 1.' },
     {
       key: 'cpu', label: 'Controller matches the project', ok: connected && !!t.cpuId && (!p.cpu.id || p.cpu.id === t.cpuId),
@@ -338,18 +354,21 @@ export interface UploadResult { cpuId: string; hash: string }
  * Identify → stage → commit → read back → compare. Resolves only when the controller returned exactly the
  * project's rules; otherwise it discards the staged rules and throws.
  */
-export async function uploadProgram(link: PlcLink, p: PlcProject, onStep: (message: string) => void): Promise<UploadResult> {
+export async function uploadProgram(link: PlcLink, p: PlcProject, onStep: (message: string) => void, confirmed: UnusedPinsConfirmation | null = null): Promise<UploadResult> {
   const invalid = programError(p);
   if (invalid) throw new Error(invalid);
   const hardware = hardwareCapabilities(hardwareOf(p));
   if (!hardware.usbUpload) throw new Error(hardware.upload);
   const pins = cpuPinProblem(p);
   if (pins) throw new Error(pins);
+  const unconfirmed = `Confirm that nothing is wired to ${pinList(unusedFirmwarePins(p))}: the rule firmware operates these pins although your pinout leaves them unused.`;
+  if (!unusedPinsConfirmed(p, confirmed?.cpuId, confirmed)) throw new Error(unconfirmed);
   const rules = p.rules.map(normalizeRule);
   onStep('Checking which controller is connected');
   const expansion = usesExpansion(rules);
   const ids = await readIds(link, expansion);
   if (p.cpu.id && ids.cpuId !== p.cpu.id) throw new Error(`The project is for the controller with CPU ID ${p.cpu.id}, but ${ids.cpuId} is connected.`);
+  if (!unusedPinsConfirmed(p, ids.cpuId, confirmed)) throw new Error(unconfirmed);
   const registered = p.modules.find((m) => m.address === '0x42')?.id;
   if (registered && expansion && ids.moduleId !== registered) {
     throw new Error(`The project is for I/O module ${registered}, but ${ids.moduleId ?? 'none'} is connected.`);

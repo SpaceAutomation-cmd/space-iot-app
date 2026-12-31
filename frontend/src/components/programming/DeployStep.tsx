@@ -3,8 +3,8 @@
 import { useState } from 'react';
 import { CheckCircle2, Circle, Play, Square, Terminal, Upload } from 'lucide-react';
 import type { PlcSerial } from '@/hooks/usePlcSerial';
-import { CpuProgram, isFresh, programMatches, readIds, readProgram, uploadChecks, uploadProgram } from '@/lib/plcSerial';
-import { PlcProject, cpuPinProblem, describeRule, isDeployed, normalizeRule, programError } from '@/lib/plcProject';
+import { CpuProgram, UnusedPinsConfirmation, confirmUnusedPins, isFresh, programMatches, readIds, readProgram, uploadChecks, uploadProgram } from '@/lib/plcSerial';
+import { PlcProject, cpuPinProblem, describeRule, isDeployed, normalizeRule, pinList, programError, unusedFirmwarePins } from '@/lib/plcProject';
 import { hardwareCapabilities, hardwareOf } from '@/lib/plcHardware';
 import { DetailCard } from '@/components/controllers/detail/DetailCard';
 import type { ProgrammingMode, UpdateProject } from '@/components/programming/ControllerProgramming';
@@ -19,10 +19,12 @@ function UsbUpload({ serial, now, project, update, hasDraft, canProgram, onConfi
   const [progress, setProgress] = useState<string | null>(null);
   const [result, setResult] = useState<{ tone: NoticeTone; text: string } | null>(null);
   const [cpuProgram, setCpuProgram] = useState<(CpuProgram & { cpuId: string }) | null>(null);
+  const [confirmed, setConfirmed] = useState<UnusedPinsConfirmation | null>(null);
   const t = serial.telemetry;
   const connected = serial.status === 'connected';
   const live = connected && isFresh(t.at, now);
-  const checks = uploadChecks(project, t, connected, now);
+  const checks = uploadChecks(project, t, connected, now, confirmed);
+  const unused = pinList(unusedFirmwarePins(project));
   if (hasDraft) checks[0] = { ...checks[0], ok: false, hint: 'Add or cancel the rule you are editing in step 3.' };
   const ready = checks.every((c) => c.ok);
   const matches = cpuProgram ? programMatches(cpuProgram.rules, project.rules) : false;
@@ -32,7 +34,7 @@ function UsbUpload({ serial, now, project, update, hasDraft, canProgram, onConfi
     setCpuProgram(null);
     const sent = project;
     try {
-      const done = await serial.run((link) => uploadProgram(link, sent, setProgress));
+      const done = await serial.run((link) => uploadProgram(link, sent, setProgress, confirmed));
       update((p) => ({ ...p, deployment: { cpuId: done.cpuId, program: sent.rules.map(normalizeRule), verifiedAt: new Date().toISOString() } }));
       setResult({ tone: 'success', text: 'Uploaded and verified: the controller returned exactly these rules. It is still stopped. Save the project to keep this record.' });
     } catch (e) {
@@ -77,6 +79,15 @@ function UsbUpload({ serial, now, project, update, hasDraft, canProgram, onConfi
           ))}
         </ul>
 
+        {unused && canProgram && (
+          <label className="flex items-start gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-foreground">
+            <input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-brand-600" disabled={!connected || !t.cpuId || serial.busy}
+              checked={checks.some((c) => c.key === 'unused' && c.ok)}
+              onChange={(e) => setConfirmed(e.target.checked && t.cpuId ? confirmUnusedPins(project, t.cpuId) : null)} />
+            <span>I checked the wiring: nothing is connected to {unused}. The rule firmware operates these pins although my pinout leaves them unused.</span>
+          </label>
+        )}
+
         {!canProgram && <Notice tone="info">Your role can edit projects and watch the controller, but not upload or start a program.</Notice>}
 
         <div className="flex flex-wrap gap-2">
@@ -90,7 +101,7 @@ function UsbUpload({ serial, now, project, update, hasDraft, canProgram, onConfi
           <button type="button" className={SECONDARY} disabled={!connected || serial.busy} onClick={() => { void read(); }}>Read and compare controller program</button>
           <button type="button" className={SECONDARY} disabled={!live || t.mode !== 'STOP' || !canProgram || serial.busy} onClick={() => onConfirm({
             title: 'Start the program on the controller?',
-            body: `${isDeployed(project) && project.deployment?.cpuId === t.cpuId ? 'The controller will run the rules verified for this project.' : 'These project rules have not been verified on this controller. It will run whatever program it has stored.'} Outputs may switch on at once: make sure the equipment is safe.`,
+            body: `${isDeployed(project) && project.deployment?.cpuId === t.cpuId ? 'The controller will run the rules verified for this project.' : 'These project rules have not been verified on this controller. It will run whatever program it has stored.'} Outputs may switch on at once: make sure the equipment is safe.${unused ? ` The rule firmware also operates ${unused}: nothing may be wired there.` : ''}`,
             action: 'RUN', danger: true, onConfirm: () => send('RUN'),
           })}>
             <Play className="h-4 w-4" aria-hidden="true" />RUN
