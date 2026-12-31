@@ -651,6 +651,65 @@ describe('custom ESP32 pinout', () => {
     assert.deepEqual([plc.onFirmwarePin(moved, 'CPU.DO1'), plc.onFirmwarePin(moved, 'CPU.DI1'), plc.onFirmwarePin(moved, '0x42.DI1')], [false, true, true], 'readings are shown only for matching pins');
   });
 
+  test('firmware pins left unused block the upload until confirmed for exactly these pins and this controller', async () => {
+    const free = { ...pin(custom(), [23, null]), rules: [rule({ output: 'CPU.DO2' })] };
+    assert.equal(plc.cpuPinProblem(free), null, 'the rules themselves fit the firmware');
+    assert.equal(plc.pinList(plc.unusedFirmwarePins(free)), 'GPIO23 (CPU.DO1)');
+    assert.deepEqual([project(), custom(), plc.withCustomPins(free, false)].map((p) => plc.unusedFirmwarePins(p).length), [0, 0, 0]);
+    const yes = usb.confirmUnusedPins(free, CPU);
+    const check = (p, confirmed, cpuId = CPU, connected = true) =>
+      usb.uploadChecks(p, { ...usb.EMPTY_TELEMETRY, cpuId }, connected, 0, confirmed).find((c) => c.key === 'unused');
+    assert.match(check(free, null).hint, /GPIO23 \(CPU\.DO1\)/);
+    const more = pin(free, [25, null]);
+    assert.deepEqual([check(free, null).ok, check(free, yes).ok, check(free, yes, 'FFFFFFFFFFFF').ok, check(free, yes, CPU, false).ok, check(more, yes).ok, check(custom(), null)],
+      [false, true, false, false, false, undefined]);
+    const attempt = async (p, confirmed) => {
+      const port = fakePort();
+      const link = await openLink(port);
+      const error = await usb.uploadProgram(link, p, () => {}, confirmed).then(() => null, (e) => e.message);
+      await link.close();
+      return [error, port.sent];
+    };
+    for (const [p, c] of [[free, undefined], [more, yes]]) {
+      const [error, sent] = await attempt(p, c);
+      assert.match(error, /nothing is wired to GPIO23/);
+      assert.deepEqual(sent, []);
+    }
+    const [other, sent] = await attempt(free, { ...yes, cpuId: 'FFFFFFFFFFFF' });
+    assert.match(other, /nothing is wired to GPIO23/);
+    assert.equal(sent.some((l) => /PROG/.test(l)), false, 'another controller gets no program');
+    assert.equal((await attempt(free, yes))[0], null);
+    assert.equal(plc.serializeProject(free).includes('confirm'), false, 'the confirmation is never saved');
+  });
+
+  test('step 4 asks for the confirmation, and the tick opens the upload', async () => {
+    const { DeployStep } = await loadComponent('components/programming/DeployStep.tsx', { real: ['@/lib/plcProject', '@/lib/plcHardware', '@/lib/plcSerial', '@/lib/plcPinout'] });
+    const store = configureStore({ reducer: (s = {}) => s });
+    const open = async (p) => {
+      const telemetry = { ...usb.EMPTY_TELEMETRY, at: 0, mode: 'STOP', cpuId: CPU, i2c: 'OK' };
+      const asked = [];
+      const outer = mount(DeployStep, store, { mode: 'usb', serial: { status: 'connected', busy: false, telemetry, log: [] }, now: 0, project: p, update: () => {}, onConfirm: (r) => asked.push(r), onStep: () => {}, controllerId: '', canProgram: true, hasDraft: false });
+      await outer.settle();
+      const inner = findAll(outer.tree, (n) => typeof n.type === 'function' && n.type.name === 'UsbUpload')[0];
+      const h = mount(inner.type, store, inner.props);
+      await h.settle();
+      const button = (name) => findAll(h.tree, (n) => n.type === 'button' && textOf(n).trim() === name)[0];
+      return { h, asked, button, tick: () => findAll(h.tree, (n) => n.type === 'input' && n.props.type === 'checkbox')[0] };
+    };
+    const same = await open({ ...custom(), rules: [rule()] });
+    assert.deepEqual([same.tick(), same.button('Upload and verify').props.disabled], [undefined, false]);
+    const free = await open({ ...pin(custom(), [23, null]), rules: [rule({ output: 'CPU.DO2' })] });
+    assert.deepEqual([free.tick().props.checked, free.button('Upload and verify').props.disabled], [false, true]);
+    free.tick().props.onChange({ target: { checked: true } });
+    await free.h.settle();
+    assert.deepEqual([free.tick().props.checked, free.button('Upload and verify').props.disabled], [true, false]);
+    free.button('RUN').props.onClick();
+    assert.match(free.asked[0].body, /also operates GPIO23 \(CPU\.DO1\)/);
+    free.tick().props.onChange({ target: { checked: false } });
+    await free.h.settle();
+    assert.equal(free.button('Upload and verify').props.disabled, true);
+  });
+
   test('the controller dropdown keeps the preset screen and opens the pinout', async () => {
     const { IoStep } = await loadComponent('components/programming/IoStep.tsx', { real: ['@/lib/plcProject', '@/lib/plcHardware', '@/lib/plcSerial'] });
     const store = configureStore({ reducer: (s = {}) => s });
