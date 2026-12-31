@@ -65,6 +65,7 @@
 #define SPACEIOT_MANIFOLD_CODE ""      // manifold code; the server config may also supply it
 #endif
 #include "spaceiot_secure_transport.h"   // HTTPS / MQTT over TLS with the certificate verified (M-09)
+#include "spaceiot_device_safety.h"      // valve pin map checks, glitch-free outputs (F-02)
 // Backend and broker (M-09): HTTPS and MQTT over TLS with the certificate verified
 // (spaceiot_secure_transport.h). Override in device_secrets.h; the broker host must be a DNS
 // name its certificate covers. Plain 1883 / http:// only with SPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY.
@@ -88,7 +89,9 @@ String MQTT_SERVER = SPACEIOT_MQTT_HOST;
 int MQTT_PORT = SPACEIOT_MQTT_DEFAULT_PORT;   // 8883 (TLS)
 
 // GPIO Pins for Valves (Dynamic - loaded from server)
-int VALVE_PINS[4] = {12, 13, 14, 15};  // Default pins, will be updated from server
+int VALVE_PINS[4] = {12, 13, 14, 15};  // Default pins; replaced by the last map the server sent
+int pendingPins[4];                    // new map waiting for every valve to be OFF
+bool pinsPending = false;
 
 // Valve States
 enum ValveStatus { OFF, ON, FAULT };
@@ -162,7 +165,8 @@ void setup() {
   // Load or generate Device ID
   loadDeviceID();
 
-  // Initialize GPIO pins with defaults (will be updated from server)
+  // Initialize GPIO pins: the last map received from the server, else the defaults
+  loadValvePins();
   initializeValves();
 
   // Connect to WiFi
@@ -227,6 +231,12 @@ void loop() {
 
   // Turn OFF valves whose timed ON has elapsed (runs even while offline)
   enforceValveDeadlines();
+
+  // Apply a new pin map once no valve is running
+  if (pinsPending && !anyValveEnergised()) {
+    pinsPending = false;
+    updateValvePins(pendingPins);
+  }
 
   // Monitor valve health
   checkValveHealth();
@@ -471,7 +481,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 // ============================
 
 void initializeValves() {
-  Serial.println("Initializing valves with default pins...");
+  Serial.println("Initializing valves...");
 
   for (int i = 0; i < 4; i++) {
     valves[i].pin = VALVE_PINS[i];
@@ -494,9 +504,7 @@ void initializeValves() {
     snprintf(key, sizeof(key), "timer%d", i + 1);
     valves[i].timerSec = preferences.getULong(key, 0);
 
-    // Configure GPIO as output
-    pinMode(valves[i].pin, OUTPUT);
-    digitalWrite(valves[i].pin, HIGH);  // Relay is Active LOW, so HIGH = OFF
+    spaceiot::beginOutput(valves[i].pin, HIGH);  // Relay is Active LOW, so HIGH = OFF
 
     Serial.print("  Valve ");
     Serial.print(i + 1);
@@ -505,7 +513,41 @@ void initializeValves() {
   }
 }
 
-void updateValvePins(int pins[4]) {
+/** The last pin map received from the server, so a restart without network keeps the right wiring. */
+void loadValvePins() {
+  int saved[4];
+  if (preferences.getBytesLength("valve_pins") != sizeof(saved)) return;
+  preferences.getBytes("valve_pins", saved, sizeof(saved));
+  if (spaceiot::validValvePins(saved)) memcpy(VALVE_PINS, saved, sizeof(saved));
+}
+
+/** A FAULT valve can still be energised, so only OFF counts as idle. */
+bool anyValveEnergised() {
+  for (int i = 0; i < 4; i++) if (valves[i].status != OFF) return true;
+  return false;
+}
+
+/** The settings arrive every minute: act only on a real change, and never under a running valve. */
+void handleServerPins(const int pins[4]) {
+  pinsPending = false;
+  switch (spaceiot::planValvePins(VALVE_PINS, pins, anyValveEnergised())) {
+    case spaceiot::PINS_KEEP:
+      break;
+    case spaceiot::PINS_REJECT:
+      Serial.println("✗ Pin map refused: needs 4 different output-capable GPIOs");
+      break;
+    case spaceiot::PINS_WAIT:
+      memcpy(pendingPins, pins, sizeof(pendingPins));
+      pinsPending = true;
+      Serial.println("New pin map received; waiting for all valves to be OFF");
+      break;
+    case spaceiot::PINS_APPLY:
+      updateValvePins(pins);
+      break;
+  }
+}
+
+void updateValvePins(const int pins[4]) {
   Serial.println("Updating valve GPIO pins...");
 
   // Turn off all valves first
@@ -518,8 +560,8 @@ void updateValvePins(int pins[4]) {
   // Update pins
   for (int i = 0; i < 4; i++) {
     valves[i].pin = pins[i];
-    pinMode(valves[i].pin, OUTPUT);
-    digitalWrite(valves[i].pin, HIGH);  // OFF state
+    VALVE_PINS[i] = pins[i];
+    spaceiot::beginOutput(valves[i].pin, HIGH);  // OFF state
 
     Serial.print("  Valve ");
     Serial.print(i + 1);
@@ -528,7 +570,7 @@ void updateValvePins(int pins[4]) {
   }
 
   // Save to preferences
-  preferences.putBytes("valve_pins", pins, sizeof(pins));
+  preferences.putBytes("valve_pins", VALVE_PINS, sizeof(VALVE_PINS));
 }
 
 bool executeValveCommand(int valveNumber, String action, unsigned long durationSec) {
@@ -737,8 +779,13 @@ void fetchManifoldConfig() {
     return;
   }
 
+  if (!isDeviceObjectId(DEVICE_ID) || DEVICE_API_KEY.length() == 0) {
+    Serial.println("✗ Cannot fetch config - device ID or API key not set");
+    return;
+  }
+
   HTTPClient http;
-  String url = SERVER_URL + "/api/manifolds/device/" + DEVICE_ID;
+  String url = SERVER_URL + "/api/manifolds/device-config";
   if (!spaceiot::urlAllowed(url.c_str())) {
     Serial.println("✗ Refusing a plain http:// server URL (set an https:// SPACEIOT_BACKEND_URL)");
     return;
@@ -750,7 +797,8 @@ void fetchManifoldConfig() {
   Serial.println(url);
 
   http.begin(httpsClient, url);
-  http.addHeader("Content-Type", "application/json");
+  http.addHeader("X-Device-Id", DEVICE_ID);
+  http.addHeader("X-API-Key", DEVICE_API_KEY);
 
   int httpCode = http.GET();
 
@@ -775,18 +823,21 @@ void fetchManifoldConfig() {
       // Update valve pins from configuration
       JsonArray valvesJson = doc["valves"];
       if (valvesJson.size() == 4) {
-        int newPins[4];
-        for (int i = 0; i < 4; i++) {
-          newPins[i] = valvesJson[i]["esp32PinNumber"];
+        int newPins[4] = {-1, -1, -1, -1};   // a missing valve or pin is refused
+        for (JsonObject v : valvesJson) {
+          int n = v["valveNumber"] | 0;
+          if (n >= 1 && n <= 4) newPins[n - 1] = v["esp32PinNumber"] | -1;
         }
-        updateValvePins(newPins);
+        handleServerPins(newPins);
       }
 
-      Serial.println("✓ Configuration applied successfully");
+      Serial.println("✓ Configuration processed");
     } else {
       Serial.print("✗ JSON parsing error: ");
       Serial.println(error.c_str());
     }
+  } else if (httpCode == 401) {
+    Serial.println("✗ Settings refused: check SPACEIOT_DEVICE_ID and SPACEIOT_DEVICE_API_KEY");
   } else if (httpCode == 404) {
     Serial.println("⚠ No manifold found for this device");
     Serial.println("Please create a manifold in the web interface");
