@@ -279,6 +279,10 @@ export function apiClientKey(req: Request): string {
   return `ip:${ipKeyGenerator(req.ip ?? '')}`;
 }
 
+/** POST /api/valves/:id/command with OFF. Switching a valve OFF is never rate limited (N-15). */
+export const isValveOffCommand = (req: Request): boolean =>
+  req.method === 'POST' && /^\/(api\/)?valves\/[^/]+\/command\/?$/.test(req.path) && req.body?.action === 'OFF';
+
 /**
  * Global API budget (audit M4), mounted once in server.ts on /api after the device-facing routes
  * (register, TTN webhooks, bootstrap, health), which keep their own limiters. Per user with an IP
@@ -292,6 +296,7 @@ export function createApiLimiter(opts: { windowMs?: number; max?: number } = {})
     max: opts.max ?? positiveInt(process.env.API_RATE_LIMIT_MAX, 600),
     keyGenerator: apiClientKey,
     skip: (req) => req.method === 'OPTIONS'
+      || isValveOffCommand(req)
       || /^\/(api\/)?auth(\/|$)/.test(req.path)
       || (opts.max === undefined && process.env.API_RATE_LIMIT_DISABLED === 'true'),
     standardHeaders: true,
@@ -326,6 +331,7 @@ export const registerLimiter = rateLimit({
  * Valve command rate limiter
  * Prevents rapid valve commands that could damage relay hardware
  * Critical for industrial manifold systems to prevent relay burnout
+ * OFF is neither counted nor refused (N-15): a valve must always be stoppable.
  */
 export const valveCommandLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minute
@@ -336,6 +342,7 @@ export const valveCommandLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
+  skip: (req) => req.body?.action === 'OFF',
   // Skip failed requests (only count successful commands)
   skipFailedRequests: true,
 });

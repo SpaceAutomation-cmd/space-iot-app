@@ -4,7 +4,14 @@ import { Manifold } from '../models/Manifold';
 import { Valve } from '../models/Valve';
 import { Component } from '../models/Component';
 import { Device } from '../models/Device';
+import { offNotConfirmedBody, switchOffAndConfirm } from '../services/valveCommands';
 import { randomUUID as uuidv4 } from 'crypto';   // built-in (L-11: no uuid package)
+
+/**
+ * Valve pins of a new manifold (F-06). GPIO12 and GPIO15 are boot-strapping pins: a relay on them can
+ * stop the ESP32 from starting or switch during start-up. Existing manifolds keep their stored pins.
+ */
+export const DEFAULT_VALVE_PINS = [25, 26, 27, 33];
 
 /**
  * Create a new manifold
@@ -72,7 +79,7 @@ export const createManifold = async (req: Request, res: Response): Promise<void>
     await manifold.save();
 
     // Default GPIO pins (user can override)
-    const defaultPins = gpioPins || [12, 13, 14, 15];
+    const defaultPins = gpioPins || DEFAULT_VALVE_PINS;
 
     // Create 4 valves automatically
     const valves = [];
@@ -287,15 +294,16 @@ export const updateManifold = async (req: Request, res: Response): Promise<void>
 /**
  * Delete manifold (cascade deletes valves and components)
  *
+ * Ownership first, then OFF to every valve. If a valve that is (or may be) ON does not confirm OFF,
+ * nothing is deleted (409 VALVE_OFF_NOT_CONFIRMED naming the valves): without its records nothing
+ * could switch it OFF any more.
+ *
  * @route DELETE /api/manifolds/:id
  * @access Private
  */
 export const deleteManifold = async (req: Request, res: Response): Promise<void> => {
   try {
-    const manifold = await Manifold.findOneAndDelete({
-      _id: req.params.id,
-      owner: req.user._id
-    });
+    const manifold = await Manifold.findOne({ _id: req.params.id, owner: req.user._id });
 
     if (!manifold) {
       res.status(404).json({
@@ -304,6 +312,22 @@ export const deleteManifold = async (req: Request, res: Response): Promise<void>
       });
       return;
     }
+
+    const io = req.app.get('io');
+    const unconfirmed = await switchOffAndConfirm({
+      manifold,
+      valves: await Valve.find({ manifoldId: manifold._id }),
+      issuedBy: req.user._id,
+      publisher: req.app.get('mqttClient'),
+      emit: io ? (room, event, data) => io.to(room).emit(event, data) : undefined,
+    });
+    if (unconfirmed.length > 0) {
+      res.status(409).json(offNotConfirmedBody('Manifold', unconfirmed));
+      return;
+    }
+
+    // The valves and components go with it (models/Manifold.ts, after the delete matched).
+    await Manifold.findOneAndDelete({ _id: manifold._id, owner: req.user._id });
 
     res.json({
       success: true,

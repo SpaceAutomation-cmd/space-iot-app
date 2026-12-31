@@ -42,7 +42,7 @@ import { parseGsmMessage } from './services/gsmPayload';
 import { handleMqttListenError } from './services/mqttListenError';
 import { TTNApplication } from './models/TTNApplication';
 import { syncAllTTNApplications } from './services/ttnSync';
-import { AUTO_OFF_SWEEP_INTERVAL_MS, expireValveCommands, handleManifoldAck, runValveAutoOffSweep, validStatusEntries } from './services/valveCommands';
+import { AUTO_OFF_SWEEP_INTERVAL_MS, expireValveCommands, handleManifoldAck, resumeUnconfirmedOffs, runValveAutoOffSweep, settleReportedStatus, validStatusEntries } from './services/valveCommands';
 import { ValveCommand } from './models/ValveCommand';
 import { DeviceCommand } from './models/DeviceCommand';
 import { expireDeviceCommands, handleDeviceAck } from './services/deviceCommands';
@@ -389,6 +389,8 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
               },
               { returnDocument: 'after' }
             );
+            // A reported OFF ends the ON period and confirms a pending OFF (N-01).
+            if (updatedValve) await settleReportedStatus(updatedValve, valveData.status, reportedAt.getTime());
             if (
               updatedValve?.alarmConfig?.enabled &&
               updatedValve.alarmConfig.ruleType === 'STATUS' &&
@@ -422,9 +424,11 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
         const manifold = await Manifold.findOneAndUpdate(
           { manifoldId },
           { status: isOnline ? 'Active' : 'Offline', updatedAt: new Date() },
-          { returnDocument: 'after' }
+          { returnDocument: 'before' }
         );
         if (manifold) {
+          // Back online: OFFs that were given up while it was unreachable are sent again.
+          if (isOnline && manifold.status !== 'Active') await resumeUnconfirmedOffs(manifold._id);
           io.to(`manifold-${manifoldId}`).emit('manifoldOnline', manifoldOnlineEvent(manifoldId, isOnline));
         }
       } else if (type === 'ack') {

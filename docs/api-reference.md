@@ -127,6 +127,18 @@ Commands go to the device over MQTT and are tracked until the device answers.
 - Manifold valve commands (`/api/manifolds/:id/...`, `/api/valves/...`) are
   recorded as `ValveCommand` documents and expire after 30 s without an ACK
   (announced with the `commandStatus` socket event).
+- Every valve ON has a time limit. `duration` is 1 to 14400 seconds (4 hours); an ON
+  without it gets 4 hours, and a larger value is refused with `400 INVALID_DURATION`.
+  Repeating ON does not extend the 4 hours. The response carries `durationSec` and
+  `autoOffAt`. When the 4 hours are over and the valve is not OFF yet, ON answers
+  `409 MAX_ON_REACHED`.
+- A valve OFF works in every mode, ignores `duration` and is not rate limited. Until
+  the board confirms it, `operationalData.offPendingSince` is set and the server sends
+  it again for 30 minutes, then adds the alarm "OFF not confirmed". A new ON cancels
+  these repeats.
+- `DELETE /api/manifolds/:id` and `DELETE /api/valves/:id` send OFF first. If a valve
+  that is ON does not confirm OFF within 10 seconds, nothing is deleted:
+  `409 { code: "VALVE_OFF_NOT_CONFIRMED", message, unconfirmedValves }`.
 - 4G controller commands answer `503 CONTROLLER_STANDBY` on a standby backend
   instance, and `503 COMMANDS_DISABLED` when `CONTROLLER_COMMANDS_ENABLED` is off.
 

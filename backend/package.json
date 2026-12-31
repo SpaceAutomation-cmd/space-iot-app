@@ -7,7 +7,7 @@
     "start": "node dist/server.js",
     "dev": "npx nodemon --exec npx ts-node src/server.ts",
     "build": "tsc",
-    "lint": "eslint \"src/**/*.{ts,tsx}\" --max-warnings 1340",
+    "lint": "eslint \"src/**/*.{ts,tsx}\" --max-warnings 1337",
     "test": "node --test --require ts-node/register \"src/**/*.test.ts\""
   },
   "keywords": [

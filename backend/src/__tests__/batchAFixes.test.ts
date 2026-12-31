@@ -165,7 +165,7 @@ describe('SCADA-02 — requested vs reported state', () => {
     assert.equal(res.body.reportedStatus, 'OFF');
     assert.equal(valve.operationalData.currentStatus, 'OFF', 'no optimistic currentStatus');
     assert.equal(valve.operationalData.requestedStatus, 'ON');
-    assert.equal(valve.operationalData.autoOffAt, undefined, 'untimed ON has no autoOffAt');
+    assert.ok(valve.operationalData.autoOffAt, 'an ON without a duration still gets an OFF time (N-01)');
     assert.equal(commands.docs[0].status, 'SENT');
     assert.equal(pub.published[0].topic, 'manifolds/MANIFOLD-A1/command');
     assert.equal(pub.published[0].options.qos, 0);
