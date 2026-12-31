@@ -9,7 +9,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard, Radio, Activity, Map, BarChart3,
   Ticket, FileText, ShieldAlert, LogOut, ChevronLeft,
-  Menu, X, Settings, LayoutGrid, Cpu, FolderKanban, Rocket, Droplets, Workflow, MapPinned,
+  Menu, X, Settings, LayoutGrid, Cpu, FolderKanban, Rocket, Droplets, Workflow, MapPinned, Binary,
 } from 'lucide-react';
 import { RootState, AppDispatch } from '@/store/store';
 import { logoutUser } from '@/store/slices/authSlice';
@@ -38,6 +38,7 @@ const PRIMARY_NAV: NavEntry[] = [
   { label: 'Console',   href: '/console',   icon: LayoutGrid,      permission: 'console' },
   { label: 'SCADA',     href: '/scada',     icon: Activity,        permission: 'scada' },
   { label: '4G Controllers', href: '/scada/controllers', icon: Cpu, permission: 'scada', module: 'scada.controllers' },
+  { label: 'Controller Programming', href: '/scada/controllers/programming', icon: Binary, permission: 'scada', module: 'scada.controllers' },
   { label: 'Projects & Sites', href: '/scada/hierarchy', icon: FolderKanban, permission: 'scada', module: 'scada.hierarchy' },
   { label: 'Provisioning', href: '/scada/provisioning', icon: Rocket, permission: 'scada', module: 'scada.provisioning' },
   { label: 'Ground Monitoring', href: '/scada/ground-monitoring', icon: Droplets, permission: 'scada', module: 'scada.ground_monitoring' },
