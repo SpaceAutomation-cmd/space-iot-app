@@ -18,7 +18,9 @@ Arduino sketches for SpaceIoT ESP32 devices.
 
 - ESP32 board (ESP32-WROOM-32 or similar)
 - Arduino IDE with ESP32 board support
-- Libraries: PubSubClient, ArduinoJson, DHT sensor library
+- Libraries: PubSubClient, ArduinoJson, DHT sensor library; also Async TCP and ESP Async WebServer (ESP32Async) for `esp32_wifi_device.ino`
+
+CI compiles every sketch with fixed versions (ESP32 core 3.3.12). The full list is at the top of `firmware/ci/compile_sketches.sh`; install the same versions in the Arduino IDE before flashing.
 
 ## Hardware
 
@@ -88,3 +90,14 @@ The transport policy, the output safety code and the sketches' authentication co
 ```bash
 sh esp32/host_tests/run_tests.sh
 ```
+
+## Compile check
+
+CI compiles every sketch in the repository and fails the pull request if one does not build. On Linux you can run the same check (it does not touch an installed Arduino IDE):
+
+```bash
+bash firmware/ci/compile_sketches.sh install
+bash firmware/ci/compile_sketches.sh compile            # or: compile manifold
+```
+
+A new `.ino` must be added to `SKETCHES` in that script. Compiling is not a bench test: it says nothing about wiring or behaviour.
