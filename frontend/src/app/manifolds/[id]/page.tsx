@@ -1543,7 +1543,8 @@ export default function ManifoldDetailPage() {
                                           size="sm"
                                           variant="outline"
                                           onClick={() => onValveCommand(valve._id, 'OFF')}
-                                          disabled={!canControl || !deviceOnline || !isOn}
+                                          // A valve in FAULT can still be energised, so OFF must stay available.
+                                          disabled={!canControl || !deviceOnline || (!isOn && !isFault)}
                                           className="h-8 disabled:opacity-40"
                                           title="AT+RLN=0 — release relay"
                                         >

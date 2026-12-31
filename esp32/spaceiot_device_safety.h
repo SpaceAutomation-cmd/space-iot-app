@@ -2,11 +2,12 @@
 //
 //  - OfflineFailsafe      outputs go off after a time without a server connection
 //  - planValvePins        when a valve pin map sent by the server may be applied
+//  - valveOffDue          when a valve's timed ON is over, also while it reports FAULT
 //  - ResetButton          short hold = setup network, long hold = erase everything
 //  - beginOutput          drives the OFF level before the pin becomes an output
 //  - beginWatchdog        task watchdog on ESP32 core 2.x and 3.x
 //
-// The first three are plain C++ and have host tests (esp32/host_tests/safety_test.cpp).
+// The first four are plain C++ and have host tests (esp32/host_tests/safety_test.cpp).
 #pragma once
 #include <stdint.h>
 
@@ -64,6 +65,16 @@ inline PinPlan planValvePins(const int current[4], const int wanted[4], bool any
   for (int i = 0; i < 4; i++) if (current[i] != wanted[i]) same = false;
   if (same) return PINS_KEEP;
   return anyEnergised ? PINS_WAIT : PINS_APPLY;
+}
+
+/**
+ * True when an energised valve must be switched off: its timer ran out, or it was on for `maxOnMs` (0 = no limit).
+ * `energised` is "not OFF": a FAULT alarm leaves the relay on, so it must never stop the timer.
+ */
+inline bool valveOffDue(bool energised, bool timerArmed, uint32_t deadline, uint32_t onSince, uint32_t maxOnMs, uint32_t now) {
+  if (!energised) return false;
+  if (timerArmed && (int32_t)(now - deadline) >= 0) return true;   // signed difference: safe across the 49-day millis() wrap
+  return maxOnMs > 0 && (uint32_t)(now - onSince) >= maxOnMs;
 }
 
 enum ButtonAction { BUTTON_NONE, BUTTON_SETUP, BUTTON_ERASE };
