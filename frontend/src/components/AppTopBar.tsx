@@ -5,7 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useSelector, useDispatch } from 'react-redux';
 import {
   Bell, Search, ChevronRight,
-  LayoutDashboard, Radio, Activity, Map, BarChart3,
+  LayoutDashboard, Radio, Activity, BarChart3,
   Ticket, FileText, ShieldAlert, LogOut, X, ArrowRight, Cpu, FolderKanban, Rocket, Droplets, Binary,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -27,14 +27,12 @@ const ROUTE_META: { prefix: string; label: string; icon: React.ElementType; pare
   { prefix: '/scada/hierarchy', label: 'Projects & Sites', icon: FolderKanban, parent: { label: 'SCADA', href: '/scada' } },
   { prefix: '/scada/provisioning', label: 'Fleet Provisioning', icon: Rocket, parent: { label: 'SCADA', href: '/scada' } },
   { prefix: '/scada/ground-monitoring', label: 'Ground Monitoring', icon: Droplets, parent: { label: 'SCADA', href: '/scada' } },
-  { prefix: '/scada',      label: 'SCADA Control',         icon: Activity },
-  { prefix: '/oms',        label: 'Operations Management', icon: Map },
+  { prefix: '/scada',      label: 'SCADA',                 icon: Activity },
   { prefix: '/reports',    label: 'Reports & Analytics',   icon: BarChart3 },
   { prefix: '/tickets',    label: 'Ticket Management',     icon: Ticket },
   { prefix: '/documents',  label: 'Documents',             icon: FileText },
   { prefix: '/admin',      label: 'Admin Panel',           icon: ShieldAlert },
   { prefix: '/ttn',        label: 'TTN Management',        icon: Radio },
-  { prefix: '/manifolds',  label: 'Manifold Detail',       icon: Activity, parent: { label: 'SCADA', href: '/scada' } },
 ];
 
 type QuickLink = {
@@ -70,8 +68,8 @@ const QUICK_LINKS: QuickLink[] = [
     label: 'SCADA',
     icon: Activity,
     permission: 'scada',
-    description: 'Control and monitor valves',
-    keywords: ['control', 'valves', 'automation']
+    description: 'All SCADA screens in one place',
+    keywords: ['control', 'controllers', 'sites', 'automation']
   },
   {
     href: '/scada/controllers',
@@ -117,14 +115,6 @@ const QUICK_LINKS: QuickLink[] = [
     module: 'scada.ground_monitoring',
     description: 'Groundwater level and calibration',
     keywords: ['groundwater', 'water', 'level', 'piezometer']
-  },
-  {
-    href: '/oms',
-    label: 'OMS',
-    icon: Map,
-    permission: 'oms',
-    description: 'Operations workspace',
-    keywords: ['operations', 'map']
   },
   {
     href: '/reports',

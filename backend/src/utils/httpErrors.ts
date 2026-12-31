@@ -4,8 +4,7 @@ import type { Response } from 'express';
  * Error responses without internal details (audit SEC-12).
  *
  * Handlers used to answer 500 with `error.message`, which exposed driver / stack-level text. Now:
- *   - Mongoose ValidationError → 400 VALIDATION_ERROR with the schema's own messages (written by us,
- *     e.g. "Manifold ID must follow format: MANIFOLD-XXX"), which the screens show to users;
+ *   - Mongoose ValidationError → 400 VALIDATION_ERROR with the schema's own messages (written by us) which the screens show to users;
  *   - CastError (malformed id) → 400 INVALID_ID;
  *   - duplicate key (11000) → 409 DUPLICATE (no key values echoed);
  *   - anything else → 500 with the caller's generic message only. The full error goes to the log.

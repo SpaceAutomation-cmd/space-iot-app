@@ -1,5 +1,5 @@
 /**
- * Security Phase 1 — H2 (audit trail with sanitized before/after), H3 (valve automation refused),
+ * Security Phase 1 — H2 (audit trail with sanitized before/after),
  * H4 (CORS allowlist), M1 (socket device-status ownership), M2 (crypto pair codes), M3 (auth rate
  * limits), M4 (hashed device API keys with legacy upgrade). Real routes/handlers over HTTP where
  * practical; models are in-memory; no broker, TTN or database is contacted.
@@ -16,16 +16,12 @@ process.env.WIFI_ENCRYPTION_KEY = process.env.WIFI_ENCRYPTION_KEY || crypto.rand
 
 import authRoutes from '../routes/authRoutes';
 import adminRoutes from '../routes/adminRoutes';
-import valveRoutes from '../routes/valveRoutes';
 import deviceRoutes, { deviceRegistrationRouter } from '../routes/deviceRoutes';
 import ttnRoutes from '../routes/ttnRoutes';
 import wifiRoutes from '../routes/wifiRoutes';
 import { User } from '../models/User';
 import { Device } from '../models/Device';
 import { DeviceCommand } from '../models/DeviceCommand';
-import { Valve } from '../models/Valve';
-import { ValveCommand } from '../models/ValveCommand';
-import { Manifold } from '../models/Manifold';
 import { TTNDevice } from '../models/TTNDevice';
 import { TTNApplication } from '../models/TTNApplication';
 import { TTNDownlink } from '../models/TTNDownlink';
@@ -46,9 +42,6 @@ import { memoryCollection, installStubs, seed } from './helpers/memoryModel';
 
 const users = memoryCollection();
 const devices = memoryCollection();
-const valves = memoryCollection();
-const valveCommands = memoryCollection();
-const manifolds = memoryCollection();
 const ttnDevices = memoryCollection();
 const ttnApps = memoryCollection();
 const wifi = memoryCollection([['apiKey']]);
@@ -88,13 +81,13 @@ let admin: any, engineer: any;
 before(async () => {
   for (const k of ['log', 'warn', 'error'] as const) console[k] = (...a: unknown[]) => { if (process.env.DEBUG_P1 && k === 'error') savedConsole.error(...a); };
   restores.push(
-    installStubs(User, users), installStubs(Device, devices), installStubs(Valve, valves), installStubs(ValveCommand, valveCommands),
-    installStubs(Manifold, manifolds), installStubs(TTNDevice, ttnDevices), installStubs(TTNApplication, ttnApps),
+    installStubs(User, users), installStubs(Device, devices),
+    installStubs(TTNDevice, ttnDevices), installStubs(TTNApplication, ttnApps),
     installStubs(WiFiConfig, wifi), installStubs(SystemConfig, sysConfigs), installStubs(ActivityLog, logs),
     installStubs(DeviceCommand, deviceCommands),
   );
   // Documents built with `new Model()` are saved in memory.
-  const protoSaves: Array<[any, any]> = [[ValveCommand, valveCommands], [TTNDownlink, null], [WiFiConfig, wifi], [SystemConfig, sysConfigs]];
+  const protoSaves: Array<[any, any]> = [[TTNDownlink, null], [WiFiConfig, wifi], [SystemConfig, sysConfigs]];
   for (const [model, col] of protoSaves) {
     const original = model.prototype.save;
     model.prototype.save = async function save(this: any) {
@@ -103,9 +96,6 @@ before(async () => {
     };
     restores.push(() => { model.prototype.save = original; });
   }
-  const origCount = (ValveCommand as any).countDocuments;
-  (ValveCommand as any).countDocuments = async () => 0;
-  restores.push(() => { (ValveCommand as any).countDocuments = origCount; });
 
   admin = await mkUser('admin');
   engineer = await mkUser('engineer');
@@ -115,7 +105,6 @@ before(async () => {
   app.set('mqttClient', { publish: (topic: string, _p: string, _o?: unknown, cb?: (e?: Error) => void) => { published.push(topic); cb?.(); } });
   app.use('/api/auth', authRoutes);
   app.use('/api/admin', adminRoutes);
-  app.use('/api/valves', valveRoutes);
   app.use('/api/devices/register', deviceRegistrationRouter);   // as server.ts mounts it
   app.use('/api/devices', deviceRoutes);
   app.use('/api/ttn', ttnRoutes);
@@ -224,70 +213,6 @@ describe('H2 — admin actions with before/after', () => {
     assert.equal(e.module, 'system');
   });
 });
-
-// ─── H2 + H3: valves ─────────────────────────────────────────────────────────
-
-describe('H2/H3 — valves: commands audited, automation refused', () => {
-  let valve: any, manifold: any;
-  before(async () => {
-    manifold = withDocMethods(await seed(manifolds, { manifoldId: 'MAN-A', name: 'Manifold A', owner: engineer._id }));
-    valve = withDocMethods(await seed(valves, {
-      manifoldId: manifold._id, valveNumber: 1, name: 'Valve 1', schedules: [{ scheduleId: 'old-1', action: 'ON', enabled: true }],
-      operationalData: { mode: 'MANUAL', currentStatus: 'OFF', cycleCount: 0, autoOffDurationSec: 0 }, alarmConfig: {},
-    }));
-    // sendValveCommand populates manifoldId — return the valve with the manifold attached.
-    const origFindById = (Valve as any).findById;
-    (Valve as any).findById = (id: any) => {
-      const doc = valves.docs.find((d) => String(d._id) === String(id)) ?? null;
-      const p: any = Promise.resolve(doc);
-      p.populate = () => Promise.resolve(doc);
-      return p;
-    };
-    restores.push(() => { (Valve as any).findById = origFindById; });
-  });
-
-  test('valve command is published and audited with before/after status', async () => {
-    const r = await call('POST', `/api/valves/${valve._id}/command`, engineer, { action: 'ON' });
-    assert.equal(r.status, 200, r.text);
-    assert.ok(published.includes('manifolds/MAN-A/command'));
-    const e = logsFor('VALVE_COMMAND_SENT').find((l) => l.targetId === String(valve._id));
-    assert.equal(e.details.command, 'ON');
-    // SCADA-02: sending records the request; currentStatus waits for the device's report.
-    assert.equal(e.before['operationalData.requestedStatus'], undefined);
-    assert.equal(e.after['operationalData.requestedStatus'], 'ON');
-    assert.equal(valve.operationalData.currentStatus, 'OFF');
-  });
-
-  test('H3: creating/editing schedules and switching to AUTO are refused (409) and audited', async () => {
-    const c = await call('POST', `/api/valves/${valve._id}/schedules`, engineer, { action: 'ON', cronExpression: '0 6 * * *' });
-    assert.equal(c.status, 409);
-    assert.equal(c.json.code, 'AUTOMATION_NOT_ENABLED');
-    assert.equal((await call('PUT', `/api/valves/${valve._id}/schedules/old-1`, engineer, { enabled: true })).status, 409);
-    assert.equal((await call('PATCH', `/api/valves/${valve._id}/mode`, engineer, { mode: 'AUTO' })).status, 409);
-    assert.equal(valve.operationalData.mode, 'MANUAL');
-    assert.equal(valve.schedules.length, 1, 'nothing stored');
-    assert.equal(logsFor('VALVE_AUTOMATION_BLOCKED').length, 3);
-  });
-
-  test('H3: MANUAL mode and deleting old schedules still work (and are audited)', async () => {
-    assert.equal((await call('PATCH', `/api/valves/${valve._id}/mode`, engineer, { mode: 'MANUAL' })).status, 200);
-    assert.ok(logsFor('VALVE_MODE_CHANGED').some((l) => l.after?.['operationalData.mode'] === 'MANUAL'));
-    const d = await call('DELETE', `/api/valves/${valve._id}/schedules/old-1`, engineer);
-    assert.equal(d.status, 200, d.text);
-    assert.equal(valve.schedules.length, 0);
-    assert.ok(logsFor('VALVE_SCHEDULE_DELETED').some((l) => l.before?.scheduleId === 'old-1'));
-  });
-
-  test('timer and alarm-config changes are audited with before/after', async () => {
-    assert.equal((await call('PATCH', `/api/valves/${valve._id}/timer`, engineer, { autoOffDurationSec: 120 })).status, 200);
-    const t = logsFor('VALVE_TIMER_CHANGED').at(-1);
-    assert.equal(t.after['operationalData.autoOffDurationSec'], 120);
-    assert.equal((await call('PATCH', `/api/valves/${valve._id}/alarm-config`, engineer, { enabled: true })).status, 200);
-    assert.ok(logsFor('VALVE_ALARM_CONFIG_CHANGED').at(-1).after.alarmConfig.enabled);
-  });
-});
-
-// ─── H2: relay control + TTN downlink ────────────────────────────────────────
 
 describe('H2 — relay control and TTN downlinks are audited', () => {
   test('POST /api/devices/:id/control', async () => {

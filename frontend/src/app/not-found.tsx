@@ -85,7 +85,6 @@ export default function NotFound() {
             {[
               { href: '/scada', label: 'SCADA' },
               { href: '/devices', label: 'Devices' },
-              { href: '/oms', label: 'OMS' },
               { href: '/reports', label: 'Reports' },
               { href: '/tickets', label: 'Tickets' },
             ].map(link => (

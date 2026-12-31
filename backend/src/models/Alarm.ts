@@ -5,7 +5,7 @@ import { ALARM_SEVERITIES, ALARM_SOURCE_TYPES, AlarmSeverity, AlarmStatus } from
 /**
  * One alarm EPISODE (Phase 2A), persisted from the pure lifecycle reducer in services/alarmDomain.ts.
  * Generic by design (sourceType/sourceId/code/channel); today only 4G controller process alarms
- * (CONTROLLER_AI_* / CONTROLLER_DI_ALARM) are written. Valve alarms stay in Valve.alarms.
+ * (CONTROLLER_AI_* / CONTROLLER_DI_ALARM) are written.
  *
  * Lifecycle (ISA-18.2 style, two independent flags): ACTIVE_UNACK → ACTIVE_ACK → CLOSED, or
  * ACTIVE_UNACK → CLEARED_UNACK → CLOSED. A cleared alarm stays visible until acknowledged.

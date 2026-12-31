@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
-import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -38,7 +37,6 @@ import {
   TTNDevice,
   TTNGateway,
 } from '@/store/slices/ttnSlice';
-import { fetchManifolds } from '@/store/slices/manifoldSlice';
 import { API_ENDPOINTS } from '@/lib/config';
 import { apiFetch, getAccessToken } from '@/lib/apiFetch';
 import { DeviceSection } from '@/components/network-devices/DeviceSection';
@@ -835,7 +833,6 @@ function LoRaWANSection({
   syncLoading,
   onSelectApp,
   onSync,
-  onDeviceClick,
   onCreateDevice,
   onExport,
   onRenameGateway,
@@ -850,7 +847,6 @@ function LoRaWANSection({
   syncLoading: boolean;
   onSelectApp: (app: TTNApplication) => void;
   onSync: () => void;
-  onDeviceClick: (device: TTNDevice) => void;
   onCreateDevice: () => void;
   onExport: () => void;
   onRenameGateway: (gw: TTNGateway, name: string) => Promise<void>;
@@ -1054,7 +1050,6 @@ function LoRaWANSection({
                   <LoRaWANCard
                     device={device}
                     applicationId={selectedApplication._id}
-                    onClick={() => onDeviceClick(device)}
                     gateways={gateways}
                     onDelete={onDeleteDevice ? () => onDeleteDevice(device) : undefined}
                   />
@@ -1572,14 +1567,11 @@ function AddEspWizard({
 
 export default function DevicesPage() {
   const dispatch = useDispatch<AppDispatch>();
-  const router = useRouter();
   const { devices, stats, loading } = useSelector((s: RootState) => s.networkDevices);
   const {
     applications, selectedApplication, devices: ttnDevices, gateways: ttnGateways,
     loading: ttnLoading, syncLoading, error: ttnError, success: ttnSuccess,
   } = useSelector((s: RootState) => s.ttn);
-  const manifoldsState = useSelector((s: RootState) => s.manifolds);
-  const manifolds = manifoldsState.manifolds ?? [];
 
   const roleAccess = useRole();
   const { canAccessSubpage, canAccessModule, hasPermission, role } = roleAccess;
@@ -1655,7 +1647,6 @@ export default function DevicesPage() {
     dispatch(fetchNetworkDeviceStats());
     dispatch(fetchNetworkDevices());
     dispatch(fetchTTNApplications());
-    dispatch(fetchManifolds({}));
   }, [dispatch]);
 
   useEffect(() => {
@@ -1754,16 +1745,6 @@ export default function DevicesPage() {
     });
   };
 
-  // Navigate to the manifold detail page when a LoRaWAN card is clicked
-  const handleDeviceClick = (device: TTNDevice) => {
-    const firstManifold = manifolds[0];
-    if (!firstManifold) return;
-    const params = new URLSearchParams();
-    if (selectedApplication) params.set('ttnAppId', selectedApplication._id);
-    params.set('ttnDeviceId', device._id);
-    router.push(`/manifolds/${firstManifold._id}?${params.toString()}`);
-  };
-
   // Create LoRaWAN device
   const handleCreateDevice = async (data: {
     applicationId: string;
@@ -1833,9 +1814,6 @@ export default function DevicesPage() {
         break;
       case 'ground_site':
         setGroundSitesOpen(true);
-        break;
-      case 'manifold':
-        router.push('/manifolds/create');
         break;
     }
   };
@@ -1995,7 +1973,6 @@ export default function DevicesPage() {
                   syncLoading={syncLoading}
                   onSelectApp={(app) => dispatch(setSelectedApplication(app))}
                   onSync={() => selectedApplication && dispatch(syncTTNDevices({ applicationId: selectedApplication.applicationId }))}
-                  onDeviceClick={handleDeviceClick}
                   onCreateDevice={() => setCreateDeviceOpen(true)}
                   onExport={() => setExportModalOpen(true)}
                   onRenameGateway={handleRenameGateway}

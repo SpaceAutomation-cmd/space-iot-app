@@ -30,16 +30,13 @@ delete process.env.REGISTER_RATE_LIMIT_MAX;
 
 import adminRoutes from '../routes/adminRoutes';
 import activityLogRoutes from '../routes/activityLogRoutes';
-import componentRoutes from '../routes/componentRoutes';
 import consoleDashboardRoutes from '../routes/consoleDashboardRoutes';
 import deviceRoutes, { deviceRegistrationRouter } from '../routes/deviceRoutes';
-import manifoldRoutes from '../routes/manifoldRoutes';
 import networkDeviceRoutes from '../routes/networkDeviceRoutes';
 import teamRoutes from '../routes/teamRoutes';
 import ticketRoutes from '../routes/ticketRoutes';
 import ttnRoutes from '../routes/ttnRoutes';
 import ttnWebhookRoutes, { webhookSecretMatches } from '../routes/ttnWebhookRoutes';
-import valveRoutes from '../routes/valveRoutes';
 import { API_PAGE_ACCESS, requirePage, userHasPage } from '../middleware/pagePermission';
 import { ROLE_DEFAULT_PERMISSIONS, User } from '../models/User';
 import { Role, roleMatrixFromStored, roleMatrixToStored } from '../models/Role';
@@ -137,9 +134,6 @@ before(async () => {
   app.use(express.json());
   app.use('/api/admin', adminRoutes);
   app.use('/api/devices', deviceRoutes);
-  app.use('/api/manifolds', manifoldRoutes);
-  app.use('/api/valves', valveRoutes);
-  app.use('/api/components', componentRoutes);
   app.use('/api/ttn', ttnRoutes);
   app.use('/api/network-devices', networkDeviceRoutes);
   app.use('/api/tickets', ticketRoutes);
@@ -431,12 +425,8 @@ describe('P2-1 — POST /api/admin/users with customRoleId', () => {
 // ─── P2-2 page permissions on the API ────────────────────────────────────────
 
 describe('P2-2 — requirePage on the equipment, ticket and console APIs', () => {
-  const someId = String(new mongoose.Types.ObjectId());
   const guarded: Array<[keyof typeof API_PAGE_ACCESS, string]> = [
     ['devices', '/api/devices'],
-    ['manifolds', '/api/manifolds'],
-    ['valves', `/api/valves/${someId}`],
-    ['components', '/api/components'],
     ['ttn', '/api/ttn/applications'],
     ['networkDevices', '/api/network-devices'],
     ['console', '/api/console/dashboards'],
@@ -466,9 +456,8 @@ describe('P2-2 — requirePage on the equipment, ticket and console APIs', () =>
 
   test('any one of the pages that use an API opens it; admins bypass', async () => {
     const omsOnly = { role: 'ews', permissions: ['dashboard', 'oms'] };
-    assert.equal(await userHasPage(omsOnly, ...API_PAGE_ACCESS.valves), true, 'OMS uses the valve API');
     assert.equal(await userHasPage(omsOnly, ...API_PAGE_ACCESS.devices), false);
-    assert.equal(await userHasPage({ role: 'wua', permissions: ['dashboard', 'reports'] }, ...API_PAGE_ACCESS.manifolds), true, 'Reports reads manifolds');
+    assert.equal(await userHasPage({ role: 'wua', permissions: ['dashboard', 'reports'] }, ...API_PAGE_ACCESS.ttn), true, 'Reports reads TTN uplinks');
     assert.equal(await userHasPage({ role: 'admin', permissions: ['dashboard'] }, 'console'), true, 'admin bypass');
     assert.equal(await userHasPage(null, 'devices'), false);
     assert.equal((await call('GET', '/api/network-devices', admin)).status, 200);

@@ -62,9 +62,6 @@ Device-facing endpoints do not use the user token:
 - `POST /api/devices/register` — ESP32 provisioning, rate-limited per IP.
 - `POST /api/controllers/bootstrap` — 4G controllers, authenticated by IMEI and
   bootstrap secret; rate-limited per IP and per IMEI.
-- `GET /api/manifolds/device-config` — manifold controllers read their own manifold
-  code and valve pins, authenticated by `X-Device-Id` (Device `_id`) and
-  `X-API-Key`; rate-limited per IP.
 - `POST /api/ttn/webhook/:applicationId/...` — The Things Network, verified by
   the webhook signature.
 
@@ -115,7 +112,7 @@ controllers.
 
 ---
 
-## Device and valve commands
+## Device commands
 
 Commands go to the device over MQTT and are tracked until the device answers.
 
@@ -124,30 +121,10 @@ Commands go to the device over MQTT and are tracked until the device answers.
   the `controlAck` socket event, either when the device ACKs or when the command
   expires (30 s). If the broker does not accept the publish, the response is
   `503 { error: "Command not sent", commandId, status }`.
-- Manifold valve commands (`/api/manifolds/:id/...`, `/api/valves/...`) are
-  recorded as `ValveCommand` documents and expire after 30 s without an ACK
-  (announced with the `commandStatus` socket event).
-- Every valve ON has a time limit. `duration` is 1 to 14400 seconds (4 hours); an ON
-  without it gets 4 hours, and a larger value is refused with `400 INVALID_DURATION`.
-  Repeating ON does not extend the 4 hours. The response carries `durationSec` and
-  `autoOffAt`. When the 4 hours are over and the valve is not OFF yet, ON answers
-  `409 MAX_ON_REACHED`.
-- A valve OFF works in every mode, ignores `duration` and is not rate limited. Until
-  the board confirms it, `operationalData.offPendingSince` is set and the server sends
-  it again for 30 minutes, then adds the alarm "OFF not confirmed". A new ON cancels
-  these repeats.
-- `DELETE /api/manifolds/:id` and `DELETE /api/valves/:id` send OFF first. If a valve
-  that is ON does not confirm OFF within 10 seconds, nothing is deleted:
-  `409 { code: "VALVE_OFF_NOT_CONFIRMED", message, unconfirmedValves }`.
-- `POST /api/valves/:id/confirm-closed` with `{ "confirm": true }` records "Checked on
-  site, valve is closed" (user and time in the activity log) and clears a waiting
-  unconfirmed OFF. It never sends a command. Without one: `409 NOTHING_TO_CONFIRM`.
-- In the `manifoldStatus` event a valve with `unconfirmed: true` must not be shown as OFF.
 - 4G controller commands answer `503 CONTROLLER_STANDBY` on a standby backend
   instance, and `503 COMMANDS_DISABLED` when `CONTROLLER_COMMANDS_ENABLED` is off.
 
-Command history is kept for `DEVICE_COMMAND_RETENTION_DAYS` (default 30) and
-`VALVE_COMMAND_RETENTION_DAYS` (default 180). See
+Command history is kept for `DEVICE_COMMAND_RETENTION_DAYS` (default 30). See
 [device-data-retention.md](device-data-retention.md).
 
 ---
@@ -186,11 +163,6 @@ connection state, and the 4G controller switches as booleans under
 | `devices/{deviceId}/data` | device → cloud | Telemetry (emitted as `deviceData` / `deviceTelemetry`) |
 | `devices/{deviceId}/ack` | device → cloud | Command acknowledgment (`commandId`) |
 | `devices/{_id}/control` | cloud → device | Relay / setpoint commands |
-| `manifolds/{code}/status` | manifold → cloud | Valve and pressure status |
-| `manifolds/{code}/online` | manifold → cloud | Presence (emitted as `manifoldOnline`) |
-| `manifolds/{code}/ack` | manifold → cloud | Valve command acknowledgment |
-| `manifolds/{code}/command` | cloud → manifold | Valve ON/OFF |
-| `manifolds/{code}/config` | cloud → manifold | MODE, ALARM_CONFIG, AUTO_OFF_TIMER |
 | `controllers/{id}/state` | controller → cloud | 4G I/O controller state |
 | `controllers/{id}/ack` | controller → cloud | Command acknowledgment |
 | `controllers/{id}/cmd` | cloud → controller | Commands (see [controllers-4g.md](controllers-4g.md)) |
@@ -226,7 +198,6 @@ apply it to every route in the file, in addition to the guards listed.
 | POST | `/api/ttn/webhook/:applicationId/downlink/failed` | `verifyWebhookSignature` | `routes/ttnWebhookRoutes.ts` |
 | POST | `/api/ttn/webhook/:applicationId/downlink/queued` | `verifyWebhookSignature` | `routes/ttnWebhookRoutes.ts` |
 | POST | `/api/controllers/bootstrap` | `bootstrapIpLimiter` `bootstrapImeiLimiter` | `routes/bootstrapRoutes.ts` |
-| GET | `/api/manifolds/device-config` | `manifoldDeviceConfigLimiter` | `routes/manifoldDeviceRoutes.ts` |
 | POST | `/api/auth/register` | `authLimiter` | `routes/authRoutes.ts` |
 | POST | `/api/auth/login` | `authLimiter` | `routes/authRoutes.ts` |
 | POST | `/api/auth/google` | `authLimiter` | `routes/authRoutes.ts` |
@@ -278,39 +249,6 @@ apply it to every route in the file, in addition to the guards listed.
 | DELETE | `/api/device/wifi/:deviceId` | `auth` | `routes/wifiRoutes.ts` |
 | POST | `/api/device/wifi/:deviceId/rotate-key` | `auth` | `routes/wifiRoutes.ts` |
 | GET | `/api/device/:deviceId/wifi` | `deviceAuth` | `routes/wifiRoutes.ts` |
-| POST | `/api/manifolds` | `auth` `page: manifolds` | `routes/manifoldRoutes.ts` |
-| GET | `/api/manifolds` | `auth` `page: manifolds` | `routes/manifoldRoutes.ts` |
-| GET | `/api/manifolds/device/:deviceId` | `auth` `page: manifolds` | `routes/manifoldRoutes.ts` |
-| GET | `/api/manifolds/:id` | `auth` `page: manifolds` | `routes/manifoldRoutes.ts` |
-| PUT | `/api/manifolds/:id` | `auth` `page: manifolds` | `routes/manifoldRoutes.ts` |
-| DELETE | `/api/manifolds/:id` | `auth` `page: manifolds` | `routes/manifoldRoutes.ts` |
-| GET | `/api/manifolds/:id/status` | `auth` `page: manifolds` | `routes/manifoldRoutes.ts` |
-| GET | `/api/manifolds/:id/config` | `auth` `page: manifolds` | `routes/manifoldRoutes.ts` |
-| POST | `/api/valves` | `auth` `page: valves` | `routes/valveRoutes.ts` |
-| GET | `/api/valves/:id` | `auth` `page: valves` | `routes/valveRoutes.ts` |
-| PUT | `/api/valves/:id` | `auth` `page: valves` | `routes/valveRoutes.ts` |
-| DELETE | `/api/valves/:id` | `auth` `page: valves` | `routes/valveRoutes.ts` |
-| POST | `/api/valves/:id/command` | `auth` `page: valves` `valveCommandLimiter` | `routes/valveRoutes.ts` |
-| POST | `/api/valves/:id/confirm-closed` | `auth` `page: valves` | `routes/valveRoutes.ts` |
-| PATCH | `/api/valves/:id/mode` | `auth` `page: valves` | `routes/valveRoutes.ts` |
-| PATCH | `/api/valves/:id/alarm-config` | `auth` `page: valves` | `routes/valveRoutes.ts` |
-| PATCH | `/api/valves/:id/timer` | `auth` `page: valves` | `routes/valveRoutes.ts` |
-| GET | `/api/valves/:id/status` | `auth` `page: valves` | `routes/valveRoutes.ts` |
-| GET | `/api/valves/:id/history` | `auth` `page: valves` | `routes/valveRoutes.ts` |
-| GET | `/api/valves/:id/alarms` | `auth` `page: valves` | `routes/valveRoutes.ts` |
-| POST | `/api/valves/:id/alarms/:alarmId/acknowledge` | `auth` `page: valves` `requireAlarmControlRole` | `routes/valveRoutes.ts` |
-| POST | `/api/valves/:id/alarms/:alarmId/resolve` | `auth` `page: valves` `requireAlarmControlRole` | `routes/valveRoutes.ts` |
-| POST | `/api/valves/:id/schedules` | `auth` `page: valves` | `routes/valveRoutes.ts` |
-| PUT | `/api/valves/:id/schedules/:scheduleId` | `auth` `page: valves` | `routes/valveRoutes.ts` |
-| DELETE | `/api/valves/:id/schedules/:scheduleId` | `auth` `page: valves` | `routes/valveRoutes.ts` |
-| GET | `/api/valves/manifold/:manifoldId` | `auth` `page: valves` | `routes/valveRoutes.ts` |
-| POST | `/api/components` | `auth` `page: components` | `routes/componentRoutes.ts` |
-| GET | `/api/components/:id` | `auth` `page: components` | `routes/componentRoutes.ts` |
-| PUT | `/api/components/:id` | `auth` `page: components` | `routes/componentRoutes.ts` |
-| DELETE | `/api/components/:id` | `auth` `page: components` | `routes/componentRoutes.ts` |
-| POST | `/api/components/:id/maintenance` | `auth` `page: components` | `routes/componentRoutes.ts` |
-| GET | `/api/components/:id/maintenance` | `auth` `page: components` | `routes/componentRoutes.ts` |
-| GET | `/api/components/manifold/:manifoldId` | `auth` `page: components` | `routes/componentRoutes.ts` |
 | GET | `/api/ttn/applications` | `auth` `page: ttn` | `routes/ttnRoutes.ts` |
 | GET | `/api/ttn/applications/:id` | `auth` `page: ttn` | `routes/ttnRoutes.ts` |
 | POST | `/api/ttn/applications` | `auth` `page: ttn` | `routes/ttnRoutes.ts` |

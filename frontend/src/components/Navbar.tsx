@@ -24,7 +24,6 @@ const ALL_NAV_LINKS: { name: string; href: string; permission: PagePermission }[
   { name: 'Dashboard', href: '/dashboard', permission: 'dashboard'    },
   { name: 'Devices',   href: '/devices',   permission: 'devices'      },
   { name: 'SCADA',     href: '/scada',     permission: 'scada'        },
-  { name: 'OMS',       href: '/oms',       permission: 'oms'          },
   { name: 'Reports',   href: '/reports',   permission: 'reports'      },
   { name: 'Tickets',   href: '/tickets',   permission: 'tickets'      },
   { name: 'Documents', href: '/documents', permission: 'documents'    },

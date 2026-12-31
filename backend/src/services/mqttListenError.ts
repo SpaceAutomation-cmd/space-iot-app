@@ -3,7 +3,7 @@
  *
  * EADDRINUSE used to make the backend connect to "whatever is on that port" as an anonymous,
  * plaintext MQTT client and treat it as its own broker: any local process holding the port could
- * then feed the backend telemetry and receive its valve commands. Now the backend fails closed: it
+ * then feed the backend telemetry and receive its device commands. Now the backend fails closed: it
  * logs a clear error, keeps HTTP serving, marks MQTT unavailable (/api/health shows
  * mqttConnected=false) and never connects to the foreign process.
  */

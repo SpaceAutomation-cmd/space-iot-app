@@ -372,8 +372,9 @@ describe('Reports page: Groundwater Monitoring tab', () => {
     assert.match(page, /const visibleTabs = REPORT_TABS\.filter\(t => canAccessSubpage\('reports', t\.id\)\);/);
     assert.match(page, /\{activeTab === 'ground_monitoring' && \(/);
     assert.match(page, /<GroundwaterReportsPanel \/>/);
-    // Existing tabs are kept.
-    for (const id of ['controllers', 'pump', 'electrical', 'oms', 'rssi']) assert.match(page, new RegExp(`\\{ id: '${id}'`), id);
+    // The other tabs are kept; Pump, Electrical and OMS went with the manifold feature.
+    assert.doesNotMatch(page, /id: '(pump|electrical|oms)'/);
+    for (const id of ['controllers', 'rssi']) assert.match(page, new RegExp(`\\{ id: '${id}'`), id);
     assert.match(page, /<ControllerReportsPanel \/>/);
   });
 

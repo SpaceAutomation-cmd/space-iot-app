@@ -1,7 +1,7 @@
 /**
  * SpaceIoT Command Center (/dashboard): PURE model builders (no React, no store, no fetch).
  *
- * One summary per platform module (Groundwater, 4G Controllers, Valve Manifolds, Legacy Devices,
+ * One summary per platform module (Groundwater, 4G Controllers, Legacy Devices,
  * Network Devices, LoRaWAN / TTN), one cross-module "needs attention" list and one explainable
  * platform health. Rules (never broken):
  *  - real data only: every count comes from an API or live event the user is allowed to read. A value
@@ -13,7 +13,7 @@
 import type { ControllerView, GroundView, AssetHealth } from './assetOverview';
 import type { ActivityItem } from './dashboard';
 
-export type ModuleKey = 'ground' | 'controllers' | 'manifolds' | 'legacy' | 'network' | 'lorawan';
+export type ModuleKey = 'ground' | 'controllers' | 'legacy' | 'network' | 'lorawan';
 /** ok = everything reporting; attention = some problem; critical = most / all down or a hard fault. */
 export type ModuleState = 'ok' | 'attention' | 'critical' | 'empty' | 'loading' | 'error';
 export type Tone = 'ok' | 'warning' | 'danger' | 'neutral' | 'info';
@@ -136,45 +136,6 @@ export function controllerSummary(input: Base & {
     online, total: list.length, segments: segmentsOf(healths), facts,
     note: list.length === 0 ? 'No 4G controllers are registered yet.' : null,
     alarms: input.unackedAlarms ?? 0, down: offline + stale + awaiting,
-  };
-}
-
-// ─── Valve manifolds ─────────────────────────────────────────────────────────
-
-export interface ManifoldInput { id: string; name: string; status: string; valvesOn: number | null; valvesTotal: number; alarms: number | null }
-
-/** Fault or open alarms → alarm; Active → live; Offline → offline; anything else (Maintenance) → delayed. */
-export function manifoldHealth(m: ManifoldInput): AssetHealth {
-  if (m.status === 'Fault' || (m.alarms ?? 0) > 0) return 'alarm';
-  return m.status === 'Active' ? 'online' : m.status === 'Offline' ? 'offline' : 'stale';
-}
-
-export function manifoldSummary(input: Base & { manifolds: ManifoldInput[] | null; capped: boolean }): ModuleSummary {
-  const head = ['manifolds', 'Valve Manifolds', '/scada', 'manifolds'] as const;
-  const wait = pending(...head, input, input.manifolds !== null);
-  if (wait) return wait;
-  const list = input.manifolds ?? [];
-  const healths: AssetHealth[] = list.map(manifoldHealth);
-  const active = list.filter((m) => m.status === 'Active').length;
-  const faults = list.filter((m) => m.status === 'Fault').length;
-  const alarmsKnown = list.every((m) => m.alarms !== null);
-  const alarms = alarmsKnown ? list.reduce((n, m) => n + (m.alarms ?? 0), 0) : null;
-  const valvesKnown = list.every((m) => m.valvesOn !== null);
-  const valvesOn = valvesKnown ? list.reduce((n, m) => n + (m.valvesOn ?? 0), 0) : null;
-  const valves = list.reduce((n, m) => n + (m.valvesTotal || 0), 0);
-  const maintenance = list.filter((m) => m.status === 'Maintenance').length;
-  const facts: Fact[] = [
-    { label: 'Unacknowledged alarms', value: alarms === null ? '—' : String(alarms), tone: alarms ? 'warning' : 'neutral' },
-    { label: 'Valves on', value: valvesOn === null ? '—' : `${valvesOn} / ${valves}`, tone: 'info' },
-  ];
-  if (faults) facts.push({ label: 'Fault', value: String(faults), tone: 'danger' });
-  if (maintenance) facts.push({ label: 'Maintenance', value: String(maintenance), tone: 'neutral' });
-  return {
-    key: 'manifolds', title: head[1], href: head[2], unit: 'manifolds',
-    state: list.length === 0 ? 'empty' : faults > 0 ? 'critical' : (alarms ?? 0) > 0 || active < list.length ? 'attention' : 'ok',
-    online: active, total: list.length, segments: segmentsOf(healths), facts,
-    note: list.length === 0 ? 'No valve manifolds are configured yet.' : input.capped ? `Showing the first ${list.length} manifolds.` : null,
-    alarms: (alarms ?? 0) + faults, down: list.length - active - faults,
   };
 }
 
@@ -385,7 +346,6 @@ export function attentionItems(input: {
   unackedAlarms?: number | null;
   criticalAlarms?: number | null;
   grounds?: GroundView[] | null;
-  manifolds?: ManifoldInput[] | null;
   modules: ModuleSummary[];
   services: ServiceStatus[];
 }, perModule = 4): { items: AttentionItem[]; more: number } {
@@ -415,12 +375,6 @@ export function attentionItems(input: {
       title: g.fault && g.freshness === 'LIVE' ? `${g.name}: sensor fault` : `${g.name} not reporting`,
       detail: g.fault && g.freshness === 'LIVE' ? [g.reading?.level_status, g.reading?.temperature_status].filter((s) => s && !/^(ok|valid|normal|good)$/i.test(String(s))).join(', ') || null : g.siteId,
       href: '/scada/ground-monitoring', at: g.telemetryAt,
-    })));
-  take((input.manifolds ?? []).filter((m) => m.status === 'Fault' || (m.alarms ?? 0) > 0)
-    .map((m) => ({
-      key: `manifold:${m.id}`, severity: m.status === 'Fault' ? 'critical' as const : 'warning' as const, module: 'Valve Manifolds',
-      title: m.status === 'Fault' ? `${m.name} in fault` : `${m.name}: ${plural(m.alarms ?? 0, 'unacknowledged alarm')}`,
-      detail: null, href: `/manifolds/${encodeURIComponent(m.id)}`, at: null,
     })));
   // Fleet-level problems of modules without per-asset detail here.
   for (const m of input.modules) {
@@ -557,7 +511,7 @@ export const trendSeriesKey = (scopeKey: string, modules: ModuleSummary[]) => `$
 
 export interface LiveRow {
   key: string;
-  kind: 'controller' | 'ground' | 'manifold';
+  kind: 'controller' | 'ground';
   kindLabel: string;
   name: string;
   /** Where it is (hierarchy path / site id), or null. */
@@ -566,7 +520,7 @@ export interface LiveRow {
   status: string;
   /** Last report (ISO) or null (never reported / not reported by this source). */
   lastAt: string | null;
-  /** One key reading: water level, open alarms, valves on. null = nothing to show. */
+  /** One key reading: water level or open alarms. null = nothing to show. */
   metric: string | null;
   href: string;
 }
@@ -575,7 +529,7 @@ export const HEALTH_STATUS: Record<AssetHealth, string> = { online: 'Live', alar
 const ROW_RANK: Record<AssetHealth, number> = { alarm: 0, offline: 1, stale: 2, nodata: 3, online: 4 };
 
 /** Assets that need eyes first (alarm, offline, delayed), then the most recently heard. Bounded. */
-export function liveRows(input: { controllers?: ControllerView[] | null; grounds?: GroundView[] | null; manifolds?: ManifoldInput[] | null }, limit = 8): { rows: LiveRow[]; total: number } {
+export function liveRows(input: { controllers?: ControllerView[] | null; grounds?: GroundView[] | null }, limit = 8): { rows: LiveRow[]; total: number } {
   const rows: LiveRow[] = [];
   for (const c of input.controllers ?? []) {
     rows.push({
@@ -592,14 +546,6 @@ export function liveRows(input: { controllers?: ControllerView[] | null; grounds
       key: `ground:${g.key}`, kind: 'ground', kindLabel: 'Groundwater', name: g.name, context: g.siteId,
       health: g.health, status: g.fault && g.freshness === 'LIVE' ? 'Sensor fault' : HEALTH_STATUS[g.health], lastAt: g.telemetryAt,
       metric: typeof level === 'number' ? `${level.toFixed(2)} m bgl` : null, href: '/scada/ground-monitoring',
-    });
-  }
-  for (const m of input.manifolds ?? []) {
-    const health = manifoldHealth(m);
-    rows.push({
-      key: `manifold:${m.id}`, kind: 'manifold', kindLabel: 'Valve manifold', name: m.name, context: null,
-      health, status: m.status === 'Fault' ? 'Fault' : m.status === 'Maintenance' ? 'Maintenance' : HEALTH_STATUS[health], lastAt: null,
-      metric: m.valvesOn === null ? null : `${m.valvesOn} / ${m.valvesTotal} valves on`, href: `/manifolds/${encodeURIComponent(m.id)}`,
     });
   }
   const time = (r: LiveRow) => (r.lastAt ? Date.parse(r.lastAt) || 0 : 0);

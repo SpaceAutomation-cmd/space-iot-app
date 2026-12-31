@@ -7,7 +7,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useSelector, useDispatch } from 'react-redux';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  LayoutDashboard, Radio, Activity, Map, BarChart3,
+  LayoutDashboard, Radio, Activity, BarChart3,
   Ticket, FileText, ShieldAlert, LogOut, ChevronLeft,
   Menu, X, Settings, LayoutGrid, Cpu, FolderKanban, Rocket, Droplets, Workflow, MapPinned, Binary,
 } from 'lucide-react';
@@ -44,7 +44,6 @@ const PRIMARY_NAV: NavEntry[] = [
   { label: 'Ground Monitoring', href: '/scada/ground-monitoring', icon: Droplets, permission: 'scada', module: 'scada.ground_monitoring' },
   { label: 'Process Mimic (SLD)', href: '/sld', icon: Workflow, permission: 'scada', anyModule: OVERVIEW_MODULES },
   { label: 'Command Area Map', href: '/command-area-map', icon: MapPinned, permission: 'scada', anyModule: OVERVIEW_MODULES },
-  { label: 'OMS',       href: '/oms',       icon: Map,             permission: 'oms' },
   { label: 'Reports',   href: '/reports',   icon: BarChart3,       permission: 'reports' },
 ];
 

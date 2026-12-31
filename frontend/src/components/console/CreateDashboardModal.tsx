@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useRouter } from 'next/navigation';
-import { X, Wifi, Radio, Cpu, Activity, Loader2 } from 'lucide-react';
+import { X, Wifi, Radio, Cpu, Loader2 } from 'lucide-react';
 import { RootState, AppDispatch } from '@/store/store';
 import { createDashboard, fetchTemplates } from '@/store/slices/consoleSlice';
 import type { DeviceType } from '@/store/slices/consoleSlice';
@@ -16,14 +16,12 @@ interface Props { onClose: () => void; }
 const DEVICE_TYPE_CONFIG: Record<DeviceType, { label: string; icon: React.ElementType; color: string }> = {
   ttn:      { label: 'TTN / LoRaWAN', icon: Radio,    color: 'text-purple-400' },
   wifi:     { label: 'Wi-Fi / ESP32',  icon: Wifi,     color: 'text-blue-400'   },
-  manifold: { label: 'Manifold',       icon: Activity, color: 'text-cyan-400'   },
   mqtt:     { label: 'MQTT Device',    icon: Cpu,      color: 'text-emerald-400'},
 };
 
 export function CreateDashboardModal({ onClose }: Props) {
   const dispatch = useDispatch<AppDispatch>();
   const router = useRouter();
-  const manifolds  = useSelector((s: RootState) => s.manifolds.manifolds);
   const templates  = useSelector((s: RootState) => s.console.templates);
   const saving     = useSelector((s: RootState) => s.console.saving);
 
@@ -32,7 +30,6 @@ export function CreateDashboardModal({ onClose }: Props) {
   const [deviceType, setDeviceType] = useState<DeviceType>('ttn');
   const [templateId, setTemplate]   = useState('');
   const [deviceId, setDeviceId]     = useState('');
-  const [manifoldId, setManifoldId] = useState('');
   const [ttnAppId, setTtnAppId]     = useState('');
   const [ttnDeviceId, setTtnDevId]  = useState('');
   const [deviceName] = useState('');   // no name field in this modal yet: the id is used
@@ -68,7 +65,6 @@ export function CreateDashboardModal({ onClose }: Props) {
       deviceType,
       ...(deviceType === 'ttn' ? { ttnApplicationId: ttnAppId, ttnDeviceId, deviceName: deviceName || ttnDeviceId } : {}),
       ...(deviceType === 'wifi' ? { deviceId, deviceName: deviceName || deviceId } : {}),
-      ...(deviceType === 'manifold' ? { manifoldId, deviceName: deviceName || manifoldId } : {}),
       ...(deviceType === 'mqtt' ? { deviceId, deviceName: deviceName || deviceId } : {}),
     };
     const result = await dispatch(createDashboard({ name: name.trim(), description: description.trim(), deviceRef, templateId: templateId || undefined }));
@@ -152,16 +148,6 @@ export function CreateDashboardModal({ onClose }: Props) {
                 className="w-full h-9 rounded-lg border border-border/50 bg-background px-3 text-sm focus:outline-none">
                 <option value="">Select device…</option>
                 {wifiDevices.map(d => <option key={d._id} value={d._id}>{d.name}</option>)}
-              </select>
-            </div>
-          )}
-          {deviceType === 'manifold' && (
-            <div className="space-y-1">
-              <label className="text-[10px] uppercase tracking-wider text-muted-foreground/60">Manifold</label>
-              <select value={manifoldId} onChange={e => setManifoldId(e.target.value)}
-                className="w-full h-9 rounded-lg border border-border/50 bg-background px-3 text-sm focus:outline-none">
-                <option value="">Select manifold…</option>
-                {manifolds.map(m => <option key={m._id} value={m.manifoldId ?? m._id}>{m.name}</option>)}
               </select>
             </div>
           )}

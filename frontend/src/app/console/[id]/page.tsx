@@ -10,7 +10,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import ReactGridLayout, { type Layout, type LayoutItem } from 'react-grid-layout';
 import {
   ArrowLeft, Edit2, Check, Plus, Settings2, Wifi, Radio,
-  Activity, Cpu, Loader2, Trash2, LayoutGrid,
+  Cpu, Loader2, Trash2, LayoutGrid,
 } from 'lucide-react';
 import { MainLayout } from '@/components/MainLayout';
 import { RoleGuard } from '@/components/RoleGuard';
@@ -29,13 +29,12 @@ import { ConsoleAlertToast } from '@/components/console/ConsoleAlertToast';
 import { useConsoleSocket } from '@/hooks/useConsoleSocket';
 
 const DEVICE_TYPE_ICONS: Record<string, React.ElementType> = {
-  ttn: Radio, wifi: Wifi, manifold: Activity, mqtt: Cpu,
+  ttn: Radio, wifi: Wifi, mqtt: Cpu,
 };
 
 const DEVICE_TYPE_COLORS: Record<string, string> = {
   ttn: 'text-purple-400',
   wifi: 'text-blue-400',
-  manifold: 'text-cyan-400',
   mqtt: 'text-emerald-400',
 };
 

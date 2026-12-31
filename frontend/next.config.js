@@ -141,6 +141,13 @@ const makeNextConfig = ({ apiUrl, dev }) => ({
   },
 
   // Security headers
+  // Old bookmarks of removed screens (valve manifolds, OMS). Temporary, so browsers do not keep them for ever.
+  async redirects() {
+    return [
+      { source: '/manifolds/:path*', destination: '/scada', permanent: false },
+      { source: '/oms/:path*', destination: '/dashboard', permanent: false },
+    ];
+  },
   async headers() {
     return [
       {

@@ -3,8 +3,8 @@
 /**
  * /dashboard: the SpaceIoT Command Center (components/dashboard/CommandCenter.tsx).
  *
- * Everything active across the platform at a glance: Groundwater sites, 4G controllers, valve
- * manifolds, legacy devices, network devices, LoRaWAN / TTN, alarms, broker health and recent
+ * Everything active across the platform at a glance: Groundwater sites, 4G controllers, legacy
+ * devices, network devices, LoRaWAN / TTN, alarms, broker health and recent
  * activity. Real data only, from existing owner-scoped APIs and Socket.IO rooms; each source loads
  * only with the page / module behind it (hooks/useCommandCenter.ts), and the backend enforces the same
  * page, module and ownership rules on every request and room join.

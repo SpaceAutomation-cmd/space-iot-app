@@ -1,5 +1,5 @@
 /**
- * Wi-Fi (ESP32) device control lifecycle (audit H-02). Same shape as services/valveCommands.ts:
+ * Wi-Fi (ESP32) device control lifecycle (audit H-02). Lifecycle:
  *
  *   POST /api/devices/:id/control
  *     → body validated (parseDeviceControl) → DeviceCommand PENDING
@@ -21,7 +21,7 @@ import { randomUUID as uuidv4 } from 'crypto';   // built-in (L-11: no uuid pack
 import { Device } from '../models/Device';
 import { DeviceCommand } from '../models/DeviceCommand';
 import { controlAckEvent } from '../utils/realtimeEvents';
-import { publishAndConfirm, type Emit, type MqttPublisher } from './valveCommands';
+import { publishAndConfirm, type Emit, type MqttPublisher } from './mqttPublisher';
 
 /** How long a device has to ACK before the command EXPIRES. */
 export const DEVICE_COMMAND_TIMEOUT_MS = 30_000;

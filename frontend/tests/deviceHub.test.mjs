@@ -16,17 +16,17 @@ const kinds = (a) => H.registrationOptions(a).map((o) => o.kind);
 
 describe('registration chooser: only what this user may register', () => {
   test('admin / engineer see every category; operators no controller or Groundwater site', () => {
-    const every = ['wifi', 'gsm', 'bluetooth', 'lorawan', 'esp32', 'controller', 'ground_site', 'manifold'];
+    const every = ['wifi', 'gsm', 'bluetooth', 'lorawan', 'esp32', 'controller', 'ground_site'];
     assert.deepEqual(kinds({ ...ALL, role: 'admin' }), every);
     assert.deepEqual(kinds({ ...ALL, role: 'engineer' }), every);
-    assert.deepEqual(kinds({ ...ALL, role: 'operator' }), ['wifi', 'gsm', 'bluetooth', 'lorawan', 'esp32', 'manifold']);
-    assert.deepEqual(kinds({ ...ALL, role: 'supervisor' }), ['wifi', 'gsm', 'bluetooth', 'lorawan', 'esp32', 'controller', 'manifold'], 'supervisors register controllers but do not manage sites');
+    assert.deepEqual(kinds({ ...ALL, role: 'operator' }), ['wifi', 'gsm', 'bluetooth', 'lorawan', 'esp32']);
+    assert.deepEqual(kinds({ ...ALL, role: 'supervisor' }), ['wifi', 'gsm', 'bluetooth', 'lorawan', 'esp32', 'controller'], 'supervisors register controllers but do not manage sites');
   });
 
   test('pages and modules gate each category', () => {
-    assert.deepEqual(kinds({ ...ALL, role: 'admin', hasModule: (k) => k === 'devices.wifi' }), ['wifi', 'manifold']);
+    assert.deepEqual(kinds({ ...ALL, role: 'admin', hasModule: (k) => k === 'devices.wifi' }), ['wifi']);
     assert.deepEqual(kinds({ ...ALL, role: 'admin', hasPage: (p) => p === 'scada' }), ['controller', 'ground_site'], 'no Devices page: no device module types');
-    assert.deepEqual(kinds({ ...ALL, role: 'admin', hasPage: (p) => p === 'devices' }), ['wifi', 'gsm', 'bluetooth', 'lorawan', 'esp32', 'manifold'], 'no SCADA page: no controllers or sites');
+    assert.deepEqual(kinds({ ...ALL, role: 'admin', hasPage: (p) => p === 'devices' }), ['wifi', 'gsm', 'bluetooth', 'lorawan', 'esp32'], 'no SCADA page: no controllers or sites');
     assert.deepEqual(kinds({ ...ALL, role: 'admin', hasPage: () => false }), []);
   });
 
@@ -37,11 +37,10 @@ describe('registration chooser: only what this user may register', () => {
     assert.deepEqual([lora(3).available, lora(3).reason], [true, null]);
   });
 
-  test('every option is in a group; only the manifold builder is a link, and it stays inside the app', () => {
+  test('every option is in a group and opens its form here; none leads to another page', () => {
     for (const o of H.registrationOptions({ ...ALL, role: 'admin' })) {
       assert.ok(['Network devices', 'SCADA & field assets'].includes(o.group));
-      if (o.flow === 'link') assert.match(o.href, /^\/(?!\/)/);
-      else if (o.available) assert.equal(o.href, null);
+      if (o.available) assert.equal(o.href, null);
     }
   });
 });
@@ -123,8 +122,6 @@ describe('shared dialogs (rendered)', async () => {
     optionButton('wifi').props.onClick();
     assert.deepEqual(picked, ['wifi']);
     assert.equal(optionButton('lorawan'), undefined, 'unavailable options are not buttons');
-    const manifoldLink = findAll(tree, (n) => n.props?.href === '/manifolds/create');
-    assert.equal(manifoldLink.length, 1, 'the manifold builder is a link');
     h.unmount();
   });
 

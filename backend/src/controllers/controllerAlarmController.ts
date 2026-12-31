@@ -2,9 +2,8 @@
  * 4G controller process alarms (Phase 2A) — /api/controllers/alarms.
  *
  * Listing: any authenticated user, their OWN controllers' alarms only (Alarm.owner = the
- * controller's owner when raised). Acknowledge / resolve: owner + CONTROL_ROLE, the same rule as
- * valve alarms (routes/valveRoutes.ts requireAlarmControlRole). Every acknowledgement and
- * resolution is written to the ActivityLog with the status before and after.
+ * controller's owner when raised). Acknowledge / resolve: owner + CONTROL_ROLE.
+ * Every acknowledgement and resolution is written to the ActivityLog with the status before and after.
  */
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';

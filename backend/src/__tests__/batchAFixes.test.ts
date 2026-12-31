@@ -1,10 +1,5 @@
 /**
- * Audit Fix Batch A — SCADA safety, backend security and ops hygiene:
- *  - SCADA-05  valve `duration` validation (unit + controller 400)
- *  - SCADA-02  requestedStatus vs reportedStatus; publish callback awaited; FAILED → 503; no optimistic state
- *  - SCADA-01  autoOffAt persisted + DB-backed auto-off sweep (startup reconciliation), duration in payload
- *  - SCADA-03 / MQTT-02  ACK matched by { commandId, manifoldId }; success:false → FAILED with message
- *  - expiry emits `commandStatus`
+ * Audit Fix Batch A — backend security and ops hygiene:
  *  - SEC-03   TTN clients are per call: concurrent requests never share credentials
  *  - SEC-05 / SEC-13  phone OTP disabled (501), no plaintext OTP log, OTP `type` whitelisted
  *  - SEC-06   /api/teams scoped for non-admins
@@ -22,20 +17,12 @@ import mongoose from 'mongoose';
 process.env.JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(64).toString('hex');
 
 import '../middleware/auth';   // Express Request.user augmentation (ts-node loads it per import)
-import { Valve } from '../models/Valve';
-import { Manifold } from '../models/Manifold';
-import { ValveCommand } from '../models/ValveCommand';
 import { ActivityLog } from '../models/ActivityLog';
 import { Device } from '../models/Device';
 import { Team } from '../models/Team';
 import { TTNApplication } from '../models/TTNApplication';
 import { TTNDevice } from '../models/TTNDevice';
 import { SystemConfig, ensureSystemConfig, DEFAULT_SYSTEM_CONFIG } from '../models/SystemConfig';
-import {
-  MAX_VALVE_DURATION_S, VALVE_COMMAND_TIMEOUT_MS, parseValveDuration, issueValveCommand, runValveAutoOffSweep,
-  expireValveCommands, handleManifoldAck, validStatusEntries, MqttPublisher,
-} from '../services/valveCommands';
-import { sendValveCommand } from '../controllers/valveController';
 import { getTeams, getTeam } from '../controllers/teamController';
 import { sendOTP, verifyOTP, phoneOtpDisabled } from '../controllers/authController';
 import { getSystemConfig } from '../controllers/adminController';
@@ -57,292 +44,21 @@ function fakeRes() {
   return res;
 }
 
-/** A publisher that records publishes and answers the callback with `err` (or never, when 'hang'). */
-function fakePublisher(opts: { connected?: boolean; err?: Error } = {}) {
-  const published: Array<{ topic: string; payload: any; options: any }> = [];
-  const pub: MqttPublisher & { published: typeof published } = {
-    connected: opts.connected ?? true,
-    published,
-    publish(topic, message, options, cb) {
-      published.push({ topic, payload: JSON.parse(message), options });
-      setImmediate(() => cb?.(opts.err));
-      return undefined;
-    },
-  };
-  return pub;
-}
-
 function recorder() {
   const events: Array<{ room: string; event: string; data: any }> = [];
   return { events, emit: (room: string, event: string, data: unknown) => { events.push({ room, event, data }); } };
 }
 
-const valves = memoryCollection();
-const manifolds = memoryCollection();
-const commands = memoryCollection([['commandId']]);
 const logs = memoryCollection();
 const restores: Array<() => void> = [];
 const ownerId = new mongoose.Types.ObjectId();
-let manifold: any;
-let otherManifold: any;
 
-async function seedValve(over: Record<string, any> = {}) {
-  const doc: any = await seed(valves, {
-    manifoldId: manifold._id,
-    valveNumber: over.valveNumber ?? 1,
-    operationalData: { currentStatus: 'OFF', mode: 'MANUAL', cycleCount: 0, totalRuntime: 0, autoOffDurationSec: 0, ...(over.operationalData ?? {}) },
-  });
-  // The controller saves the loaded document; the in-memory doc is the stored one.
-  Object.defineProperty(doc, 'save', { value: async () => doc, enumerable: false });
-  return doc;
-}
-
-before(async () => {
-  restores.push(installStubs(Valve, valves), installStubs(Manifold, manifolds), installStubs(ValveCommand, commands), installStubs(ActivityLog, logs));
-  manifold = await seed(manifolds, { manifoldId: 'MANIFOLD-A1', owner: ownerId, name: 'A' });
-  otherManifold = await seed(manifolds, { manifoldId: 'MANIFOLD-B2', owner: ownerId, name: 'B' });
-});
+before(() => { restores.push(installStubs(ActivityLog, logs)); });
 
 after(() => restores.forEach((r) => r()));
 
 beforeEach(() => {
-  valves.docs.length = 0;
-  commands.docs.length = 0;
   logs.docs.length = 0;
-});
-
-// ─── SCADA-05 ─────────────────────────────────────────────────────────────────
-
-describe('SCADA-05 — duration validation', () => {
-  test('parseValveDuration accepts absent or an integer 1..MAX, refuses the rest', () => {
-    assert.deepEqual(parseValveDuration(undefined), { ok: true, value: undefined });
-    assert.deepEqual(parseValveDuration(null), { ok: true, value: undefined });
-    assert.deepEqual(parseValveDuration(1), { ok: true, value: 1 });
-    assert.deepEqual(parseValveDuration(MAX_VALVE_DURATION_S), { ok: true, value: 14_400 });
-    for (const bad of [0, -5, 1.5, NaN, Infinity, MAX_VALVE_DURATION_S + 1, '60', true, {}, [60]]) {
-      assert.equal(parseValveDuration(bad).ok, false, JSON.stringify(bad));
-    }
-  });
-
-  test('POST /api/valves/:id/command with an invalid duration → 400, nothing published or stored', async () => {
-    const valve = await seedValve();
-    const pub = fakePublisher();
-    for (const duration of [0, -1, 2.5, 14_401, '30', 1e9]) {
-      const res = fakeRes();
-      await sendValveCommand({
-        body: { action: 'ON', duration }, params: { id: String(valve._id) }, user: { _id: ownerId },
-        app: { get: (k: string) => (k === 'mqttClient' ? pub : undefined) },
-      } as any, res);
-      assert.equal(res.statusCode, 400, JSON.stringify(duration));
-      assert.equal(res.body.code, 'INVALID_DURATION');
-    }
-    assert.equal(pub.published.length, 0);
-    assert.equal(commands.docs.length, 0);
-  });
-});
-
-// ─── SCADA-02 / SCADA-01 via the controller ───────────────────────────────────
-
-async function postCommand(valve: any, body: Record<string, unknown>, pub: MqttPublisher | null) {
-  const res = fakeRes();
-  await sendValveCommand({
-    body, params: { id: String(valve._id) }, user: { _id: ownerId }, ip: '127.0.0.1', headers: {},
-    app: { get: (k: string) => (k === 'mqttClient' ? pub : undefined) },
-  } as any, res);
-  return res;
-}
-
-describe('SCADA-02 — requested vs reported state', () => {
-  test('a sent ON records requestedStatus; currentStatus/reportedStatus stay as the device reported', async () => {
-    const valve = await seedValve();
-    const pub = fakePublisher();
-    const res = await postCommand(valve, { action: 'ON' }, pub);
-
-    assert.equal(res.statusCode, 200);
-    assert.equal(res.body.success, true);
-    assert.equal(res.body.status, 'SENT');
-    assert.equal(res.body.requestedStatus, 'ON');
-    assert.equal(res.body.reportedStatus, 'OFF');
-    assert.equal(valve.operationalData.currentStatus, 'OFF', 'no optimistic currentStatus');
-    assert.equal(valve.operationalData.requestedStatus, 'ON');
-    assert.ok(valve.operationalData.autoOffAt, 'an ON without a duration still gets an OFF time (N-01)');
-    assert.equal(commands.docs[0].status, 'SENT');
-    assert.equal(pub.published[0].topic, 'manifolds/MANIFOLD-A1/command');
-    assert.equal(pub.published[0].options.qos, 0);
-  });
-
-  test('a timed ON stores autoOffAt on the valve and the command, and sends duration to the firmware', async () => {
-    const valve = await seedValve();
-    const pub = fakePublisher();
-    const before = Date.now();
-    const res = await postCommand(valve, { action: 'ON', duration: 600 }, pub);
-
-    assert.equal(res.statusCode, 200);
-    assert.equal(pub.published[0].payload.duration, 600);
-    const at = new Date(valve.operationalData.autoOffAt).getTime();
-    assert.ok(at >= before + 600_000 && at <= Date.now() + 600_000, 'autoOffAt ≈ now + duration');
-    assert.equal(commands.docs[0].durationSec, 600);
-    assert.ok(commands.docs[0].autoOffAt instanceof Date);
-    assert.ok(res.body.autoOffAt);
-  });
-
-  test('OFF cancels a pending timed OFF and its payload has duration 0', async () => {
-    const valve = await seedValve({ operationalData: { currentStatus: 'ON', autoOffAt: new Date(Date.now() + 60_000) } });
-    const pub = fakePublisher();
-    const res = await postCommand(valve, { action: 'OFF', duration: 600 }, pub);
-    assert.equal(res.statusCode, 200);
-    assert.equal(valve.operationalData.autoOffAt, undefined);
-    assert.equal(pub.published[0].payload.duration, 0);
-    assert.equal(valve.operationalData.currentStatus, 'ON', 'still ON until the device reports');
-  });
-
-  test('broker disconnected → 503 COMMAND_NOT_SENT, command FAILED, valve untouched', async () => {
-    const valve = await seedValve();
-    const res = await postCommand(valve, { action: 'ON', duration: 60 }, fakePublisher({ connected: false }));
-    assert.equal(res.statusCode, 503);
-    assert.equal(res.body.code, 'COMMAND_NOT_SENT');
-    assert.equal(res.body.status, 'FAILED');
-    assert.equal(commands.docs[0].status, 'FAILED');
-    assert.equal(commands.docs[0].errorMessage, 'broker_disconnected');
-    assert.equal(valve.operationalData.requestedStatus, undefined);
-    assert.equal(valve.operationalData.autoOffAt, undefined);
-    assert.equal(valve.operationalData.cycleCount, 0);
-  });
-
-  test('publish callback error → FAILED + commandStatus event', async () => {
-    const valve = await seedValve();
-    const rec = recorder();
-    const cmd = await issueValveCommand({
-      manifold, valve, action: 'ON', issuedBy: ownerId, publisher: fakePublisher({ err: new Error('boom') }), emit: rec.emit,
-    });
-    assert.equal(cmd.status, 'FAILED');
-    assert.equal(commands.docs[0].status, 'FAILED');
-    assert.equal(commands.docs[0].errorMessage, 'publish_failed');
-    assert.deepEqual(rec.events.map((e) => [e.room, e.event, e.data.status]), [['manifold-MANIFOLD-A1', 'commandStatus', 'FAILED']]);
-  });
-
-  test('no publisher at all → FAILED (never SENT)', async () => {
-    const valve = await seedValve();
-    const cmd = await issueValveCommand({ manifold, valve, action: 'OFF', issuedBy: ownerId, publisher: null });
-    assert.equal(cmd.status, 'FAILED');
-  });
-});
-
-// ─── SCADA-03 / MQTT-02 ───────────────────────────────────────────────────────
-
-describe('SCADA-03 / MQTT-02 — manifold ACK', () => {
-  async function sentCommand(action: 'ON' | 'OFF', durationSec?: number) {
-    const valve = await seedValve();
-    const cmd = await issueValveCommand({ manifold, valve, action, durationSec, issuedBy: ownerId, publisher: fakePublisher() });
-    // As commandValve() stores them: both belong to this command.
-    const requestedAt = new Date(new Date(cmd.expiresAt).getTime() - VALVE_COMMAND_TIMEOUT_MS);
-    if (durationSec) await Valve.updateOne({ _id: valve._id }, { $set: { 'operationalData.autoOffAt': cmd.autoOffAt, 'operationalData.requestedAt': requestedAt } });
-    return { valve, cmd };
-  }
-
-  test('success ACK → ACKNOWLEDGED; reportedStatus/currentStatus set; events emitted', async () => {
-    const { valve, cmd } = await sentCommand('ON');
-    const rec = recorder();
-    const r = await handleManifoldAck('MANIFOLD-A1', JSON.stringify({ commandId: cmd.commandId, success: true }), { emit: rec.emit });
-    assert.equal(r.result, 'acknowledged');
-    assert.equal(commands.docs[0].status, 'ACKNOWLEDGED');
-    assert.equal(valve.operationalData.currentStatus, 'ON');
-    assert.equal(valve.operationalData.reportedStatus, 'ON');
-    assert.deepEqual(rec.events.map((e) => e.event), ['commandAcknowledged', 'manifoldStatus']);
-  });
-
-  test('success:false → FAILED with the firmware message; no reported state; pending auto-off dropped', async () => {
-    const { valve, cmd } = await sentCommand('ON', 120);
-    assert.ok(valve.operationalData.autoOffAt);
-    const rec = recorder();
-    const r = await handleManifoldAck('MANIFOLD-A1', JSON.stringify({ commandId: cmd.commandId, success: false, message: 'Relay stuck' }), { emit: rec.emit });
-    assert.equal(r.result, 'failed');
-    assert.equal(commands.docs[0].status, 'FAILED');
-    assert.equal(commands.docs[0].errorMessage, 'Relay stuck');
-    assert.equal(valve.operationalData.currentStatus, 'OFF');
-    assert.equal(valve.operationalData.reportedStatus, undefined);
-    assert.equal(valve.operationalData.autoOffAt, undefined);
-    assert.equal(rec.events[0].event, 'commandStatus');
-    assert.equal(rec.events[0].data.status, 'FAILED');
-    assert.equal(rec.events[0].data.message, 'Relay stuck');
-  });
-
-  test('an ACK published by another manifold does not touch the command', async () => {
-    const { valve, cmd } = await sentCommand('ON');
-    const r = await handleManifoldAck(otherManifold.manifoldId, JSON.stringify({ commandId: cmd.commandId, success: true }));
-    assert.equal(r.result, 'unknown_command');
-    assert.equal(commands.docs[0].status, 'SENT');
-    assert.equal(valve.operationalData.currentStatus, 'OFF');
-  });
-
-  test('malformed ACKs are rejected', async () => {
-    assert.equal((await handleManifoldAck('MANIFOLD-A1', 'not json')).result, 'invalid_json');
-    assert.equal((await handleManifoldAck('MANIFOLD-A1', JSON.stringify({ commandId: 5 }))).result, 'invalid_command_id');
-    assert.equal((await handleManifoldAck('NOPE', JSON.stringify({ commandId: 'x' }))).result, 'unknown_manifold');
-  });
-
-  test('status messages: only valid entries are accepted', () => {
-    assert.deepEqual(
-      validStatusEntries([{ valveNumber: 1, status: 'ON' }, { valveNumber: 0, status: 'ON' }, { valveNumber: 2, status: 'OPEN' }, { valveNumber: 3, status: 'FAULT', mode: 'X' }, null]),
-      [{ valveNumber: 1, status: 'ON' }, { valveNumber: 3, status: 'FAULT' }],
-    );
-    assert.deepEqual(validStatusEntries('x'), []);
-  });
-});
-
-// ─── SCADA-01 sweep ───────────────────────────────────────────────────────────
-
-describe('SCADA-01 — DB-backed auto-off reconciliation', () => {
-  test('a valve whose autoOffAt passed (e.g. across a restart) gets an AUTO_OFF OFF command', async () => {
-    const due = await seedValve({ valveNumber: 1, operationalData: { currentStatus: 'ON', autoOffAt: new Date(Date.now() - 5_000) } });
-    const later = await seedValve({ valveNumber: 2, operationalData: { currentStatus: 'ON', autoOffAt: new Date(Date.now() + 60_000) } });
-    const pub = fakePublisher();
-
-    const results = await runValveAutoOffSweep({ publisher: pub });
-    assert.deepEqual(results.map((r) => r.status), ['SENT']);
-    assert.equal(pub.published.length, 1);
-    assert.deepEqual([pub.published[0].payload.action, pub.published[0].payload.valveNumber], ['OFF', 1]);
-    assert.equal(commands.docs[0].source, 'AUTO_OFF');
-    assert.equal(due.operationalData.autoOffAt, undefined, 'claimed');
-    assert.equal(due.operationalData.requestedStatus, 'OFF');
-    assert.equal(due.operationalData.currentStatus, 'ON', 'reported state waits for the device');
-    assert.ok(later.operationalData.autoOffAt, 'not yet due: untouched');
-
-    // A second sweep finds nothing to do (no duplicate OFF).
-    assert.deepEqual(await runValveAutoOffSweep({ publisher: pub }), []);
-    assert.equal(pub.published.length, 1);
-  });
-
-  test('a failed auto-off publish is retried later instead of being lost', async () => {
-    const due = await seedValve({ operationalData: { currentStatus: 'ON', autoOffAt: new Date(Date.now() - 1_000) } });
-    const now = Date.now();
-    const results = await runValveAutoOffSweep({ publisher: fakePublisher({ connected: false }), now });
-    assert.deepEqual(results.map((r) => r.status), ['FAILED']);
-    assert.ok(new Date(due.operationalData.autoOffAt).getTime() > now, 'rescheduled');
-  });
-
-  test('server.ts runs the sweep at startup and on an interval; no in-memory setTimeout auto-off remains', () => {
-    const server = read('server.ts');
-    assert.match(server, /runValveAutoOffSweep\(/);
-    assert.match(server, /expireValveCommands\(/);
-    const controller = read('controllers/valveController.ts');
-    assert.doesNotMatch(controller, /setTimeout\(/);
-  });
-});
-
-describe('command expiry', () => {
-  test('PENDING/SENT past expiresAt → EXPIRED with a commandStatus event to the manifold room', async () => {
-    const valve = await seedValve();
-    const cmd = await issueValveCommand({ manifold, valve, action: 'ON', issuedBy: ownerId, publisher: fakePublisher() });
-    const rec = recorder();
-    assert.equal(await expireValveCommands({ emit: rec.emit, now: Date.now() + 60_000 }), 1);
-    assert.equal(commands.docs[0].status, 'EXPIRED');
-    assert.equal(rec.events[0].room, 'manifold-MANIFOLD-A1');
-    assert.equal(rec.events[0].event, 'commandStatus');
-    assert.equal(rec.events[0].data.commandId, cmd.commandId);
-    assert.equal(rec.events[0].data.status, 'EXPIRED');
-    assert.equal(await expireValveCommands({ emit: rec.emit, now: Date.now() + 60_000 }), 0);
-  });
 });
 
 // ─── SEC-03 ───────────────────────────────────────────────────────────────────

@@ -6,7 +6,6 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'path';
 import { readFileSync } from 'fs';
-import { MAX_VALVE_DURATION_S, OFF_REASONS, VALVE_COMMAND_TIMEOUT_MS } from '../services/valveCommands';
 
 const code = (rel: string) => readFileSync(path.join(__dirname, '..', '..', '..', rel), 'utf8').replace(/\r\n/g, '\n')
   .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/([^:"])\/\/.*$/gm, '$1');
@@ -94,13 +93,13 @@ describe('manifold_controller.ino valve safety (N-01, N-02, N-03)', () => {
     assert.ok(connect.indexOf('onGuard.connected(') < connect.indexOf('mqttClient.subscribe('));
   });
 
-  test('buffer of 1024 bytes, failed publishes are logged, limits equal the backend', () => {
+  test('buffer of 1024 bytes, failed publishes are logged, limits (4 hours ON, 30 s old commands)', () => {
     assert.match(guard, /MQTT_BUFFER_BYTES = 1024;/);
     assert.match(fn(src, 'void setup()'), /setBufferSize\(spaceiot::MQTT_BUFFER_BYTES\)/);
     assert.match(fn(src, 'bool publishMessage('), /Publish FAILED/);
-    assert.match(guard, new RegExp(`MAX_VALVE_ON_S = ${MAX_VALVE_DURATION_S};`));
-    assert.match(guard, new RegExp(`ON_COMMAND_MAX_AGE_MS = ${VALVE_COMMAND_TIMEOUT_MS};`));
-    assert.ok(guard.includes(`names[] = {${OFF_REASONS.map((r) => `"${r}"`).join(', ')}};`));
+    assert.match(guard, /MAX_VALVE_ON_S = 14400;/);
+    assert.match(guard, /ON_COMMAND_MAX_AGE_MS = 30000;/);
+    assert.ok(guard.includes('names[] = {"RESTART", "COMMAND", "TIMER", "MAX_ON", "LINK_LOSS", "ALARM"};'));
   });
 });
 

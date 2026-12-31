@@ -29,20 +29,19 @@ interface Props {
   device: TTNDevice;
   /** Kept for caller compatibility — not used inside the card. */
   applicationId: string;
-  onClick: () => void;
   /** Kept for caller compatibility — not used inside the card. */
   gateways?: TTNGateway[];
   /** Opens the delete confirmation (omitted = no delete action). */
   onDelete?: () => void;
 }
 
-export function LoRaWANCard({ device, onClick, onDelete }: Props) {
+export function LoRaWANCard({ device, onDelete }: Props) {
   const online = isEffectivelyOnline(device.lastSeen);
   const displayName = device.displayName || device.name;
 
   return (
     <motion.div
-      className={`p-5 rounded-xl bg-card/50 backdrop-blur-sm border transition-all cursor-pointer ${
+      className={`p-5 rounded-xl bg-card/50 backdrop-blur-sm border transition-all ${
         online
           ? 'border-border/50 hover:border-green-500/30'
           : 'border-border/40 hover:border-border/60'
@@ -50,7 +49,6 @@ export function LoRaWANCard({ device, onClick, onDelete }: Props) {
       style={online ? undefined : { opacity: 0.75 }}
       initial={{ opacity: 0, scale: 0.95 }}
       animate={{ opacity: 1, scale: 1 }}
-      onClick={onClick}
     >
       {/* ── Header ─────────────────────────────────────── */}
       <div className="flex items-start justify-between mb-3">

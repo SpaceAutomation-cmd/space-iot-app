@@ -12,7 +12,7 @@ interface AuthGuardProps {
 }
 
 // Routes that require authentication (logged-out visitors are sent to /login?redirect=…)
-const protectedRoutes = ['/dashboard', '/devices', '/manifolds', '/device', '/ttn', '/scada', '/oms', '/reports', '/sld', '/command-area-map', '/admin', '/tickets', '/documents', '/settings', '/onboarding', '/console'];
+const protectedRoutes = ['/dashboard', '/devices', '/device', '/ttn', '/scada', '/reports', '/sld', '/command-area-map', '/admin', '/tickets', '/documents', '/settings', '/onboarding', '/console'];
 
 // Admin access is not decided here: the Admin Panel checks the role/page itself and the backend
 // enforces it on every /api/admin request. (An unused admin-only route list was removed, audit P3.)

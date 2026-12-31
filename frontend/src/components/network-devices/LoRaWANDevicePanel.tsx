@@ -16,7 +16,6 @@ import {
   Loader2,
   Wifi,
   WifiOff,
-  Hash,
   Zap,
   LogIn,
   LogOut,
@@ -32,16 +31,9 @@ import { formatRelative, MiniTag, KvRow } from './DeviceShared';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-interface ManifoldLink {
-  _id: string;
-  name: string;
-  manifoldId: string;
-}
-
 interface Props {
   device: TTNDevice | null;
   applicationId: string;
-  manifolds: ManifoldLink[];
   onClose: () => void;
   onOpenInTTN: () => void;
   onDelete?: (device: TTNDevice) => void;
@@ -258,7 +250,7 @@ function InlineEditForm({
 
 // ─── Main Panel ───────────────────────────────────────────────────────────────
 
-export function LoRaWANDevicePanel({ device, applicationId, manifolds, onClose, onOpenInTTN, onDelete, onRename }: Props) {
+export function LoRaWANDevicePanel({ device, applicationId, onClose, onOpenInTTN, onDelete, onRename }: Props) {
   const [uplinks, setUplinks] = useState<TTNUplink[]>([]);
   const [uplinkLoading, setUplinkLoading] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -541,11 +533,11 @@ export function LoRaWANDevicePanel({ device, applicationId, manifolds, onClose, 
                 </div>
               )}
 
-              {/* Navigation — Manifolds */}
+              {/* Navigation */}
               <div>
                 <div className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground mb-2.5 flex items-center gap-1.5">
                   <LayoutDashboard className="w-3 h-3" />
-                  Manifold Navigation
+                  Navigation
                 </div>
                 <div className="space-y-2">
                   <Link
@@ -564,31 +556,6 @@ export function LoRaWANDevicePanel({ device, applicationId, manifolds, onClose, 
                     <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-brand-400 group-hover:translate-x-0.5 transition-all" />
                   </Link>
 
-                  {manifolds.length > 0 && (
-                    <div className="space-y-1.5">
-                      {manifolds.slice(0, 5).map((m) => (
-                        <Link
-                          key={m._id}
-                          href={`/manifolds/${m._id}`}
-                          className="flex items-center justify-between w-full px-3.5 py-2 rounded-xl border border-border/40 bg-muted/10 hover:bg-muted/30 hover:border-brand-500/20 transition-all group"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <Hash className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                            <div className="min-w-0">
-                              <div className="text-sm font-medium truncate">{m.name}</div>
-                              <div className="text-[10px] font-mono text-muted-foreground">{m.manifoldId}</div>
-                            </div>
-                          </div>
-                          <ChevronRight className="w-3.5 h-3.5 text-muted-foreground group-hover:text-brand-400 group-hover:translate-x-0.5 transition-all shrink-0" />
-                        </Link>
-                      ))}
-                      {manifolds.length > 5 && (
-                        <Link href="/devices" className="block text-center text-xs text-muted-foreground hover:text-brand-400 py-1 transition-colors">
-                          +{manifolds.length - 5} more →
-                        </Link>
-                      )}
-                    </div>
-                  )}
                 </div>
               </div>
 

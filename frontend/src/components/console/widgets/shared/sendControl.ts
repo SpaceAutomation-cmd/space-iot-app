@@ -1,18 +1,19 @@
 import type { ConsoleWidget } from '@/store/slices/consoleSlice';
 import { API_ENDPOINTS } from '@/lib/config';
-import { serverReason } from '@/lib/valveStatus';
 import { apiFetch } from '@/lib/apiFetch';
+
+/** Shown on a widget that was saved for a manifold valve before that feature was removed. */
+export const VALVE_WIDGET_RETIRED = 'No command was sent. Manifold valves are no longer supported: edit or delete this widget.';
 
 /**
  * Sends a control command for a widget based on its onPress configuration.
- * Handles mqtt, ttn-downlink, and valve API types.
+ * Handles the mqtt and ttn-downlink API types. A widget saved with the removed manifold valve type
+ * sends nothing and says so.
  * Throws on API error so callers can display feedback.
  */
 export async function sendWidgetControl(
   widget: ConsoleWidget,
-  value: number | boolean,
-  /** Valve widgets: what to send. ON needs the time the user chose. */
-  valve: { action: 'ON'; durationSec: number } | { action: 'OFF' } = { action: 'OFF' }
+  value: number | boolean
 ): Promise<void> {
   const op = widget.onPress;
   if (!op || op.apiType === 'none') return;
@@ -52,12 +53,5 @@ export async function sendWidgetControl(
     return;
   }
 
-  if (op.apiType === 'valve' && op.valveId) {
-    const res = await apiFetch(API_ENDPOINTS.VALVE_COMMAND(op.valveId), {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(valve.action === 'ON' ? { action: 'ON', duration: valve.durationSec } : { action: 'OFF' }),
-    });
-    if (!res.ok) throw new Error(await serverReason(res, 'Valve command failed'));
-  }
+  if (op.apiType === 'valve') throw new Error(VALVE_WIDGET_RETIRED);
 }

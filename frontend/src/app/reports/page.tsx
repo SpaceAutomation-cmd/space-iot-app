@@ -4,14 +4,9 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import Link from 'next/link';
 import { motion } from 'framer-motion';
-import { ValveOpState, valveDisplay, valveLabel } from '@/lib/valveStatus';
 import { MainLayout } from '@/components/MainLayout';
 import { Button } from '@/components/ui/button';
 import { AppDispatch, RootState } from '@/store/store';
-import {
-  fetchManifolds,
-  fetchManifoldDetail,
-} from '@/store/slices/manifoldSlice';
 import {
   fetchTTNApplications,
   fetchTTNUplinks,
@@ -20,17 +15,10 @@ import {
 } from '@/store/slices/ttnSlice';
 import {
   FileText,
-  Droplets,
-  Zap,
-  BarChart3,
   Wifi,
   Download,
   RefreshCw,
-  Info,
   Printer,
-  TrendingUp,
-  AlertTriangle,
-  CheckCircle,
   Filter,
   Shield,
   Cpu,
@@ -51,7 +39,7 @@ import { GroundPreviewPager } from '@/components/reports/GroundPreviewPager';
 
 // ─── Types ───────────────────────────────────────────────────────────────
 
-type ReportTab = 'controllers' | 'ground_monitoring' | 'pump' | 'electrical' | 'oms' | 'rssi';
+type ReportTab = 'controllers' | 'ground_monitoring' | 'rssi';
 type DateRange = '7d' | '30d' | '90d' | 'all';
 
 // ─── Tab config ──────────────────────────────────────────────────────────
@@ -64,26 +52,10 @@ const REPORT_TABS: {
 }[] = [
   { id: 'controllers', label: '4G Controllers',    icon: Cpu,      activeColor: 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border-cyan-500/30' },
   { id: 'ground_monitoring', label: 'Groundwater Monitoring', icon: Waves, activeColor: 'bg-sky-500/20 text-sky-700 dark:text-sky-300 border-sky-500/30' },
-  { id: 'pump',       label: 'Pump Reports',      icon: Droplets, activeColor: 'bg-blue-500/20 text-blue-400 border-blue-500/30' },
-  { id: 'electrical', label: 'Electrical Reports', icon: Zap,      activeColor: 'bg-amber-500/20 text-amber-400 border-amber-500/30' },
-  { id: 'oms',        label: 'OMS Reports',        icon: BarChart3,activeColor: 'bg-purple-500/20 text-purple-400 border-purple-500/30' },
   { id: 'rssi',       label: 'RSSI Reports',       icon: Wifi,     activeColor: 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' },
 ];
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
-
-function formatDate(d?: string) {
-  if (!d) return '—';
-  return new Date(d).toLocaleDateString();
-}
-
-function nextServiceColor(d?: string) {
-  if (!d) return 'text-muted-foreground';
-  const diff = (new Date(d).getTime() - Date.now()) / (1000 * 60 * 60 * 24);
-  if (diff < 0) return 'text-red-400';
-  if (diff < 30) return 'text-amber-400';
-  return 'text-emerald-400';
-}
 
 function rssiColor(rssi: number) {
   if (rssi >= -90) return 'text-emerald-400';
@@ -118,34 +90,6 @@ function cutoffDate(range: DateRange): Date | null {
   const d = new Date();
   d.setDate(d.getDate() - days);
   return d;
-}
-
-// ─── Runtime bar component ────────────────────────────────────────────────
-
-function RuntimeBar({ hours, maxHours }: { hours: number; maxHours: number }) {
-  const pct = maxHours > 0 ? Math.min((hours / maxHours) * 100, 100) : 0;
-  return (
-    <div className="flex items-center gap-2 min-w-[80px]">
-      <div className="flex-1 h-1.5 rounded-full bg-muted/30 overflow-hidden">
-        <div
-          className="h-full rounded-full bg-gradient-to-r from-blue-500 to-cyan-400 transition-all duration-500"
-          style={{ width: `${pct}%` }}
-        />
-      </div>
-      <span className="text-xs font-mono tabular-nums w-12 text-right">{hours.toFixed(1)}h</span>
-    </div>
-  );
-}
-
-// ─── Stat chip ────────────────────────────────────────────────────────────
-
-function StatChip({ label, value, cls }: { label: string; value: React.ReactNode; cls: string }) {
-  return (
-    <div className={`px-4 py-2.5 rounded-xl border text-xs ${cls}`}>
-      <span className="text-muted-foreground">{label} </span>
-      <span className="font-bold">{value}</span>
-    </div>
-  );
 }
 
 // ─── Groundwater Monitoring reports (module reports.ground_monitoring) ────────
@@ -342,25 +286,16 @@ export default function ReportsPage() {
   const { canAccessSubpage } = useRole();
 
   const visibleTabs = REPORT_TABS.filter(t => canAccessSubpage('reports', t.id));
-  const [activeTab, setActiveTab] = useState<ReportTab>(() => visibleTabs[0]?.id ?? 'pump');
-  const [detailsLoaded, setDetailsLoaded] = useState(false);
+  const [chosenTab, setActiveTab] = useState<ReportTab | null>(null);
+  const activeTab = chosenTab ?? visibleTabs[0]?.id ?? null;
   const [rssiDateRange, setRssiDateRange] = useState<DateRange>('30d');
   const [rssiDeviceFilter, setRssiDeviceFilter] = useState<string>('ALL');
 
-  const { manifolds, valves, components, loading } = useSelector((s: RootState) => s.manifolds);
   const { applications, selectedApplication, uplinks: ttnUplinks, loading: ttnLoading } = useSelector((s: RootState) => s.ttn);
 
   useEffect(() => {
-    dispatch(fetchManifolds({}));
     dispatch(fetchTTNApplications());
   }, [dispatch]);
-
-  useEffect(() => {
-    if (manifolds.length === 0 || detailsLoaded) return;
-    Promise.all(manifolds.map((m) => dispatch(fetchManifoldDetail(m._id)))).then(
-      () => setDetailsLoaded(true)
-    );
-  }, [manifolds, detailsLoaded, dispatch]);
 
   useEffect(() => {
     if (applications.length > 0 && !selectedApplication) {
@@ -376,44 +311,6 @@ export default function ReportsPage() {
 
   // ─── Derived data ─────────────────────────────────────────────
 
-  const allValves = useMemo(() => Object.values(valves).flat(), [valves]);
-
-  const allComponents = useMemo(() => {
-    const result: Array<{
-      manifoldName: string;
-      componentType: string;
-      section: string;
-      lastServiceDate?: string;
-      nextServiceDate?: string;
-      serviceInterval?: number;
-      historyCount: number;
-      manufacturer?: string;
-      model?: string;
-    }> = [];
-    for (const manifold of manifolds) {
-      const comps = components[manifold._id] ?? [];
-      for (const comp of comps as unknown as Array<{
-        componentType: string;
-        specifications?: { manufacturer?: string; model?: string };
-        position?: { section?: string };
-        maintenance?: { lastServiceDate?: string; nextServiceDate?: string; serviceInterval?: number; history?: unknown[] };
-      }>) {
-        result.push({
-          manifoldName: manifold.name,
-          componentType: comp.componentType,
-          section: comp.position?.section ?? '—',
-          lastServiceDate: comp.maintenance?.lastServiceDate,
-          nextServiceDate: comp.maintenance?.nextServiceDate,
-          serviceInterval: comp.maintenance?.serviceInterval,
-          historyCount: comp.maintenance?.history?.length ?? 0,
-          manufacturer: comp.specifications?.manufacturer,
-          model: comp.specifications?.model,
-        });
-      }
-    }
-    return result;
-  }, [manifolds, components]);
-
   // RSSI filtering
   const rssiCutoff = useMemo(() => cutoffDate(rssiDateRange), [rssiDateRange]);
   const rssiDevices = useMemo(() => {
@@ -427,13 +324,6 @@ export default function ReportsPage() {
     return true;
   }), [ttnUplinks, rssiCutoff, rssiDeviceFilter]);
 
-  // Valve stats
-  const valveOn = allValves.filter((v) => valveDisplay(v.operationalData) === 'ON').length;
-  const valveOff = allValves.filter((v) => ['OFF', 'CLOSED_ON_SITE'].includes(valveDisplay(v.operationalData))).length;
-  const valveFault = allValves.filter((v) => valveDisplay(v.operationalData) === 'FAULT').length;
-  const valveUnconfirmed = allValves.filter((v) => valveDisplay(v.operationalData) === 'NOT_CONFIRMED').length;
-  const maxRuntime = useMemo(() => Math.max(0, ...allValves.map((v) => ((v as unknown as { operationalData: { totalRuntime: number } }).operationalData.totalRuntime / 3600))), [allValves]);
-
   // RSSI stats
   const rssiStats = useMemo(() => {
     if (filteredUplinks.length === 0) return null;
@@ -445,56 +335,7 @@ export default function ReportsPage() {
     return { avg: avg.toFixed(1), good, fair, poor, total: rssiVals.length };
   }, [filteredUplinks]);
 
-  // OMS stats
-  const overdueComponents = allComponents.filter((c) => c.nextServiceDate && new Date(c.nextServiceDate) < new Date()).length;
-  const dueSoonComponents = allComponents.filter((c) => {
-    if (!c.nextServiceDate) return false;
-    const diff = (new Date(c.nextServiceDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24);
-    return diff >= 0 && diff < 30;
-  }).length;
-
   // ─── Export handlers ──────────────────────────────────────────
-
-  const exportPump = useCallback(() => {
-    const headers = ['Manifold', 'Valve#', 'Status', 'Mode', 'Cycles', 'Runtime(hrs)', 'Last Command', 'Action'];
-    const rows = allValves.map((v) => {
-      const vv = v as unknown as {
-        _id: string;
-        valveNumber: number;
-        operationalData: ValveOpState & { currentStatus: string; mode: string; cycleCount: number; totalRuntime: number; lastCommand?: { action: string; timestamp: string } };
-      };
-      const manifoldId = Object.keys(valves).find((mid) =>
-        (valves[mid] as unknown as { _id: string }[]).some((x) => x._id === vv._id)
-      );
-      const manifoldName = manifolds.find((m) => m._id === manifoldId)?.name ?? '—';
-      return [
-        manifoldName,
-        vv.valveNumber,
-        valveLabel(vv.operationalData),
-        vv.operationalData.mode,
-        vv.operationalData.cycleCount,
-        (vv.operationalData.totalRuntime / 3600).toFixed(2),
-        vv.operationalData.lastCommand ? new Date(vv.operationalData.lastCommand.timestamp).toLocaleString() : '—',
-        vv.operationalData.lastCommand?.action ?? '—',
-      ];
-    });
-    exportCSV('pump-report', headers, rows);
-  }, [allValves, valves, manifolds]);
-
-  const exportOMS = useCallback(() => {
-    const headers = ['Component', 'Type', 'Manifold', 'Section', 'Last Service', 'Next Service', 'Interval (days)', 'History Count'];
-    const rows = allComponents.map((c) => [
-      `${c.manufacturer ?? ''} ${c.model ?? ''}`.trim() || '—',
-      c.componentType,
-      c.manifoldName,
-      c.section,
-      formatDate(c.lastServiceDate),
-      formatDate(c.nextServiceDate),
-      c.serviceInterval ?? '—',
-      c.historyCount,
-    ]);
-    exportCSV('oms-report', headers, rows);
-  }, [allComponents]);
 
   const exportRSSI = useCallback(() => {
     const headers = ['Timestamp', 'Device ID', 'Gateway', 'RSSI (dBm)', 'SNR (dB)', 'SF', 'Frequency (MHz)', 'Signal Quality'];
@@ -534,7 +375,7 @@ export default function ReportsPage() {
                   Reports
                 </h1>
                 <p className="text-muted-foreground text-sm ml-0.5">
-                  4G controller & groundwater exports (CSV, Excel, PDF), Pump, Electrical, OMS & RSSI reports — real device data
+                  4G controller & groundwater exports (CSV, Excel, PDF) and RSSI reports — real device data
                 </p>
               </div>
             </div>
@@ -554,7 +395,7 @@ export default function ReportsPage() {
             transition={{ delay: 0.15, duration: 0.4 }}
             className="-mx-3 flex gap-2 overflow-x-auto px-3 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:pb-0"
           >
-            {/* Phones: one swipeable row of tabs instead of four wrapped rows. */}
+            {/* Phones: one swipeable row of tabs instead of wrapped rows. */}
             {visibleTabs.map((tab) => (
               <button
                 key={tab.id}
@@ -591,316 +432,6 @@ export default function ReportsPage() {
           {activeTab === 'ground_monitoring' && (
             <motion.div key="ground_monitoring" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }}>
               <GroundwaterReportsPanel />
-            </motion.div>
-          )}
-
-          {/* ─── Pump Reports ────────────────────────────────────────── */}
-          {activeTab === 'pump' && (
-            <motion.div key="pump" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }} className="space-y-5">
-
-              {/* Summary chips */}
-              <div className="flex flex-wrap gap-3">
-                <StatChip label="Total Valves" value={allValves.length} cls="border-border/50 bg-card/60" />
-                <StatChip label="ON" value={valveOn} cls="border-emerald-500/20 bg-emerald-500/10 text-emerald-400" />
-                <StatChip label="OFF" value={valveOff} cls="border-slate-500/20 bg-slate-500/10 text-slate-400" />
-                <StatChip label="Not confirmed" value={valveUnconfirmed} cls="border-amber-500/20 bg-amber-500/10 text-amber-400" />
-                <StatChip label="FAULT" value={valveFault} cls="border-red-500/20 bg-red-500/10 text-red-400" />
-                {allValves.length > 0 && (
-                  <StatChip
-                    label="Uptime"
-                    value={`${Math.round((valveOn / allValves.length) * 100)}%`}
-                    cls="border-blue-500/20 bg-blue-500/10 text-blue-400"
-                  />
-                )}
-                <div className="ml-auto">
-                  <div className="flex gap-2">
-                    {loading && <RefreshCw className="h-4 w-4 text-muted-foreground animate-spin self-center" />}
-                    <button
-                      onClick={exportPump}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-500/10 text-blue-400 border border-blue-500/20 hover:bg-blue-500/20 transition-colors"
-                    >
-                      <Download className="h-3.5 w-3.5" /> Export CSV
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Status distribution bar */}
-              {allValves.length > 0 && (
-                <div className="surface-card rounded-xl border border-border/50 bg-card/60 p-4 space-y-2">
-                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest">Valve Status Distribution</p>
-                  <div className="flex h-3 rounded-full overflow-hidden gap-0.5">
-                    {valveOn > 0 && (
-                      <div
-                        className="bg-emerald-500 transition-all"
-                        style={{ width: `${(valveOn / allValves.length) * 100}%` }}
-                        title={`ON: ${valveOn}`}
-                      />
-                    )}
-                    {valveOff > 0 && (
-                      <div
-                        className="bg-slate-500 transition-all"
-                        style={{ width: `${(valveOff / allValves.length) * 100}%` }}
-                        title={`OFF: ${valveOff}`}
-                      />
-                    )}
-                    {valveFault > 0 && (
-                      <div
-                        className="bg-red-500 transition-all"
-                        style={{ width: `${(valveFault / allValves.length) * 100}%` }}
-                        title={`FAULT: ${valveFault}`}
-                      />
-                    )}
-                  </div>
-                  <div className="flex gap-4 text-xs text-muted-foreground">
-                    <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-emerald-500" />ON ({valveOn})</span>
-                    <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-slate-500" />OFF ({valveOff})</span>
-                    <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-red-500" />FAULT ({valveFault})</span>
-                  </div>
-                </div>
-              )}
-
-              {allValves.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-16 text-center">
-                  <Droplets className="h-8 w-8 text-muted-foreground opacity-40 mb-3" />
-                  <p className="text-muted-foreground text-sm">No valve data. Load manifold details first.</p>
-                </div>
-              ) : (
-                <div className="surface-card rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-border/50 bg-muted/20">
-                        {['Manifold', 'Valve#', 'Status', 'Mode', 'Cycles', 'Runtime', 'Last Command', 'Action'].map((h) => (
-                          <th key={h} className="text-left px-4 py-3 text-xs font-semibold uppercase tracking-widest text-muted-foreground whitespace-nowrap">{h}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border/30">
-                      {allValves.map((v, idx) => {
-                        const vv = v as unknown as {
-                          _id: string;
-                          valveNumber: number;
-                          operationalData: ValveOpState & { currentStatus: string; mode: string; cycleCount: number; totalRuntime: number; lastCommand?: { action: string; timestamp: string } };
-                        };
-                        const manifoldId = Object.keys(valves).find((mid) =>
-                          (valves[mid] as unknown as { _id: string }[]).some((x) => x._id === vv._id)
-                        );
-                        const manifoldName = manifolds.find((m) => m._id === manifoldId)?.name ?? '—';
-                        const shown = valveDisplay(vv.operationalData);
-                        const statusColor =
-                          shown === 'ON' ? 'text-emerald-400' :
-                          shown === 'FAULT' ? 'text-red-400' :
-                          shown === 'NOT_CONFIRMED' ? 'text-amber-400' : 'text-slate-400';
-                        const runtimeHrs = vv.operationalData.totalRuntime / 3600;
-                        return (
-                          <tr key={`${vv._id}-${idx}`} className="hover:bg-muted/10 transition-colors">
-                            <td className="px-4 py-3 text-xs font-medium">{manifoldName}</td>
-                            <td className="px-4 py-3 text-xs font-mono">V{vv.valveNumber}</td>
-                            <td className="px-4 py-3">
-                              <span className={`text-xs font-bold px-2 py-0.5 rounded-full border ${
-                                shown === 'ON' ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400' :
-                                shown === 'FAULT' ? 'bg-red-500/10 border-red-500/20 text-red-400' :
-                                shown === 'NOT_CONFIRMED' ? 'bg-amber-500/10 border-amber-500/20 text-amber-400' :
-                                'bg-slate-500/10 border-slate-500/20 text-slate-400'
-                              } ${statusColor}`}>{valveLabel(vv.operationalData)}</span>
-                            </td>
-                            <td className="px-4 py-3 text-xs text-muted-foreground">{vv.operationalData.mode}</td>
-                            <td className="px-4 py-3 text-xs font-mono tabular-nums">{vv.operationalData.cycleCount}</td>
-                            <td className="px-4 py-3">
-                              <RuntimeBar hours={runtimeHrs} maxHours={maxRuntime} />
-                            </td>
-                            <td className="px-4 py-3 text-xs text-muted-foreground font-mono whitespace-nowrap">
-                              {vv.operationalData.lastCommand ? new Date(vv.operationalData.lastCommand.timestamp).toLocaleString() : '—'}
-                            </td>
-                            <td className="px-4 py-3 text-xs text-muted-foreground">{vv.operationalData.lastCommand?.action ?? '—'}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </motion.div>
-          )}
-
-          {/* ─── Electrical Reports ──────────────────────────────────── */}
-          {activeTab === 'electrical' && (
-            <motion.div key="electrical" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }} className="space-y-6">
-
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold uppercase tracking-widest text-muted-foreground">Valve Specifications</h2>
-              </div>
-
-              {allValves.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-16 text-center">
-                  <Zap className="h-8 w-8 text-muted-foreground opacity-40 mb-3" />
-                  <p className="text-muted-foreground text-sm">No valve data available.</p>
-                </div>
-              ) : (
-                <div className="surface-card rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-border/50 bg-muted/20">
-                        {['Manifold', 'Valve#', 'Voltage', 'Type', 'Size', 'Manufacturer', 'Model'].map((h) => (
-                          <th key={h} className="text-left px-4 py-3 text-xs font-semibold uppercase tracking-widest text-muted-foreground whitespace-nowrap">{h}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border/30">
-                      {allValves.map((v, idx) => {
-                        const vv = v as unknown as {
-                          _id: string;
-                          valveNumber: number;
-                          specifications?: { voltage?: string; type?: string; size?: string; manufacturer?: string; model?: string };
-                        };
-                        const manifoldId = Object.keys(valves).find((mid) =>
-                          (valves[mid] as unknown as { _id: string }[]).some((x) => x._id === vv._id)
-                        );
-                        const manifoldName = manifolds.find((m) => m._id === manifoldId)?.name ?? '—';
-                        return (
-                          <tr key={`${vv._id}-${idx}`} className="hover:bg-muted/10 transition-colors">
-                            <td className="px-4 py-3 text-xs font-medium">{manifoldName}</td>
-                            <td className="px-4 py-3 text-xs font-mono">V{vv.valveNumber}</td>
-                            <td className="px-4 py-3 text-xs">
-                              {vv.specifications?.voltage
-                                ? <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 font-mono">{vv.specifications.voltage}</span>
-                                : '—'}
-                            </td>
-                            <td className="px-4 py-3 text-xs">{vv.specifications?.type ?? '—'}</td>
-                            <td className="px-4 py-3 text-xs">{vv.specifications?.size ?? '—'}</td>
-                            <td className="px-4 py-3 text-xs text-muted-foreground">{vv.specifications?.manufacturer ?? '—'}</td>
-                            <td className="px-4 py-3 text-xs text-muted-foreground">{vv.specifications?.model ?? '—'}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {/* Manifold hydraulic specs */}
-              <div className="surface-card rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-x-auto">
-                <div className="px-4 py-3 border-b border-border/50">
-                  <h3 className="text-sm font-semibold">Manifold Hydraulic Specifications</h3>
-                </div>
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-border/50 bg-muted/20">
-                      {['Manifold', 'Inlet Size', 'Outlet Size', 'Valve Count', 'Max Pressure (bar)', 'Max Flow (LPS)', 'Manufacturer'].map((h) => (
-                        <th key={h} className="text-left px-4 py-3 text-xs font-semibold uppercase tracking-widest text-muted-foreground whitespace-nowrap">{h}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/30">
-                    {manifolds.map((m) => (
-                      <tr key={m._id} className="hover:bg-muted/10 transition-colors">
-                        <td className="px-4 py-3 text-xs font-medium">{m.name}</td>
-                        <td className="px-4 py-3 text-xs font-mono">{m.specifications?.inletSize ?? '—'}</td>
-                        <td className="px-4 py-3 text-xs font-mono">{m.specifications?.outletSize ?? '—'}</td>
-                        <td className="px-4 py-3 text-xs">{m.specifications?.valveCount ?? '—'}</td>
-                        <td className="px-4 py-3 text-xs">{m.specifications?.maxPressure ?? '—'}</td>
-                        <td className="px-4 py-3 text-xs">{m.specifications?.maxFlowRate ?? '—'}</td>
-                        <td className="px-4 py-3 text-xs text-muted-foreground">{m.specifications?.manufacturer ?? '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="flex items-center gap-2 px-4 py-3 rounded-xl border border-amber-500/20 bg-amber-500/5 text-xs text-amber-400/80">
-                <Info className="h-4 w-4 shrink-0" />
-                No energy meter API is connected. Power consumption data is not available.
-              </div>
-            </motion.div>
-          )}
-
-          {/* ─── OMS Reports ─────────────────────────────────────────── */}
-          {activeTab === 'oms' && (
-            <motion.div key="oms" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }} className="space-y-5">
-
-              {/* Summary */}
-              <div className="flex flex-wrap gap-3 items-center">
-                <StatChip label="Components" value={allComponents.length} cls="border-border/50 bg-card/60" />
-                {overdueComponents > 0 && (
-                  <StatChip label="Overdue" value={overdueComponents} cls="border-red-500/20 bg-red-500/10 text-red-400" />
-                )}
-                {dueSoonComponents > 0 && (
-                  <StatChip label="Due Soon" value={dueSoonComponents} cls="border-amber-500/20 bg-amber-500/10 text-amber-400" />
-                )}
-                <StatChip
-                  label="On Schedule"
-                  value={allComponents.length - overdueComponents - dueSoonComponents}
-                  cls="border-emerald-500/20 bg-emerald-500/10 text-emerald-400"
-                />
-                <div className="ml-auto">
-                  <button
-                    onClick={exportOMS}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-purple-500/10 text-purple-400 border border-purple-500/20 hover:bg-purple-500/20 transition-colors"
-                  >
-                    <Download className="h-3.5 w-3.5" /> Export CSV
-                  </button>
-                </div>
-              </div>
-
-              {/* Overdue alert banner */}
-              {overdueComponents > 0 && (
-                <div className="flex items-center gap-3 px-4 py-3 rounded-xl border border-red-500/25 bg-red-500/5">
-                  <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
-                  <p className="text-sm text-red-400">
-                    <span className="font-bold">{overdueComponents}</span> component{overdueComponents !== 1 ? 's are' : ' is'} past their service date and require immediate attention.
-                  </p>
-                </div>
-              )}
-
-              {allComponents.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-16 text-center">
-                  <BarChart3 className="h-8 w-8 text-muted-foreground opacity-40 mb-3" />
-                  <p className="text-muted-foreground text-sm">No component data available.</p>
-                </div>
-              ) : (
-                <div className="surface-card rounded-xl border border-border/50 bg-card/60 backdrop-blur-sm overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-border/50 bg-muted/20">
-                        {['Component', 'Type', 'Manifold', 'Section', 'Last Service', 'Next Service', 'Interval', 'History', 'Status'].map((h) => (
-                          <th key={h} className="text-left px-4 py-3 text-xs font-semibold uppercase tracking-widest text-muted-foreground whitespace-nowrap">{h}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border/30">
-                      {allComponents.map((comp, idx) => {
-                        const isOverdue = comp.nextServiceDate && new Date(comp.nextServiceDate) < new Date();
-                        const isDueSoon = !isOverdue && comp.nextServiceDate && (new Date(comp.nextServiceDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24) < 30;
-                        return (
-                          <tr key={idx} className={`hover:bg-muted/10 transition-colors ${isOverdue ? 'bg-red-500/3' : ''}`}>
-                            <td className="px-4 py-3 text-xs font-medium">
-                              {[comp.manufacturer, comp.model].filter(Boolean).join(' ') || '—'}
-                            </td>
-                            <td className="px-4 py-3">
-                              <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-muted/30 border border-border/30">{comp.componentType}</span>
-                            </td>
-                            <td className="px-4 py-3 text-xs font-medium">{comp.manifoldName}</td>
-                            <td className="px-4 py-3 text-xs text-muted-foreground">{comp.section}</td>
-                            <td className="px-4 py-3 text-xs font-mono text-muted-foreground">{formatDate(comp.lastServiceDate)}</td>
-                            <td className={`px-4 py-3 text-xs font-mono ${nextServiceColor(comp.nextServiceDate)}`}>{formatDate(comp.nextServiceDate)}</td>
-                            <td className="px-4 py-3 text-xs text-muted-foreground">{comp.serviceInterval ? `${comp.serviceInterval}d` : '—'}</td>
-                            <td className="px-4 py-3 text-xs text-muted-foreground">{comp.historyCount}</td>
-                            <td className="px-4 py-3">
-                              {isOverdue ? (
-                                <span className="flex items-center gap-1 text-[10px] font-semibold text-red-400"><AlertTriangle className="h-3 w-3" />Overdue</span>
-                              ) : isDueSoon ? (
-                                <span className="flex items-center gap-1 text-[10px] font-semibold text-amber-400"><TrendingUp className="h-3 w-3" />Due Soon</span>
-                              ) : (
-                                <span className="flex items-center gap-1 text-[10px] font-semibold text-emerald-400"><CheckCircle className="h-3 w-3" />OK</span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
             </motion.div>
           )}
 

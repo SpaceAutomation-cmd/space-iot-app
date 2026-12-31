@@ -279,10 +279,6 @@ export function apiClientKey(req: Request): string {
   return `ip:${ipKeyGenerator(req.ip ?? '')}`;
 }
 
-/** POST /api/valves/:id/command with OFF. Switching a valve OFF is never rate limited (N-15). */
-export const isValveOffCommand = (req: Request): boolean =>
-  req.method === 'POST' && /^\/(api\/)?valves\/[^/]+\/command\/?$/.test(req.path) && req.body?.action === 'OFF';
-
 /**
  * Global API budget (audit M4), mounted once in server.ts on /api after the device-facing routes
  * (register, TTN webhooks, bootstrap, health), which keep their own limiters. Per user with an IP
@@ -296,7 +292,6 @@ export function createApiLimiter(opts: { windowMs?: number; max?: number } = {})
     max: opts.max ?? positiveInt(process.env.API_RATE_LIMIT_MAX, 600),
     keyGenerator: apiClientKey,
     skip: (req) => req.method === 'OPTIONS'
-      || isValveOffCommand(req)
       || /^\/(api\/)?auth(\/|$)/.test(req.path)
       || (opts.max === undefined && process.env.API_RATE_LIMIT_DISABLED === 'true'),
     standardHeaders: true,
@@ -328,26 +323,6 @@ export const registerLimiter = rateLimit({
 });
 
 /**
- * Valve command rate limiter
- * Prevents rapid valve commands that could damage relay hardware
- * Critical for industrial manifold systems to prevent relay burnout
- * OFF is neither counted nor refused (N-15): a valve must always be stoppable.
- */
-export const valveCommandLimiter = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  max: 10, // Limit each IP to 10 valve commands per minute
-  message: {
-    error: 'Too many valve commands',
-    message: 'Too many valve commands. Please wait before sending more commands to prevent hardware damage.',
-  },
-  standardHeaders: true,
-  legacyHeaders: false,
-  skip: (req) => req.body?.action === 'OFF',
-  // Skip failed requests (only count successful commands)
-  skipFailedRequests: true,
-});
-
-/**
  * Groundwater report PREVIEW pages (GET /api/reports/ground-monitoring/telemetry?format=json):
  * 600 per hour per user, counted apart from reportLimiter so paging through a long period does
  * not use up the file exports. Defined last so the store prefixes of the limiters above keep
@@ -362,20 +337,5 @@ export const reportPreviewLimiter = rateLimit({
   handler: (req, res) => {
     if (req.user) void logActivity(req.user, 'REPORT_RATE_LIMITED', 'reports', undefined, undefined, { path: req.path, preview: true });
     res.status(429).json({ error: 'Too many requests', message: 'Too many report preview requests. Try again later.', code: 'RATE_LIMITED' });
-  },
-});
-
-/**
- * Manifold settings read by the controller itself (no user session), per source IP and 15 minutes.
- * The firmware polls once a minute (15 calls per window), so 600 covers 40 units behind one router.
- */
-export const manifoldDeviceConfigLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: () => envMax('MANIFOLD_CONFIG_RATE_LIMIT_PER_IP', 600),
-  keyGenerator: (req) => `ip:${ipKeyGenerator(req.ip ?? '')}`,
-  standardHeaders: true,
-  legacyHeaders: false,
-  handler: (_req, res) => {
-    res.status(429).json({ error: 'Too many requests', message: 'Too many settings requests from this network. Retry later.', code: 'RATE_LIMITED' });
   },
 });

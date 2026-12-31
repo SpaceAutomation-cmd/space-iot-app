@@ -1,6 +1,6 @@
 /**
  * Security Phase 0 — C1 (device claim takeover), C3 (credential leakage from /register),
- * C4 (control-role enforcement on valve / relay / TTN routes), H1 (device update allowlist), and the
+ * C4 (control-role enforcement on relay / TTN routes), H1 (device update allowlist), and the
  * C2 broker-exposure helpers. Real routers + auth middleware over HTTP; models are in-memory.
  */
 import { test, describe, before, after } from 'node:test';
@@ -17,13 +17,10 @@ process.env.MQTT_USERNAME = SHARED_USER;
 process.env.MQTT_PASSWORD = SHARED_PASS;
 
 import deviceRoutes from '../routes/deviceRoutes';
-import valveRoutes from '../routes/valveRoutes';
 import ttnRoutes from '../routes/ttnRoutes';
 import { User } from '../models/User';
 import { Device } from '../models/Device';
 import { DeviceCommand } from '../models/DeviceCommand';
-import { Valve } from '../models/Valve';
-import { Manifold } from '../models/Manifold';
 import { TTNDevice } from '../models/TTNDevice';
 import { TTNApplication } from '../models/TTNApplication';
 import { ActivityLog } from '../models/ActivityLog';
@@ -34,8 +31,6 @@ import { memoryCollection, installStubs, seed } from './helpers/memoryModel';
 
 const users = memoryCollection();
 const devices = memoryCollection([['macAddress']]);
-const valves = memoryCollection();
-const manifolds = memoryCollection();
 const ttnDevices = memoryCollection();
 const ttnApps = memoryCollection();
 const logs = memoryCollection();
@@ -84,7 +79,7 @@ const NON_CONTROL_ROLES = ['viewer', 'operator', 'wua', 'survey', 'quality_assur
 before(async () => {
   for (const k of ['warn', 'log'] as const) console[k] = () => undefined;
   restores.push(
-    installStubs(User, users), installStubs(Device, devices), installStubs(Valve, valves), installStubs(Manifold, manifolds),
+    installStubs(User, users), installStubs(Device, devices), 
     installStubs(TTNDevice, ttnDevices), installStubs(TTNApplication, ttnApps), installStubs(ActivityLog, logs),
     installStubs(DeviceCommand, deviceCommands),
   );
@@ -96,7 +91,6 @@ before(async () => {
   app.use(express.json());
   app.set('mqttClient', { publish: (topic: string, _p: string, _o: unknown, cb?: (e?: Error) => void) => { published.push(topic); cb?.(); } });
   app.use('/api/devices', deviceRoutes);
-  app.use('/api/valves', valveRoutes);
   app.use('/api/ttn', ttnRoutes);
   server = http.createServer(app);
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
@@ -241,16 +235,8 @@ describe('H1 — PUT /api/devices/:id allowlist', () => {
 
 // ─── C4 ──────────────────────────────────────────────────────────────────────
 
-describe('C4 — control roles on valve, relay and TTN downlink routes', () => {
-  const valveId = new mongoose.Types.ObjectId().toString();
+describe('C4 — control roles on relay and TTN downlink routes', () => {
   const guarded: Array<[string, string, unknown]> = [
-    ['POST', `/api/valves/${valveId}/command`, { action: 'ON' }],
-    ['PATCH', `/api/valves/${valveId}/mode`, { mode: 'AUTO' }],
-    ['PATCH', `/api/valves/${valveId}/alarm-config`, {}],
-    ['PATCH', `/api/valves/${valveId}/timer`, {}],
-    ['POST', `/api/valves/${valveId}/schedules`, {}],
-    ['PUT', `/api/valves/${valveId}/schedules/s1`, {}],
-    ['DELETE', `/api/valves/${valveId}/schedules/s1`, undefined],
     ['POST', '/api/ttn/applications/app1/devices/dev1/downlink', { payload: 'AQ==' }],
   ];
 
@@ -263,7 +249,6 @@ describe('C4 — control roles on valve, relay and TTN downlink routes', () => {
         assert.equal(r.json.code, 'FORBIDDEN');
       }
     }
-    assert.ok(logs.docs.some((l) => l.action === 'CONTROL_ACCESS_DENIED' && l.module === 'valves'));
     assert.ok(logs.docs.some((l) => l.action === 'CONTROL_ACCESS_DENIED' && l.module === 'ttn'));
   });
 
@@ -276,24 +261,22 @@ describe('C4 — control roles on valve, relay and TTN downlink routes', () => {
     assert.equal(published.length, before);
   });
 
-  test('control roles pass the guard: relay command is published; valve/TTN handlers are reached', async () => {
+  test('control roles pass the guard: relay command is published; the TTN handler is reached', async () => {
     const dev = await seed(devices, { name: 'Eng relay', type: 'switch', mqttTopic: 'devices/er', owner: engineer._id });
     (dev as any).save = async () => dev;
     const r = await call('POST', `/api/devices/${dev._id}/control`, engineer, { relay: 1, state: true });
     assert.equal(r.status, 202, 'accepted; the device ACK closes the command (H-02)');
     assert.ok(published.includes(`devices/${dev._id}/control`), 'strict devices/{_id}/control topic, not the legacy mqttTopic');
-    // Valve: invalid action → handler validation (400), i.e. the role guard let it through.
-    assert.equal((await call('POST', `/api/valves/${valveId}/command`, engineer, { action: 'BAD' })).status, 400);
     // TTN: handler runs and reports the unknown device (404), not 403.
     assert.equal((await call('POST', '/api/ttn/applications/app1/devices/dev1/downlink', engineer, { payload: 'AQ==' })).status, 404);
     for (const role of ['supervisor', 'admin', 'super_admin', 'ews', 'ows']) {
       const u = await mkUser(role);
-      assert.equal((await call('POST', `/api/valves/${valveId}/command`, u, { action: 'BAD' })).status, 400, role);
+      assert.equal((await call('POST', '/api/ttn/applications/app1/devices/dev1/downlink', u, { payload: 'AQ==' })).status, 404, role);
     }
   });
 
   test('unauthenticated → 401', async () => {
-    assert.equal((await call('POST', `/api/valves/${valveId}/command`, undefined, { action: 'ON' })).status, 401);
+    assert.equal((await call('POST', '/api/ttn/applications/app1/devices/dev1/downlink', undefined, { payload: 'AQ==' })).status, 401);
   });
 });
 
@@ -315,10 +298,9 @@ describe('C2 — broker exposure and device login', () => {
     assert.equal(mqttAnonymousPolicy({ MQTT_ALLOW_ANONYMOUS_TELEMETRY: 'true' }), 'telemetry-only');
   });
 
-  test('device login: deviceId + its apiKey; returns linked manifolds; wrong key / unknown id refused', async () => {
-    const dev = await seed(devices, { name: 'Manifold ESP', type: 'sensor', mqttTopic: 'devices/m', macAddress: 'AA:BB:CC:00:00:30', apiKey: 'device-key-123', owner: owner._id });
-    await seed(manifolds, { manifoldId: 'MAN-7', esp32DeviceId: dev._id, owner: owner._id });
-    assert.deepEqual(await verifyDeviceLogin(String(dev._id), 'device-key-123'), { ok: true, manifoldIds: ['MAN-7'] });
+  test('device login: deviceId + its apiKey; wrong key / unknown id refused', async () => {
+    const dev = await seed(devices, { name: 'Relay ESP', type: 'sensor', mqttTopic: 'devices/m', macAddress: 'AA:BB:CC:00:00:30', apiKey: 'device-key-123', owner: owner._id });
+    assert.deepEqual(await verifyDeviceLogin(String(dev._id), 'device-key-123'), { ok: true });
     assert.deepEqual(await verifyDeviceLogin(String(dev._id), 'wrong'), { ok: false });
     assert.deepEqual(await verifyDeviceLogin(new mongoose.Types.ObjectId().toString(), 'device-key-123'), { ok: false });
     assert.deepEqual(await verifyDeviceLogin('not-an-id', 'x'), { ok: false });

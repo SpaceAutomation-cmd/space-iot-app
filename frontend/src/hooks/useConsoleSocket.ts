@@ -4,7 +4,6 @@ import { useEffect, useRef, type MutableRefObject } from 'react';
 import { useDispatch } from 'react-redux';
 import type { Socket } from 'socket.io-client';
 import { AppDispatch } from '@/store/store';
-import { VALVE_DISPLAY_LABEL } from '@/lib/valveStatus';
 import { createAuthenticatedSocket } from '@/lib/socket';
 import { setWidgetValue, pushAlert } from '@/store/slices/consoleSlice';
 import type { ConsoleDashboard, ConsoleWidget, ConsoleAlert } from '@/store/slices/consoleSlice';
@@ -104,7 +103,6 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
     if (prev) {
       if (prev.type === 'ttn')     socket.emit('leaveTTNApplication', prev.id);
       if (prev.type === 'wifi')    socket.emit('leaveNetworkDevice', prev.id);
-      if (prev.type === 'manifold') socket.emit('leaveManifold', prev.id);
       if (prev.type === 'mqtt' && prev.id) socket.emit('leaveDevice', prev.id);
     }
 
@@ -115,9 +113,6 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
     } else if (deviceRef.deviceType === 'wifi' && deviceRef.deviceId) {
       socket.emit('joinNetworkDevice', deviceRef.deviceId);
       prevRoomRef.current = { type: 'wifi', id: deviceRef.deviceId };
-    } else if (deviceRef.deviceType === 'manifold' && deviceRef.manifoldId) {
-      socket.emit('joinManifold', deviceRef.manifoldId);
-      prevRoomRef.current = { type: 'manifold', id: deviceRef.manifoldId };
     } else if (deviceRef.deviceType === 'mqtt') {
       // Device data/status are delivered only to the ownership-checked device room.
       if (deviceRef.deviceId) socket.emit('joinDevice', deviceRef.deviceId);
@@ -129,7 +124,6 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
       if (!cur || !cur.id) return;
       if (cur.type === 'ttn') socket.emit('joinTTNApplication', cur.id);
       if (cur.type === 'wifi') socket.emit('joinNetworkDevice', cur.id);
-      if (cur.type === 'manifold') socket.emit('joinManifold', cur.id);
       if (cur.type === 'mqtt') socket.emit('joinDevice', cur.id);
     };
     socket.on('connect', rejoin);
@@ -177,8 +171,8 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
       dispatchForWidgets(data.data);
     };
 
-    // Manifold telemetry (backend utils/realtimeEvents.ts): flat
-    // { deviceId, manifoldId?, receivedAt, pt1, pt2, battery, solar, tamper, rssi, snr }.
+    // Device telemetry (backend utils/realtimeEvents.ts): flat
+    // { deviceId, receivedAt, pt1, pt2, battery, solar, tamper, rssi, snr }.
     // A nested { data: {...} } payload is still accepted.
     const handleDeviceTelemetry = (data: Record<string, unknown>) => {
       if (data.data && typeof data.data === 'object') {
@@ -186,13 +180,8 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
         return;
       }
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const { deviceId, manifoldId, receivedAt, ...values } = data;
+      const { deviceId, receivedAt, ...values } = data;
       dispatchForWidgets(values);
-    };
-
-    // Manifold online/offline: { manifoldId, isOnline, status: 'Active'|'Offline' }
-    const handleManifoldOnline = (data: { isOnline: boolean; status?: string }) => {
-      dispatchForWidgets({ online: data.isOnline, status: data.status ?? (data.isOnline ? 'Active' : 'Offline') });
     };
 
     // Wi-Fi / GSM device status: { deviceId, status: 'online'|'offline' }
@@ -200,12 +189,6 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
       if (deviceRef.deviceType !== 'wifi') return;
       if (deviceRef.deviceId && String(data.deviceId) !== deviceRef.deviceId) return;
       dispatchForWidgets({ status: data.status });
-    };
-
-    // Manifold status: { manifoldId, valves: [...] }
-    const handleManifoldStatus = (data: { valves: Array<{ status?: string; unconfirmed?: boolean }> }) => {
-      // An OFF the board did not confirm is never shown as OFF.
-      dispatchForWidgets({ valves: data.valves.map((v) => (v.unconfirmed ? { ...v, status: VALVE_DISPLAY_LABEL.NOT_CONFIRMED } : v)) });
     };
 
     // Generic MQTT: { deviceId, pressure, relays, inputs, setpoint, rssi, temperature, humidity, value,
@@ -228,8 +211,6 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
     socket.on('ttnUplink',           handleTTNUplink);
     socket.on('networkDeviceData',   handleNetworkDeviceData);
     socket.on('deviceTelemetry',     handleDeviceTelemetry);
-    socket.on('manifoldStatus',      handleManifoldStatus);
-    socket.on('manifoldOnline',      handleManifoldOnline);
     socket.on('networkDeviceStatus', handleNetworkDeviceStatus);
     socket.on('deviceData',          handleDeviceData);
     socket.on('deviceStatus',        handleDeviceStatus);
@@ -238,8 +219,6 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
       socket.off('ttnUplink',           handleTTNUplink);
       socket.off('networkDeviceData',   handleNetworkDeviceData);
       socket.off('deviceTelemetry',     handleDeviceTelemetry);
-      socket.off('manifoldStatus',      handleManifoldStatus);
-      socket.off('manifoldOnline',      handleManifoldOnline);
       socket.off('networkDeviceStatus', handleNetworkDeviceStatus);
       socket.off('deviceData',          handleDeviceData);
       socket.off('deviceStatus',        handleDeviceStatus);
@@ -256,7 +235,6 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
         if (prev) {
           if (prev.type === 'ttn')      s.emit('leaveTTNApplication', prev.id);
           if (prev.type === 'wifi')     s.emit('leaveNetworkDevice', prev.id);
-          if (prev.type === 'manifold') s.emit('leaveManifold', prev.id);
         }
         s.disconnect();
         socketRef.current = null;

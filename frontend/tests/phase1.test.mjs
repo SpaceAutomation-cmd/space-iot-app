@@ -6,13 +6,13 @@ import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import {
-  canControlEquipment, EQUIPMENT_CONTROL_ROLES, VALVE_AUTOMATION_ENABLED, AUTOMATION_DISABLED_NOTICE,
+  canControlEquipment, EQUIPMENT_CONTROL_ROLES,
 } from '../src/lib/equipmentControl.ts';
 import { CONTROLLER_CONTROL_ROLES } from '../src/lib/controllerRegistry.ts';
 import { useHasStoredToken } from '../src/hooks/useHasStoredToken.ts';
 
 describe('role-gated equipment controls', () => {
-  test('only control roles may operate valves, relays and downlinks', () => {
+  test('only control roles may operate relays and downlinks', () => {
     for (const r of ['super_admin', 'admin', 'engineer', 'supervisor', 'ews', 'ows']) assert.equal(canControlEquipment(r), true, r);
     for (const r of ['operator', 'viewer', 'wua', 'survey', 'quality_assurance', 'executive_mechanic', 'executive_electrical', 'executive_civil', '', null, undefined]) {
       assert.equal(canControlEquipment(r), false, String(r));
@@ -26,13 +26,6 @@ describe('role-gated equipment controls', () => {
     const backendRoles = m[1].split(',').map((x) => x.trim().replace(/'/g, '')).filter(Boolean).sort();
     assert.deepEqual([...EQUIPMENT_CONTROL_ROLES].sort(), backendRoles);
     assert.deepEqual([...EQUIPMENT_CONTROL_ROLES].sort(), [...CONTROLLER_CONTROL_ROLES].sort());
-  });
-
-  test('valve automation stays disabled in the UI while the backend refuses it', () => {
-    const backend = readFileSync(new URL('../../backend/src/controllers/valveController.ts', import.meta.url), 'utf8');
-    assert.match(backend, /export const VALVE_AUTOMATION_ENABLED = false;/);
-    assert.equal(VALVE_AUTOMATION_ENABLED, false);
-    assert.match(AUTOMATION_DISABLED_NOTICE, /not enabled/);
   });
 });
 

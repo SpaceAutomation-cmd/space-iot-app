@@ -50,18 +50,16 @@ docs/       Architecture and deployment docs
 
 **MQTT topic patterns:**
 - `devices/{deviceId}/online|data|ack` — ESP32/Wi-Fi devices; commands go down on `devices/{_id}/control`. Relay/setpoint control is a tracked `DeviceCommand` (`services/deviceCommands.ts`): QoS 0 with a `commandId`, expires after 30 s, and `controlAck` is emitted only on the device ACK or on expiry.
-- `manifolds/{manifoldId}/status|online|ack` — valve manifolds; downlinks on `manifolds/{code}/command` (valve ON/OFF) and `manifolds/{code}/config` (MODE / ALARM_CONFIG / AUTO_OFF_TIMER)
 - ESP32 sketches log in with client ID = username = the 24-hex Device `_id` and password = its apiKey (`services/mqttAcl.ts`). Put them in a git-ignored `device_secrets.h`.
 - ESP32 transport comes from `esp32/spaceiot_secure_transport.h`: MQTT over TLS on 8883 and HTTPS, certificate verified. Plaintext needs `SPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY`. Setup-AP passwords are per device; never commit one.
 - Output safety in the ESP32 sketches comes from `esp32/spaceiot_device_safety.h` (outputs OFF at boot, offline fail-safe, watchdog, valve pin map checks). Never erase saved Wi-Fi details because of an outage.
-- Manifold valve timing, the fresh-ON check and the status/ACK texts are in `esp32/spaceiot_valve_guard.h` (host-tested). In the sketch, touch `valveBank` / `VALVE_PINS` only under a `ValveLock` and never do Wi-Fi, MQTT, flash or Serial work while holding it. A new ON path must go through `OnGuard`; the board's clock is `serverTime` from `/api/manifolds/device-config`.
+- The valve manifold feature is removed from the website and backend. Only the sketch `esp32/manifold_controller.ino` and its host-tested `esp32/spaceiot_valve_guard.h` stay. In that sketch, touch `valveBank` / `VALVE_PINS` only under a `ValveLock`, never do Wi-Fi, MQTT, flash or Serial work while holding it, and send every ON through `OnGuard`. Old MongoDB data is left in place; `ConsoleDashboard` still accepts stored `manifold` / `valve` values, new ones are refused. The permission keys `oms`, `reports.pump|electrical|oms` stay in the shared catalogue but are hidden (`RETIRED_PERMISSIONS`).
 - `devices/{segment}/...` lookups go through `services/deviceTopicLookup.ts`: exact `mqttTopic`, then the indexed `mqttTopicKey`, then `_id`. Never add a regex or `Device.find({})` on the MQTT hot path.
 - 4G controllers have one active instance (`services/controllerLeadership.ts`). In aws/cloud mode with Redis, a leader lock picks it; standbys refuse commands with 503 `CONTROLLER_STANDBY`. Local Aedes mode supports one backend instance only.
 - `gsm/{deviceId}/online|data|location` — GSM devices
 
 **Real-time flow:** MQTT message → handler in `server.ts` → Socket.io emit to room → frontend `useSocket*` hook.
-- Payloads of `deviceData`, `deviceTelemetry`, `manifoldOnline` and `controlAck` come from `utils/realtimeEvents.ts`. Change the shape there and in every listener.
-- Manifold rooms are `manifold-{CODE}` (`manifold.manifoldId`, not the document `_id`); clients join with the code.
+- Payloads of `deviceData`, `deviceTelemetry` and `controlAck` come from `utils/realtimeEvents.ts`. Change the shape there and in every listener.
 - Socket.IO CORS uses the same origin check as Express (`socketCorsOptions` in `utils/corsPolicy.ts`).
 - `frontend/tests/batch3.test.mjs` fails if a screen listens to an event the backend never emits.
 
@@ -72,13 +70,12 @@ docs/       Architecture and deployment docs
 
 **Background timers in server.ts:**
 - Device heartbeat check: every 5 seconds
-- Valve command expiration: every 60 seconds
 - TTN app sync: every 5 minutes
 
 ### Frontend (`frontend/src/`)
-**State management:** Redux Toolkit (`store/`) — slices for auth, devices, network devices, TTN, config, manifolds, console.
+**State management:** Redux Toolkit (`store/`) — slices for auth, devices, network devices, TTN, config, controllers, hierarchy, console.
 
-**Layout system (`components/MainLayout.tsx`):** Checks route prefix — app routes (`/dashboard`, `/devices`, `/scada`, `/oms`, etc.) get the sidebar layout (`AppSidebar.tsx`); public routes get the navbar + footer.
+**Layout system (`components/MainLayout.tsx`):** Checks route prefix — app routes (`/dashboard`, `/devices`, `/scada`, etc.) get the sidebar layout (`AppSidebar.tsx`); public routes get the navbar + footer.
 
 **Auth flow:**
 1. `AuthGuard.tsx` (inside `Providers.tsx`) reads `localStorage` token directly to avoid race conditions.
@@ -136,7 +133,7 @@ Page/module permission catalogue (`SUBPAGE_DEFINITIONS`, role defaults, labels, 
 - `<RoleGuard permission="x" subpage="y">` — module-level guard (e.g. `permission="scada" subpage="controllers"` → `scada.controllers`)
 - `canAccessModule('scada.controllers')` / `canAccessSubpage(page, subpage)` from `useRole()` — the page must be on AND the module granted. Users with `subpagePermissionsExplicit: true` get exactly their stored list. Legacy users (flag false) get, per page, their stored keys for that page, or every module of it if none is stored. Admin/super_admin bypass unless Admin Access Mode is `rbac`.
 - Backend: `requireModule('scada.controllers')` (`middleware/modulePermission.ts`) runs before role checks → `403 MODULE_FORBIDDEN`.
-- Backend page checks: `requirePage(API_PAGE_ACCESS.<api>)` (`middleware/pagePermission.ts`) runs after `auth` on the devices, manifolds, valves, components, ttn, network-devices, tickets and console routers → `403 PAGE_FORBIDDEN`. Each entry lists every page whose screens call that API; any one of them opens it. When a screen starts using an API, add its page there. Device-facing routes (`/api/devices/register`, `/api/controllers/bootstrap`, `/api/manifolds/device-config`, `/api/ttn/webhook`) are mounted in `server.ts` before CORS and outside these routers.
+- Backend page checks: `requirePage(API_PAGE_ACCESS.<api>)` (`middleware/pagePermission.ts`) runs after `auth` on the devices, ttn, network-devices, tickets and console routers → `403 PAGE_FORBIDDEN`. Each entry lists every page whose screens call that API; any one of them opens it. When a screen starts using an API, add its page there. Device-facing routes (`/api/devices/register`, `/api/controllers/bootstrap`, `/api/ttn/webhook`) are mounted in `server.ts` before CORS and outside these routers.
 - Tickets: `models/ticketWorkflow.ts` (backend) and `lib/ticketWorkflow.ts` (frontend) share a text-identical section holding the stage → role matrix (`canActAtStage`), the stage visibility lists and `isSafeDocumentUrl`; `frontend/tests/ticketWorkflow.test.mjs` fails if they differ. Single-ticket routes load tickets through `loadVisibleTicket()`, which returns 404 outside the caller's visibility.
 - Custom roles (`models/Role.ts`, `/api/roles`): a role matrix (page rows plus module rows such as `scada.controllers`) is written onto the user's page/module lists by `applyRoleMatrix`. This happens when the role is assigned (`User.customRole`, `PATCH /api/admin/users/:id/custom-role`) and whenever the role's matrix is saved. The base `role` still decides what the user may do. A per-user edit sets `permissionsOverride`, after which role changes skip that user. Module rows are stored as `scada:controllers` (MongoDB < 5.0 rejects `.` in keys).
 
@@ -172,7 +169,7 @@ REDIS_URL                              # optional; unset = in-memory (local dev 
 GROUND_STATUS_SAVE_DEBOUNCE_MS          # min ms between status-triggered ground history writes (default 30000, 0 = off)
 GROUND_CALIBRATION_AUTO_RESTORE, GROUND_CALIBRATION_RESTORE_COOLDOWN_MS, GROUND_CALIBRATION_RESTORE_GRACE_MS  # push saved calibration back to controllers (auto-restore enabled by default in production only (`NODE_ENV=production`), disabled elsewhere unless set to 'true'; 300000, 600000)
 TOTP_ENCRYPTION_KEY                    # optional 64-hex key for 2FA secrets at rest (enc:v1 AES-GCM, utils/totpSecret.ts); unset = derived from WIFI_ENCRYPTION_KEY
-ACTIVITY_LOG_RETENTION_DAYS, CONTROLLER_COMMAND_RETENTION_DAYS, VALVE_COMMAND_RETENTION_DAYS, DEVICE_COMMAND_RETENTION_DAYS, ALARM_RETENTION_DAYS, GROUND_TELEMETRY_RETENTION_DAYS  # specs in utils/retention.ts (declareTtlIndex); see docs/device-data-retention.md
+ACTIVITY_LOG_RETENTION_DAYS, CONTROLLER_COMMAND_RETENTION_DAYS, DEVICE_COMMAND_RETENTION_DAYS, ALARM_RETENTION_DAYS, GROUND_TELEMETRY_RETENTION_DAYS  # specs in utils/retention.ts (declareTtlIndex); see docs/device-data-retention.md
 BROKER_PROVISIONER, EMQX_API_URL, EMQX_API_KEY, EMQX_API_SECRET
 ```
 

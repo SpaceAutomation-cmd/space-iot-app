@@ -10,7 +10,7 @@ Arduino sketches for SpaceIoT ESP32 devices.
 | `device.ino` | Standard device with hardcoded WiFi |
 | `dynamic_wifi_device.ino` | Device with web-configurable WiFi (setup access point) |
 | `esp32_wifi_device.ino` | Device with a local web UI |
-| `manifold_controller.ino` | Valve manifold controller |
+| `manifold_controller.ino` | Valve manifold controller. **Not supported by the current backend**, see below |
 | `spaceiot_secure_transport.h` | Shared TLS / setup-AP password policy. Keep it next to the sketch |
 | `spaceiot_device_safety.h` | Shared output fail-safe, watchdog and pin checks. Keep it next to `scada_device.ino`, `manifold_controller.ino` and `esp32_wifi_device.ino` |
 
@@ -79,6 +79,7 @@ None of this has a bench record yet. Test every unit with LEDs before connecting
 - The local page asks for a login: user `admin`, password = this unit's own password from the serial console (`SPACEIOT_AP_PASSWORD` if set).
 
 **`manifold_controller.ino`**
+- The manifold feature was removed from the website and the backend. The sketch is kept for reference: `GET /api/manifolds/device-config` and the `manifolds/...` topics no longer exist, so a board with it gets no configuration and no commands. The notes below describe the sketch as it was used with the older backend.
 - Reads its manifold code and valve pins every minute from `GET /api/manifolds/device-config`, so the backend must have that route.
 - A changed pin map is applied only while every valve is OFF, and it is remembered across restarts. Maps with repeated, input-only or reserved pins are refused.
 - All valves are OFF as soon as the board starts. A separate task runs the valve timers, so an OFF is on time even while the board is reconnecting. The watchdog restarts the board if that task or the main loop hangs.

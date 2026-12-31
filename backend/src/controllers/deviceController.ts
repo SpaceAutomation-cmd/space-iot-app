@@ -2,13 +2,10 @@ import { Request, Response } from 'express';
 import crypto from 'crypto';
 import mongoose, { Types } from 'mongoose';
 import { Device } from '../models/Device';
-import { Manifold } from '../models/Manifold';
-import { Valve } from '../models/Valve';
 import { DeviceData } from '../models/DeviceData';
 import { logActivity } from '../utils/logActivity';
 import { generateApiKey, hashApiKey, verifyApiKey } from '../utils/apiKeys';
 import { issueDeviceCommand, parseDeviceControl } from '../services/deviceCommands';
-import { offNotConfirmedBody, switchOffAndConfirm } from '../services/valveCommands';
 import { getRedis } from '../services/redis';
 import { ownerListParams, setListHeaders } from '../utils/queryParams';
 
@@ -216,30 +213,6 @@ export const updateDevice = async (req: Request, res: Response) => {
 export const deleteDevice = async (req: Request, res: Response) => {
   try {
     const filter = { _id: req.params.id, owner: req.user._id };
-    const device = await Device.findOne(filter);
-
-    if (!device) {
-      return res.status(404).json({ error: 'Device not found' });
-    }
-
-    // A board that drives a manifold cannot be reached any more once its record (and with it its
-    // MQTT login) is gone, so its valves must be confirmed OFF first, as for deleting the manifold.
-    const manifolds = await Manifold.find({ esp32DeviceId: device._id });
-    if (manifolds.some((m) => String(m.owner) !== String(req.user._id))) {
-      return res.status(403).json({ error: 'FORBIDDEN', message: 'Device not deleted: it is linked to a manifold you do not own.' });
-    }
-    const io = req.app.get('io');
-    const unconfirmed = (await Promise.all(manifolds.map(async (manifold) => switchOffAndConfirm({
-      manifold,
-      valves: await Valve.find({ manifoldId: manifold._id }),
-      issuedBy: req.user._id,
-      publisher: req.app.get('mqttClient'),
-      emit: io ? (room, event, data) => io.to(room).emit(event, data) : undefined,
-    })))).flat();
-    if (unconfirmed.length > 0) {
-      return res.status(409).json(offNotConfirmedBody('Device', unconfirmed));
-    }
-
     if (!(await Device.findOneAndDelete(filter))) {
       return res.status(404).json({ error: 'Device not found' });
     }

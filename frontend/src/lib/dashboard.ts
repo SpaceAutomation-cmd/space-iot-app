@@ -77,7 +77,6 @@ export type HealthLevel = 'healthy' | 'degraded' | 'critical' | 'unknown';
 export interface HealthInput {
   controllers: ControllerSummary | null;        // null = not loaded / not permitted
   brokerConnected: boolean | null;              // backend ↔ MQTT broker
-  valveAlarms: number | null;                   // unacknowledged valve alarms, null = unavailable
   devicesOnline: number | null;
   devicesTotal: number | null;
 }
@@ -100,7 +99,6 @@ export function assessHealth(h: HealthInput): HealthAssessment {
     if (c.stale > 0) { raise('degraded'); reasons.push(`${plural(c.stale, 'controller')} with delayed telemetry`); }
     if (c.awaiting > 0) reasons.push(`${plural(c.awaiting, 'controller')} awaiting first telemetry`);
   }
-  if (h.valveAlarms !== null && h.valveAlarms > 0) { raise('degraded'); reasons.push(`${plural(h.valveAlarms, 'unacknowledged valve alarm')}`); }
   if (h.devicesTotal !== null && h.devicesOnline !== null && h.devicesTotal > 0 && h.devicesOnline < h.devicesTotal) {
     raise('degraded'); reasons.push(`${h.devicesTotal - h.devicesOnline} of ${h.devicesTotal} network devices not online`);
   }

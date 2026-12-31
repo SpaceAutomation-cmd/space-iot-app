@@ -77,17 +77,10 @@ export function RegisterDeviceDialog({ options, onPick, onClose }: {
                 {items.map((o) => (
                   <li key={o.kind}>
                     {o.available ? (
-                      o.flow === 'link' && o.href ? (
-                        <Link href={o.href} data-first-option={o.kind === firstAvailable ? '' : undefined}
-                          className="flex items-center gap-3 rounded-xl px-3 py-2.5 hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                          <OptionText o={o} />
-                        </Link>
-                      ) : (
-                        <button type="button" onClick={() => onPick(o.kind)} data-first-option={o.kind === firstAvailable ? '' : undefined}
-                          className="w-full text-left flex items-center gap-3 rounded-xl px-3 py-2.5 hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                          <OptionText o={o} />
-                        </button>
-                      )
+                      <button type="button" onClick={() => onPick(o.kind)} data-first-option={o.kind === firstAvailable ? '' : undefined}
+                        className="w-full text-left flex items-center gap-3 rounded-xl px-3 py-2.5 hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                        <OptionText o={o} />
+                      </button>
                     ) : (
                       <div className="flex items-center gap-3 rounded-xl px-3 py-2.5 opacity-70" aria-disabled="true">
                         <span className="min-w-0 flex-1">

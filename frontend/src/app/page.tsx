@@ -1021,7 +1021,7 @@ export default function HomePage() {
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                   <div>
                     <div style={{ color: '#e5e7eb', fontWeight: 700, fontSize: 15, fontFamily: 'Rajdhani, sans-serif' }}>SCADA — Valve Control</div>
-                    <div style={{ color: '#6b7280', fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}>Manifold Alpha · Station 4</div>
+                    <div style={{ color: '#6b7280', fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}>Pump House 1 · Station 4</div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <div style={{ padding: '5px 12px', borderRadius: 20, background: `${BRAND}14`, border: `1px solid ${BRAND}30`, color: BRAND4, fontSize: 11, display: 'flex', alignItems: 'center', gap: 6 }}>

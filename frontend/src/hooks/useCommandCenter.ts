@@ -8,7 +8,6 @@
  *   4G controllers + alarms  scada.controllers        useAssetOverview (live via ControllerLiveBridge)
  *   controller activity      scada.controllers        fetchControllerActivity (+ live room events)
  *   Groundwater sites        scada.ground_monitoring  useAssetOverview → useGroundOverview (one socket)
- *   valve manifolds          scada page               fetchManifolds (first MANIFOLD_LIMIT)
  *   network devices          devices page + protocol  fetchNetworkDevices (protocols by module)
  *   legacy ESP32 devices     devices.esp32            fetchDevices (GET /api/devices)
  *   LoRaWAN / TTN            devices.lorawan          GET /api/ttn/applications + …/stats?period=1h
@@ -23,14 +22,12 @@ import { useRole } from '@/hooks/useRole';
 import { useAssetOverview } from '@/hooks/useAssetOverview';
 import { apiFetch } from '@/lib/apiFetch';
 import { API_ENDPOINTS } from '@/lib/config';
-import { fetchManifolds } from '@/store/slices/manifoldSlice';
 import { fetchNetworkDevices } from '@/store/slices/networkDeviceSlice';
 import { fetchDevices } from '@/store/slices/deviceSlice';
 import { fetchControllerActivity } from '@/store/slices/controllerSlice';
 import { fetchHierarchyTree } from '@/store/slices/hierarchySlice';
-import { parseTtnStats, sumTtnStats, type ManifoldInput, type TtnAppInput, type TtnStatsInput } from '@/lib/commandCenter';
+import { parseTtnStats, sumTtnStats, type TtnAppInput, type TtnStatsInput } from '@/lib/commandCenter';
 
-export const MANIFOLD_LIMIT = 100;
 /** Per-application TTN statistics are read for at most this many active applications. */
 export const TTN_STATS_APP_LIMIT = 10;
 export const NETWORK_PROTOCOLS = ['wifi', 'gsm', 'bluetooth', 'lorawan'] as const;
@@ -66,7 +63,6 @@ export function useCommandCenter() {
   const { hasPermission, canAccessModule, role } = useRole();
   const overview = useAssetOverview();   // controllers + alarms + Groundwater, scoped by the hierarchy filter
 
-  const canScada = hasPermission('scada');
   const canControllers = overview.canControllers;
   const canGround = overview.canGround;
   const canTickets = hasPermission('tickets');
@@ -78,7 +74,6 @@ export function useCommandCenter() {
   const canLegacy = canAccessModule('devices.esp32');
   const canTtn = canAccessModule('devices.lorawan');
 
-  const manifoldState = useSelector((s: RootState) => s.manifolds);
   const networkState = useSelector((s: RootState) => s.networkDevices);
   const legacyState = useSelector((s: RootState) => s.devices);
   const activity = useSelector((s: RootState) => s.controllers.activity);
@@ -135,7 +130,6 @@ export function useCommandCenter() {
     // Only the data this user's modules show: the API refuses (403) pages and modules that are off.
     const mark = (k: string) => (p: Promise<unknown>) => p.finally(() => { if (id === run.current) setLoaded((l) => ({ ...l, [k]: true })); });
     await Promise.all([
-      ...(canScada ? [mark('manifolds')(dispatch(fetchManifolds({ limit: MANIFOLD_LIMIT })))] : []),
       ...(canNetwork ? [mark('network')(dispatch(fetchNetworkDevices()))] : []),
       ...(canLegacy ? [mark('legacy')(dispatch(fetchDevices()))] : []),
       ...(canControllers ? [dispatch(fetchControllerActivity()), dispatch(fetchHierarchyTree())] : []),
@@ -145,22 +139,11 @@ export function useCommandCenter() {
     if (id !== run.current) return;
     setLastRefreshed(new Date());
     setRefreshing(false);
-  }, [dispatch, canScada, canNetwork, canLegacy, canControllers, loadTtnState, loadTickets]);
+  }, [dispatch, canNetwork, canLegacy, canControllers, loadTtnState, loadTickets]);
 
   useEffect(() => { void loadAll(); }, [loadAll]);
 
   // ── Shapes the model builders read (null = not loaded / failed) ───────────────
-  const manifolds: ManifoldInput[] | null = useMemo(() => (canScada && loaded.manifolds && !manifoldState.error
-    ? manifoldState.manifolds.map((m) => {
-      const summary = (m as unknown as { controlSummary?: { onCount?: number; activeAlarms?: number } }).controlSummary;
-      return {
-        id: m._id, name: m.name, status: m.status,
-        valvesOn: typeof summary?.onCount === 'number' ? summary.onCount : null,
-        valvesTotal: m.specifications?.valveCount ?? 0,
-        alarms: typeof summary?.activeAlarms === 'number' ? summary.activeAlarms : null,
-      };
-    }) : null), [canScada, loaded.manifolds, manifoldState.error, manifoldState.manifolds]);
-
   // 4G controllers are NetworkDevices too; they are counted (live) by the controller module only.
   const networkDevices = useMemo(() => (canNetwork && loaded.network && !networkState.error
     ? networkState.devices.filter((d) => !(d as unknown as { controller?: { controllerId?: string } }).controller?.controllerId)
@@ -182,12 +165,8 @@ export function useCommandCenter() {
 
   return {
     role,
-    access: { canScada, canControllers, canGround, canTickets, canNetwork, canLegacy, canTtn, networkProtocols, hasPermission },
+    access: { canControllers, canGround, canTickets, canNetwork, canLegacy, canTtn, networkProtocols, hasPermission },
     overview,
-    manifolds: {
-      list: manifolds, capped: manifoldState.manifolds.length >= MANIFOLD_LIMIT,
-      loading: canScada && !loaded.manifolds, error: manifoldState.error ? 'Manifolds could not be loaded' : null,
-    },
     network: { list: networkDevices, loading: canNetwork && !loaded.network, error: networkState.error ? 'Network devices could not be loaded' : null },
     legacy: { list: legacyDevices, loading: canLegacy && !loaded.legacy, error: legacyState.error ? 'Legacy devices could not be loaded' : null },
     ttn,

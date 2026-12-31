@@ -66,8 +66,8 @@ Redux Toolkit is used for global state management with the following slices:
 
 - `authSlice` - User authentication state
 - `deviceSlice` - Device data and status
-- `manifoldSlice` - Manifold systems data
-- `dashboardSlice` - Dashboard stats and analytics
+- `controllerSlice` - 4G controllers, alarms and activity
+- `consoleSlice` - Console dashboards
 
 ### Backend (Express.js)
 
@@ -79,19 +79,16 @@ The backend provides a REST API and real-time WebSocket connections.
 backend/src/
 ├── controllers/          # Request handlers
 │   ├── authController.ts
-│   ├── deviceController.ts
-│   └── manifoldController.ts
+│   └── deviceController.ts
 ├── middleware/           # Express middleware
 │   ├── auth.ts          # JWT verification
 │   └── deviceAuth.ts    # Device authentication
 ├── models/              # Mongoose schemas
 │   ├── User.ts
-│   ├── Device.ts
-│   └── Manifold.ts
+│   └── Device.ts
 ├── routes/              # Route definitions
 │   ├── authRoutes.ts
-│   ├── deviceRoutes.ts
-│   └── manifoldRoutes.ts
+│   └── deviceRoutes.ts
 └── server.ts            # Application entry
 ```
 
@@ -103,7 +100,6 @@ backend/src/
 |------------|---------|
 | `users` | User accounts and credentials |
 | `devices` | IoT device configurations |
-| `manifolds` | Irrigation manifold systems |
 | `wificonfigs` | WiFi configuration storage |
 
 **Key Schemas:**
@@ -128,18 +124,6 @@ backend/src/
   settings: Object,
   lastData: { timestamp: Date, value: Number }
 }
-
-// Manifold Schema
-{
-  manifoldId: String (unique),
-  name: String,
-  userId: ObjectId,
-  status: String (Active|Maintenance|Offline|Fault),
-  valves: [{ number, state, flowRate, lastOperation }],
-  specifications: { manufacturer, model, valveCount },
-  installationDetails: { location, installationDate },
-  metadata: { lastSync, totalCycles }
-}
 ```
 
 ## Communication Protocols
@@ -149,7 +133,6 @@ backend/src/
 Used for CRUD operations on resources:
 - User authentication (login, register, profile)
 - Device management (create, read, update, delete)
-- Manifold management
 
 ### WebSocket (Socket.io)
 
@@ -164,7 +147,6 @@ Used for real-time bidirectional communication:
 |-------|-----------|---------|
 | `deviceData` | Server → Client | New sensor data |
 | `deviceStatus` | Server → Client | Device online/offline |
-| `valveUpdate` | Server → Client | Valve state change |
 | `command` | Client → Server | User commands |
 
 ### MQTT

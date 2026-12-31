@@ -3,7 +3,7 @@ import { declareTtlIndex, RETENTION } from '../utils/retention';
 
 /**
  * Relay / setpoint / value command sent to a Wi-Fi (ESP32) device on devices/{_id}/control
- * (audit H-02). Same lifecycle as ValveCommand:
+ * (audit H-02). Lifecycle:
  *   PENDING → SENT (broker accepted the publish) → ACKNOWLEDGED | FAILED (device ACK on
  *   devices/{_id}/ack) | EXPIRED (no ACK before expiresAt). A publish error → FAILED.
  * Documents are removed DEVICE_COMMAND_RETENTION_DAYS (default 30, 0 = keep) after creation (utils/retention.ts).

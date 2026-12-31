@@ -5,9 +5,6 @@
  *   - the alarm-code registry (only sources whose data exists today — see docs/alarm audit)
  *   - deterministic, collision-free fingerprints for deduplication
  *   - the alarm lifecycle reducer (ISA-18.2-style: condition state × acknowledgement state)
- *
- * Existing valve alarms (Valve.alarms, severities INFO/WARNING/CRITICAL) are NOT changed by this
- * module; `fromLegacyValveSeverity` only maps them for display/reading.
  */
 import mongoose from 'mongoose';
 
@@ -15,7 +12,7 @@ import mongoose from 'mongoose';
 
 /**
  * WARNING (Phase 2A) sits below LOW: an advisory condition that is still an alarm (it can be
- * acknowledged), unlike INFO. Legacy valve WARNING keeps mapping to MEDIUM (fromLegacyValveSeverity).
+ * acknowledged), unlike INFO.
  */
 export const ALARM_SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'WARNING', 'INFO'] as const;
 export type AlarmSeverity = (typeof ALARM_SEVERITIES)[number];
@@ -33,17 +30,9 @@ export const compareSeverityDesc = (a: AlarmSeverity, b: AlarmSeverity): number 
 
 export const maxSeverity = (a: AlarmSeverity, b: AlarmSeverity): AlarmSeverity => (SEVERITY_RANK[a] >= SEVERITY_RANK[b] ? a : b);
 
-/** Read-only mapping of existing valve alarm severities (never written back in Phase 1A). */
-export type LegacyValveSeverity = 'INFO' | 'WARNING' | 'CRITICAL';
-export function fromLegacyValveSeverity(s: LegacyValveSeverity): AlarmSeverity {
-  if (s === 'CRITICAL') return 'CRITICAL';
-  if (s === 'WARNING') return 'MEDIUM';
-  return 'INFO';
-}
-
 // ─── Sources and codes ───────────────────────────────────────────────────────
 
-export const ALARM_SOURCE_TYPES = ['controller', 'valve', 'manifold', 'device'] as const;
+export const ALARM_SOURCE_TYPES = ['controller', 'device'] as const;
 export type AlarmSourceType = (typeof ALARM_SOURCE_TYPES)[number];
 
 export type AlarmCategory = 'communication' | 'telemetry' | 'security' | 'command' | 'equipment' | 'process';
@@ -89,12 +78,7 @@ export const ALARM_CODES = Object.freeze({
   CONTROLLER_AI_LOW: { sourceType: 'controller', category: 'process', kind: 'condition', defaultSeverity: 'MEDIUM', description: 'Analog input at or below its Low limit' },
   CONTROLLER_AI_LOW_LOW: { sourceType: 'controller', category: 'process', kind: 'condition', defaultSeverity: 'CRITICAL', description: 'Analog input at or below its Low-Low limit' },
   CONTROLLER_DI_ALARM: { sourceType: 'controller', category: 'process', kind: 'condition', defaultSeverity: 'HIGH', description: 'Digital input in its configured alarm state' },
-  // Valves (existing STATUS rule; ValveCommand terminal states)
-  VALVE_FAULT: { sourceType: 'valve', category: 'equipment', kind: 'condition', defaultSeverity: 'HIGH', description: 'Valve reports FAULT status' },
-  VALVE_UNEXPECTED_OFF: { sourceType: 'valve', category: 'equipment', kind: 'condition', defaultSeverity: 'MEDIUM', description: 'Valve reports OFF while its alarm rule expects otherwise' },
-  VALVE_COMMAND_FAILED: { sourceType: 'valve', category: 'command', kind: 'event', defaultSeverity: 'MEDIUM', description: 'Valve command failed or expired without acknowledgement' },
-  // Manifold / legacy device communication
-  MANIFOLD_OFFLINE: { sourceType: 'manifold', category: 'communication', kind: 'condition', defaultSeverity: 'MEDIUM', description: 'Manifold reported offline' },
+  // Legacy device communication
   DEVICE_OFFLINE: { sourceType: 'device', category: 'communication', kind: 'condition', defaultSeverity: 'LOW', description: 'Legacy device silent beyond the heartbeat timeout' },
 } as const satisfies Record<string, AlarmCodeDefinition>);
 

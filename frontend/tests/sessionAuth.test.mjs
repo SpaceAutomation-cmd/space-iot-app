@@ -151,7 +151,7 @@ describe('P1-1 — apiFetch', () => {
     const off = api.onAccessTokenChange((t) => seen.push(t));
     const { events } = appStore();
     try {
-      const results = await Promise.all([E.TICKETS, E.DEVICES, E.MANIFOLDS, E.TICKET_STATS].map((u) => api.apiFetch(u, { headers: { 'Content-Type': 'application/json' } })));
+      const results = await Promise.all([E.TICKETS, E.DEVICES, E.NETWORK_DEVICES, E.TICKET_STATS].map((u) => api.apiFetch(u, { headers: { 'Content-Type': 'application/json' } })));
       assert.deepEqual(results.map((r) => r.status), [200, 200, 200, 200]);
       for (const r of results) assert.equal((await r.json()).usedToken, 'access-2');
     } finally { off(); }
@@ -435,8 +435,8 @@ describe('P2-7 — AuthGuard protected routes', () => {
     for (const p of ['/console', '/console/abc123', '/console?tab=widgets']) assert.ok(isProtected(p), p);
   });
 
-  test('the existing protected routes are unchanged and public pages stay public', () => {
-    for (const r of ['/dashboard', '/devices', '/manifolds', '/device', '/ttn', '/scada', '/oms', '/reports', '/sld', '/command-area-map', '/admin', '/tickets', '/documents', '/settings', '/onboarding']) {
+  test('every app route is protected and public pages stay public', () => {
+    for (const r of ['/dashboard', '/devices', '/device', '/ttn', '/scada', '/reports', '/sld', '/command-area-map', '/admin', '/tickets', '/documents', '/settings', '/onboarding']) {
       assert.ok(routes.includes(r), r);
     }
     for (const p of ['/', '/login', '/register', '/verify-otp', '/forgot-password', '/documentation']) assert.ok(!isProtected(p), p);

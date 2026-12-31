@@ -5,7 +5,7 @@
  *
  * Status banner (explainable platform health + broker / live-link chips) → headline KPIs → Device Activity trend
  * (fleet counts sampled live) and Online vs Offline breakdown → one card per module the user may see
- * (Groundwater, 4G Controllers, Valve Manifolds, Legacy Devices, Network Devices, LoRaWAN / TTN) →
+ * (Groundwater, 4G Controllers, Legacy Devices, Network Devices, LoRaWAN / TTN) →
  * Live Monitoring table and Device Locations map → what needs attention, controller alarms, recent
  * activity (controller events and command ACKs, Groundwater transitions) and tickets.
  *
@@ -18,7 +18,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
-import { BellRing, Boxes, Cpu, Droplets, Gauge, Network, Radio, RefreshCw, Ticket, WifiOff, Workflow } from 'lucide-react';
+import { BellRing, Boxes, Cpu, Droplets, Gauge, Network, Radio, RefreshCw, Ticket, WifiOff } from 'lucide-react';
 import type { AppDispatch, RootState } from '@/store/store';
 import { fetchControllerAlarms } from '@/store/slices/controllerSlice';
 import { useCommandCenter } from '@/hooks/useCommandCenter';
@@ -28,7 +28,7 @@ import type { AssetHealth } from '@/lib/assetOverview';
 import type { ActivityItem } from '@/lib/dashboard';
 import {
   TREND_BUCKET_MS, appendTrendSample, assessPlatform, attentionItems, controllerSummary, groundActivity, groundSummary, groundTransitions,
-  legacySummary, liveRows, lorawanSummary, manifoldSummary, networkSummary, platformTotals, serviceStatuses, statusBreakdown,
+  legacySummary, liveRows, lorawanSummary, networkSummary, platformTotals, serviceStatuses, statusBreakdown,
   trendSeriesKey, type ModuleKey, type ModuleSummary, type TrendSample,
 } from '@/lib/commandCenter';
 import { browserSessionStorage, trendStore } from '@/lib/commandCenterTrendStore';
@@ -42,7 +42,7 @@ import { TicketsPanel } from './DashboardPanels';
 import { ActivityTrendPanel, DeviceLocationsPanel, LiveMonitoringPanel, StatusBreakdownPanel } from './CommandCenterWidgets';
 
 const MODULE_ICONS: Record<ModuleKey, typeof Cpu> = {
-  ground: Droplets, controllers: Cpu, manifolds: Workflow, legacy: Boxes, network: Network, lorawan: Radio,
+  ground: Droplets, controllers: Cpu, legacy: Boxes, network: Network, lorawan: Radio,
 };
 const ACTIVITY_MAX = 30;
 
@@ -98,7 +98,6 @@ export function CommandCenter() {
         brokerConnected: overview.entryCount > 0 ? overview.brokerConnected : null,
       }));
     }
-    if (access.canScada) out.push(manifoldSummary({ manifolds: cc.manifolds.list, capped: cc.manifolds.capped, loading: cc.manifolds.loading, error: cc.manifolds.error }));
     if (access.canLegacy) out.push(legacySummary({ devices: cc.legacy.list, loading: cc.legacy.loading, error: cc.legacy.error }));
     if (access.canNetwork) out.push(networkSummary({ devices: cc.network.list, protocols: access.networkProtocols, loading: cc.network.loading, error: cc.network.error }));
     if (access.canTtn) {
@@ -108,7 +107,7 @@ export function CommandCenter() {
       }));
     }
     return out;
-  }, [access, overview, alarmsKnown, unacked.length, criticalAlarms, cc.manifolds, cc.legacy, cc.network, cc.ttn]);
+  }, [access, overview, alarmsKnown, unacked.length, criticalAlarms, cc.legacy, cc.network, cc.ttn]);
 
   const health = useMemo(() => assessPlatform(modules, services), [modules, services]);
   const totals = useMemo(() => platformTotals(modules), [modules]);
@@ -116,8 +115,8 @@ export function CommandCenter() {
     controllers: access.canControllers ? overview.controllers : null,
     unackedAlarms: alarmsKnown ? unacked.length : null, criticalAlarms: alarmsKnown ? criticalAlarms : null,
     grounds: access.canGround ? overview.grounds : null,
-    manifolds: cc.manifolds.list, modules, services,
-  }), [access.canControllers, access.canGround, overview.controllers, overview.grounds, alarmsKnown, unacked.length, criticalAlarms, cc.manifolds.list, modules, services]);
+    modules, services,
+  }), [access.canControllers, access.canGround, overview.controllers, overview.grounds, alarmsKnown, unacked.length, criticalAlarms, modules, services]);
 
   // ── Groundwater transitions → activity (baseline first, then real changes only) ──
   const groundPrev = useRef(new Map<string, AssetHealth>());
@@ -151,8 +150,7 @@ export function CommandCenter() {
   const live_ = useMemo(() => liveRows({
     controllers: access.canControllers ? overview.controllers : null,
     grounds: access.canGround ? overview.grounds : null,
-    manifolds: access.canScada ? cc.manifolds.list : null,
-  }), [access.canControllers, access.canGround, access.canScada, overview.controllers, overview.grounds, cc.manifolds.list]);
+  }), [access.canControllers, access.canGround, overview.controllers, overview.grounds]);
 
   // ── Device Activity trend: real fleet counts sampled once a minute (+ on change within the minute) ──
   const userId = user?._id ?? null;
@@ -252,7 +250,7 @@ export function CommandCenter() {
         <h2 id="cc-modules" className="text-sm font-semibold text-foreground">Modules</h2>
         {modules.length === 0 ? (
           <p className="rounded-2xl border border-dashed border-border bg-card p-6 text-sm text-muted-foreground text-center">
-            No monitoring modules are enabled for your account. Ask an administrator to grant Ground Monitoring, 4G Controllers, SCADA or Devices access.
+            No monitoring modules are enabled for your account. Ask an administrator to grant Ground Monitoring, 4G Controllers or Devices access.
           </p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-4">
@@ -261,16 +259,14 @@ export function CommandCenter() {
         )}
       </section>
 
-      {(access.canControllers || access.canGround || access.canScada) && (
+      {(access.canControllers || access.canGround) && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div className={`min-w-0 ${access.canControllers || access.canGround ? 'lg:col-span-2' : 'lg:col-span-3'}`}>
+          <div className="min-w-0 lg:col-span-2">
             <LiveMonitoringPanel rows={live_.rows} total={live_.total} now={now} loading={!allSettled} />
           </div>
-          {(access.canControllers || access.canGround) && (
-            <DeviceLocationsPanel tree={overview.tree} controllers={access.canControllers ? overview.controllers : []}
-              grounds={access.canGround ? overview.grounds : []} canOpenMap={hasPermission('scada')}
-              loading={(access.canControllers && !overview.controllersLoaded) || (access.canGround && !overview.groundLoaded)} />
-          )}
+          <DeviceLocationsPanel tree={overview.tree} controllers={access.canControllers ? overview.controllers : []}
+            grounds={access.canGround ? overview.grounds : []} canOpenMap={hasPermission('scada')}
+            loading={(access.canControllers && !overview.controllersLoaded) || (access.canGround && !overview.groundLoaded)} />
         </div>
       )}
 

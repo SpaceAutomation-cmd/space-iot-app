@@ -77,8 +77,8 @@ export const requireActive = (req: Request, res: Response, next: NextFunction) =
 
 /**
  * Require a CONTROL role (super_admin, admin, engineer, supervisor, ews, ows) for actions that
- * operate or reconfigure field equipment: valve / relay commands, valve mode, timers, alarm
- * settings, schedules and LoRaWAN downlinks. Same roles as the 4G controller command routes
+ * operate or reconfigure field equipment: relay commands, alarm settings
+ * and LoRaWAN downlinks. Same roles as the 4G controller command routes
  * (middleware/controllerAccess.ts). operator / viewer → 403, and the refusal is audited.
  * Runs after `auth`; ownership is still checked by each handler.
  */
