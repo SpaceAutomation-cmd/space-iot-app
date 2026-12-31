@@ -78,7 +78,7 @@ Server running on port 5000
 ## Step 5 — Expected Serial Monitor Output (115200 baud)
 
 ```
-=== SpaceIoT SCADA Device v2.1.0 ===
+=== SpaceIoT SCADA Device v2.2.0 ===
 [WiFi] Connecting to YOUR_HOTSPOT...
 [WiFi] Connected: 192.168.137.xxx
 [REG] Registering with backend...
@@ -101,7 +101,7 @@ http://localhost:4000/devices/PASTE_DEVICE_ID_HERE
 
 ## Reset ESP32 (clear stored WiFi/device creds)
 
-Hold GPIO 13 HIGH for 3 seconds → device wipes NVS and restarts.
+Hold GPIO 13 HIGH for 10 seconds → device wipes NVS and restarts. (3 seconds and release only opens the setup network; the details are kept.)
 
 Or add this temporarily at the top of `setup()` and re-flash:
 ```cpp

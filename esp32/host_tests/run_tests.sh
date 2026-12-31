@@ -31,3 +31,7 @@ $CXX $FLAGS -DARDUINO -I"$HERE/stubs" -I"$HERE/.." "$HERE/arduino_smoke.cpp" -o 
 "$OUT/spaceiot_esp32_arduino_smoke"
 $CXX -std=c++11 -Wall -Wextra -Werror -Wno-cpp -DARDUINO -DSPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY=1 -I"$HERE/stubs" -I"$HERE/.." "$HERE/arduino_smoke.cpp" -o "$OUT/spaceiot_esp32_arduino_smoke_dev"
 "$OUT/spaceiot_esp32_arduino_smoke_dev"
+
+echo "== output safety (spaceiot_device_safety.h)"
+$CXX $FLAGS "$HERE/safety_test.cpp" -o "$OUT/spaceiot_esp32_safety"
+"$OUT/spaceiot_esp32_safety"

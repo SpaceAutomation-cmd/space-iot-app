@@ -12,6 +12,7 @@ Arduino sketches for SpaceIoT ESP32 devices.
 | `esp32_wifi_device.ino` | Device with a local web UI |
 | `manifold_controller.ino` | Valve manifold controller |
 | `spaceiot_secure_transport.h` | Shared TLS / setup-AP password policy. Keep it next to the sketch |
+| `spaceiot_device_safety.h` | Shared output fail-safe, watchdog and pin checks. Keep it next to `scada_device.ino`, `manifold_controller.ino` and `esp32_wifi_device.ino` |
 
 ## Requirements
 
@@ -53,6 +54,25 @@ Transport security (`spaceiot_secure_transport.h`):
   - It uses `SPACEIOT_AP_PASSWORD` if you set one.
   - Otherwise each unit generates a random 12-character password on first boot and keeps it in NVS. It is printed on the serial console at every boot; put it on the unit label.
 
+## Behaviour on power-up and link loss
+
+None of this has a bench record yet. Test every unit with LEDs before connecting equipment.
+
+**`scada_device.ino`**
+- Relays are OFF at power-up. After 300 seconds without the server (`SPACEIOT_FAILSAFE_AFTER_S` in `device_secrets.h`), all relays go OFF and the setpoint goes to 0. They stay off until a new command arrives. Broken links are noticed with a delay, so allow up to about 3 minutes more.
+- Saved Wi-Fi details survive any outage, and the unit keeps retrying.
+- The setup network opens only when no details are saved, when new details have never worked, or with the reset button. With details saved it closes after 10 minutes and the unit restarts.
+- Reset button (GPIO 13 to 3.3 V): hold 3 seconds and release to open the setup network. Hold 10 seconds to erase the Wi-Fi and device details.
+
+**`esp32_wifi_device.ino`**
+- All six outputs are OFF at power-up. Only the `activatePins` command turns them on, for 20 seconds.
+- The local page asks for a login: user `admin`, password = this unit's own password from the serial console (`SPACEIOT_AP_PASSWORD` if set).
+
+**`manifold_controller.ino`**
+- Reads its manifold code and valve pins every minute from `GET /api/manifolds/device-config`, so the backend must have that route.
+- A changed pin map is applied only while every valve is OFF, and it is remembered across restarts. Maps with repeated, input-only or reserved pins are refused.
+- **Before flashing, compare the wiring of each manifold with the pins shown in the web application.** The unit uses the pins from the web application. If they differ, the wrong valve moves.
+
 ## Upload
 
 1. Select board: Tools > Board > ESP32 Dev Module
@@ -62,7 +82,7 @@ Transport security (`spaceiot_secure_transport.h`):
 
 ## Host tests
 
-The transport policy and the sketches' authentication code have host tests (g++, no board needed):
+The transport policy, the output safety code and the sketches' authentication code have host tests (g++, no board needed):
 
 ```bash
 sh esp32/host_tests/run_tests.sh

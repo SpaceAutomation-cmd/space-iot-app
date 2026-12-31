@@ -1,17 +1,22 @@
 /**
- * SpaceIoT SCADA Device Firmware v2.1.0
+ * SpaceIoT SCADA Device Firmware v2.2.0
  *
  * Hardware:
  *   - 8 relay outputs  : GPIO 5, 18, 19, 21, 22, 23, 26, 4
  *   - 7 digital inputs : GPIO 32, 33, 35, 36, 39, 27, 14
  *   - Pressure sensor  : ADC pin 34 (0–10 bar, 12-bit)
  *   - DAC setpoint     : GPIO 25  (0–10 bar output)
- *   - Reset button     : GPIO 13 (hold HIGH 3s → clear WiFi creds)
+ *   - Reset button     : GPIO 13 to 3.3 V. Hold 3 s, release → setup network (details are kept).
+ *                        Hold 10 s → erase Wi-Fi and device details
  *
  * Boot flow:
  *   1. Load stored WiFi creds + deviceId + apiKey from NVS
  *   2. No creds → AP mode (SpaceIoT_Setup) + config portal
- *   3. Creds exist → connect WiFi → register with backend → MQTT
+ *   3. Creds exist → connect WiFi → register with backend → MQTT. Keeps retrying for ever;
+ *      saved Wi-Fi details are never erased because of an outage (F-03)
+ *
+ * Fail-safe: all relays OFF and setpoint 0 after SPACEIOT_FAILSAFE_AFTER_S (300 s) without the
+ * server. They stay off until a new command arrives.
  *
  * Libraries (install via Arduino Library Manager):
  *   - PubSubClient  by Nick O'Leary
@@ -29,7 +34,7 @@
 
 // ─── Configuration ────────────────────────────────────────────────────────────
 
-#define FIRMWARE_VERSION   "2.1.0"
+#define FIRMWARE_VERSION   "2.2.0"
 #define AP_SSID            "SpaceIoT_Setup"
 // Setup-AP password: per device (spaceiot_secure_transport.h), never a committed constant (M-09).
 #define AP_IP              "192.168.10.1"
@@ -50,10 +55,13 @@
 #  endif
 #endif
 #include "spaceiot_secure_transport.h"
+#include "spaceiot_device_safety.h"   // fail-safe, watchdog, reset button (F-03)
 
 #define UPLINK_INTERVAL_MS 5000     // sensor publish every 5s
 #define HEARTBEAT_MS       10000    // online ping every 10s
-#define WIFI_RETRY_COUNT   20       // × 500ms = 10s max
+#define SETUP_PORTAL_MS    600000   // setup network closes after 10 min when Wi-Fi details are saved
+#define WIFI_FIRST_TRY_MS  60000    // new details that have never worked: reopen the setup network after this
+#define REGISTER_RETRY_MS  60000    // first pause between registration attempts, doubled up to 10 min
 #define MQTT_BACKOFF_MAX   30000    // max reconnect backoff
 
 // ─── Pin map ──────────────────────────────────────────────────────────────────
@@ -83,6 +91,7 @@ String mqttPass       = "";
 String pairCode       = "";   // 6-char owner code entered in portal
 
 bool   apModeActive   = false;   // true whenever AP portal is running
+unsigned long apStartedAt = 0;
 bool   relayState[8]  = {false};
 bool   inputState[7]  = {false};
 float  pressureBar    = 0.0;
@@ -92,8 +101,10 @@ unsigned long lastUplink    = 0;
 unsigned long lastHeartbeat = 0;
 unsigned long mqttBackoff   = 1000;
 unsigned long lastMqttTry   = 0;
-unsigned long resetHoldStart = 0;
-bool          resetHolding   = false;
+unsigned long lastRegisterTry = 0;
+unsigned long registerBackoff = REGISTER_RETRY_MS;
+spaceiot::ResetButton     resetButton;
+spaceiot::OfflineFailsafe failsafe(SPACEIOT_FAILSAFE_AFTER_S * 1000UL);
 
 // ─── MQTT topics (set after registration) ────────────────────────────────────
 
@@ -239,6 +250,7 @@ void handlePortalSave() {
   prefs.begin("wifi", false);
   prefs.putString("ssid", ssid);
   prefs.putString("pass", pass);
+  prefs.remove("ok");   // not proven yet
   prefs.end();
 
   prefs.begin("config", false);
@@ -253,6 +265,7 @@ void handlePortalSave() {
 
 void startAPMode() {
   apModeActive = true;
+  apStartedAt = millis();
   Serial.println("[AP] Starting config portal...");
   WiFi.mode(WIFI_AP);
   WiFi.softAPConfig(
@@ -303,6 +316,7 @@ bool registerWithBackend() {
   HTTPClient http;
   WiFiClientSecure secureClient;
   secureClient.setCACert(SPACEIOT_ROOT_CA);  // FW-02: verify the backend certificate
+  secureClient.setHandshakeTimeout(30);      // seconds; well inside the watchdog time
 
   // M-09: the registration reply carries the device API key, so never over plain HTTP.
   if (!spaceiot::urlAllowed(backendUrl.c_str())) {
@@ -471,6 +485,7 @@ void onMqttMessage(char* topic, byte* payload, unsigned int len) {
       prefs.begin("wifi", false);
       prefs.putString("ssid", newSsid);
       prefs.putString("pass", newPass);
+      prefs.remove("ok");   // not proven yet
       prefs.end();
       Serial.println("[CTRL] WiFi credentials updated — restarting");
       delay(500);
@@ -501,6 +516,7 @@ bool connectMQTT() {
 
   Serial.println("[MQTT] Connecting...");
   wifiClientSecure.setCACert(SPACEIOT_ROOT_CA);   // FW-02: verify the broker certificate
+  wifiClientSecure.setHandshakeTimeout(30);       // seconds; well inside the watchdog time
   mqttClient.setServer(mqttHost.c_str(), MQTT_PORT);
   mqttClient.setCallback(onMqttMessage);
   mqttClient.setKeepAlive(60);
@@ -588,42 +604,40 @@ void readSensors() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 bool wifiConnected    = false;
-int  wifiFailCount    = 0;
+bool wifiProven       = false;   // the saved details have connected at least once (NVS "ok")
 unsigned long lastReconnectAttempt = 0;
-#define WIFI_RECONNECT_INTERVAL 10000   // try every 10s
-#define WIFI_FAIL_LIMIT         18      // 18 × 10s = 3 min → fall back to AP mode
+#define WIFI_RECONNECT_INTERVAL 20000   // try every 20s, for as long as it takes
 
 void checkWiFi() {
   if (WiFi.status() == WL_CONNECTED) {
     if (!wifiConnected) {
       wifiConnected = true;
-      wifiFailCount = 0;
-      Serial.print("[WiFi] Reconnected: ");
+      Serial.print("[WiFi] Connected: ");
       Serial.println(WiFi.localIP());
+      if (!wifiProven) {
+        wifiProven = true;
+        prefs.begin("wifi", false);
+        prefs.putBool("ok", true);
+        prefs.end();
+      }
     }
     return;
   }
 
   wifiConnected = false;
   unsigned long now = millis();
-  if (now - lastReconnectAttempt < WIFI_RECONNECT_INTERVAL) return;
-  lastReconnectAttempt = now;
-
-  wifiFailCount++;
-  Serial.printf("[WiFi] Lost connection (attempt %d/%d) — reconnecting to %s...\n",
-                wifiFailCount, WIFI_FAIL_LIMIT, storedSSID.c_str());
-
-  if (wifiFailCount >= WIFI_FAIL_LIMIT) {
-    Serial.println("[WiFi] Too many failures — falling back to AP mode so you can reconfigure");
-    Serial.println("[WiFi] TIP: Make sure hotspot is set to 2.4GHz (ESP32 does not support 5GHz)");
-    // Clear only WiFi creds so user can re-enter via portal (keep deviceId/apiKey)
-    prefs.begin("wifi", false);
-    prefs.clear();
-    prefs.end();
-    storedSSID = "";
+  // Only details that never worked (a mistyped password) reopen the setup network. It closes again
+  // after SETUP_PORTAL_MS and the unit retries, so an outage at this moment is not a dead end.
+  if (!wifiProven && now >= WIFI_FIRST_TRY_MS) {
+    Serial.println("[WiFi] These details have never worked: opening the setup network (2.4 GHz networks only)");
     startAPMode();
     return;
   }
+  if (now - lastReconnectAttempt < WIFI_RECONNECT_INTERVAL) return;
+  lastReconnectAttempt = now;
+
+  // The details stay saved: a router outage must not need a site visit (F-03).
+  Serial.printf("[WiFi] Not connected, trying %s again\n", storedSSID.c_str());
 
   // Full reconnect (more reliable than WiFi.reconnect() on some networks)
   WiFi.disconnect();
@@ -632,24 +646,41 @@ void checkWiFi() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// SECTION 6 — Reset button handler
+// SECTION 6 — Reset button and output fail-safe
 // ─────────────────────────────────────────────────────────────────────────────
 
 void checkReset() {
-  if (digitalRead(RESET_PIN) == HIGH) {
-    if (!resetHolding) {
-      resetHolding   = true;
-      resetHoldStart = millis();
-    } else if (millis() - resetHoldStart > 3000) {
+  switch (resetButton.update(digitalRead(RESET_PIN) == HIGH, millis())) {
+    case spaceiot::BUTTON_SETUP:
+      if (apModeActive) break;
+      Serial.println("[RESET] Opening the setup network (saved details are kept)");
+      if (mqttClient.connected()) mqttClient.publish(topicOnline, "false", true);
+      mqttClient.disconnect();
+      wifiConnected = false;
+      startAPMode();
+      break;
+    case spaceiot::BUTTON_ERASE:
       Serial.println("[RESET] Clearing credentials...");
       prefs.begin("wifi",   false); prefs.clear(); prefs.end();
       prefs.begin("device", false); prefs.clear(); prefs.end();
       delay(500);
       ESP.restart();
-    }
-  } else {
-    resetHolding = false;
+      break;
+    case spaceiot::BUTTON_NONE:
+      break;
   }
+}
+
+/** All relays OFF and setpoint 0 after SPACEIOT_FAILSAFE_AFTER_S without the server. */
+void checkFailsafe() {
+  if (!failsafe.update(!apModeActive && wifiConnected && mqttClient.connected(), millis())) return;
+  Serial.println("[SAFE] No server connection: relays OFF, setpoint 0");
+  for (int i = 0; i < 8; i++) {
+    relayState[i] = false;
+    digitalWrite(RELAY_PINS[i], LOW);
+  }
+  setPoint = 0.0;
+  dacWrite(DAC_PIN, 0);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -657,26 +688,26 @@ void checkReset() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 void setup() {
+  // Relay outputs OFF first
+  for (int i = 0; i < 8; i++) spaceiot::beginOutput(RELAY_PINS[i], LOW);
   Serial.begin(115200);
   delay(500);
   Serial.println("\n=== SpaceIoT SCADA Device v" FIRMWARE_VERSION " ===");
 
-  // Relay outputs (default OFF)
-  for (int i = 0; i < 8; i++) {
-    pinMode(RELAY_PINS[i], OUTPUT);
-    digitalWrite(RELAY_PINS[i], LOW);
-  }
   // Digital inputs
   for (int i = 0; i < 7; i++) {
     pinMode(INPUT_PINS[i], INPUT);
   }
-  // Reset button
-  pinMode(RESET_PIN, INPUT);
+  // Reset button: pulled down, so an unconnected pin never reads as pressed (F-15)
+  pinMode(RESET_PIN, INPUT_PULLDOWN);
+
+  spaceiot::beginWatchdog();
 
   // Load stored credentials
   prefs.begin("wifi", true);
   storedSSID = prefs.getString("ssid", "");
   storedPass = prefs.getString("pass", "");
+  wifiProven = prefs.getBool("ok", false);
   prefs.end();
 
   // Load config-portal settings first (lower priority)
@@ -712,41 +743,8 @@ void setup() {
   WiFi.setAutoReconnect(true);   // reconnect automatically on drop
   WiFi.begin(storedSSID.c_str(), storedPass.c_str());
 
-  int attempts = 0;
-  while (WiFi.status() != WL_CONNECTED && attempts < WIFI_RETRY_COUNT) {
-    delay(500);
-    Serial.print(".");
-    attempts++;
-  }
-  Serial.println();
-
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[WiFi] Failed — starting AP mode");
-    startAPMode();
-    return;
-  }
-
-  wifiConnected = true;
-  Serial.print("[WiFi] Connected: ");
-  Serial.println(WiFi.localIP());
-
-  // Auto-register with backend if no deviceId stored
-  if (deviceId.length() == 0 || apiKey.length() == 0) {
-    int retries = 3;
-    while (retries-- > 0 && !registerWithBackend()) {
-      Serial.println("[REG] Retrying in 3s...");
-      delay(3000);
-    }
-    if (deviceId.length() == 0) {
-      Serial.println("[REG] Registration failed — running without backend");
-    }
-  }
-
-  // Build MQTT topics and connect
-  if (deviceId.length() > 0) {
-    buildTopics();
-    connectMQTT();
-  }
+  lastReconnectAttempt = millis();
+  // loop() waits for the connection, registers and connects MQTT.
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -754,18 +752,35 @@ void setup() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 void loop() {
-  // AP mode: serve config portal (triggered by missing creds OR failed WiFi)
+  spaceiot::feedWatchdog();
+  checkReset();
+  checkFailsafe();
+
+  // AP mode: serve config portal (no saved Wi-Fi details, or opened with the reset button)
   if (apModeActive) {
     dnsServer.processNextRequest();
     apServer.handleClient();
+    if (storedSSID.length() > 0 && millis() - apStartedAt >= SETUP_PORTAL_MS) {
+      Serial.println("[AP] Setup network closed, going back to the saved Wi-Fi");
+      delay(200);
+      ESP.restart();
+    }
     return;
   }
 
-  checkReset();
   readSensors();
   checkWiFi();
 
+  // Register with the backend once (first boot), then keep the stored identity
+  if (wifiConnected && (deviceId.length() == 0 || apiKey.length() == 0) &&
+      (lastRegisterTry == 0 || millis() - lastRegisterTry >= registerBackoff)) {
+    if (registerWithBackend()) buildTopics();
+    else if (lastRegisterTry != 0) registerBackoff = min(registerBackoff * 2, 600000UL);
+    lastRegisterTry = millis();
+  }
+
   if (wifiConnected && deviceId.length() > 0) {
+    if (topicData[0] == '\0') buildTopics();
     connectMQTT();         // reconnects if disconnected (with backoff)
     mqttClient.loop();     // process incoming control messages
 

@@ -5,13 +5,14 @@
  * - Web-based Wi-Fi configuration (scan and select networks)
  * - Credentials saved to NVS (persistent storage)
  * - Boot button hold (2 sec) to reset Wi-Fi credentials
- * - 6 GPIO pins HIGH for 20 seconds on startup
+ * - 6 GPIO outputs, OFF at startup; the activatePins command turns them on for 20 seconds
  * - MQTT communication for IoT platform
  * - DHT22 sensor support
  *
  * USAGE:
  * 1. On first boot, connects to default Wi-Fi
- * 2. Open browser to ESP32's IP address to change Wi-Fi
+ * 2. Open browser to ESP32's IP address to change Wi-Fi. Login: user "admin", password = this
+ *    unit's own password, printed on the serial console at boot (SPACEIOT_AP_PASSWORD if set)
  * 3. Hold BOOT button for 2 seconds to reset to default credentials
  */
 
@@ -22,7 +23,6 @@
 #include <ArduinoJson.h>
 #include <PubSubClient.h>
 #include <DHT.h>
-#include <esp_task_wdt.h>  // Watchdog timer for auto-recovery
 
 // ============================================================
 // ===== DEFAULT WIFI CONFIGURATION =====
@@ -63,6 +63,7 @@ const char* MQTT_USER = SPACEIOT_DEVICE_ID;
 const char* MQTT_PASSWORD = SPACEIOT_DEVICE_API_KEY;
 
 #include "spaceiot_secure_transport.h"   // MQTT over TLS with the certificate verified (M-09)
+#include "spaceiot_device_safety.h"      // watchdog, outputs OFF at boot (F-05)
 // Backend and broker (M-09): HTTPS and MQTT over TLS with the certificate verified
 // (spaceiot_secure_transport.h). Override in device_secrets.h; the broker host must be a DNS
 // name its certificate covers. Plain 1883 / http:// only with SPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY.
@@ -109,6 +110,7 @@ String currentPassword = "";
 
 // Timing variables
 unsigned long lastMqttMsg = 0;
+unsigned long lastMqttTry = 0;
 unsigned long lastHeartbeat = 0;
 unsigned long lastWiFiScan = 0;
 unsigned long pinsStartTime = 0;
@@ -116,6 +118,7 @@ unsigned long buttonPressStart = 0;
 
 const long MQTT_INTERVAL = 5000;
 const long HEARTBEAT_INTERVAL = 15000;
+const unsigned long MQTT_RETRY_INTERVAL = 5000;
 const long WIFI_SCAN_INTERVAL = 10000;
 
 // State variables
@@ -171,7 +174,17 @@ void onWebSocketEvent(AsyncWebSocket *server, AsyncWebSocketClient *client,
   }
 }
 
+// Local pages change the Wi-Fi network, so they need this unit's own password (F-05). /ws stays
+// open: it only lists nearby network names, and some browsers send no login with a WebSocket.
+String webPassword;
+bool requireLogin(AsyncWebServerRequest *request) {
+  if (request->authenticate("admin", webPassword.c_str())) return true;
+  request->requestAuthentication();
+  return false;
+}
+
 void handleRoot(AsyncWebServerRequest *request) {
+  if (!requireLogin(request)) return;
   String html = R"rawliteral(
 <!DOCTYPE html>
 <html>
@@ -327,6 +340,7 @@ void handleRoot(AsyncWebServerRequest *request) {
 }
 
 void handleConnect(AsyncWebServerRequest *request) {
+  if (!requireLogin(request)) return;
   if (request->hasParam("ssid", true) && request->hasParam("password", true)) {
     String newSSID = request->getParam("ssid", true)->value();
     String newPassword = request->getParam("password", true)->value();
@@ -373,6 +387,7 @@ void handleConnect(AsyncWebServerRequest *request) {
 }
 
 void handleReset(AsyncWebServerRequest *request) {
+  if (!requireLogin(request)) return;
   Serial.println("Resetting Wi-Fi credentials to default...");
 
   preferences.putString("ssid", DEFAULT_SSID);
@@ -457,6 +472,8 @@ void publishAck(const String& commandId, bool success, const char* message) {
 
 void connectMQTT() {
   if (mqttClient.connected()) return;
+  if (lastMqttTry != 0 && millis() - lastMqttTry < MQTT_RETRY_INTERVAL) return;
+  lastMqttTry = millis();
 
   Serial.print("Connecting to MQTT... ");
 
@@ -472,6 +489,7 @@ void connectMQTT() {
     Serial.print("Failed (rc=");
     Serial.print(mqttClient.state());
     Serial.println(")");
+    lastMqttTry = millis();   // a slow attempt must not start the next one at once
   }
 }
 
@@ -572,6 +590,7 @@ bool connectToWiFi(const char* ssid, const char* password) {
 
   int attempts = 0;
   while (WiFi.status() != WL_CONNECTED && attempts < 40) {
+    spaceiot::feedWatchdog();
     digitalWrite(LED_PIN, !digitalRead(LED_PIN));  // Blink LED
     delay(500);
     Serial.print(".");
@@ -602,9 +621,10 @@ bool connectToWiFi(const char* ssid, const char* password) {
 // ============================================================
 
 void setup() {
-  // Enable watchdog timer (8 seconds) for auto-recovery
-  esp_task_wdt_init(8, true);
-  esp_task_wdt_add(NULL);
+  // Outputs OFF first, before anything that can take time (F-05)
+  for (int i = 0; i < 6; i++) spaceiot::beginOutput(OUTPUT_PINS[i], LOW);
+
+  spaceiot::beginWatchdog();
 
   Serial.begin(115200);
   delay(100);  // Reduced delay
@@ -629,18 +649,6 @@ void setup() {
   // Initialize DHT sensor
   dht.begin();
 
-  // Initialize 6 output pins and set HIGH
-  Serial.println("\nActivating 6 GPIO pins for 20 seconds:");
-  for (int i = 0; i < 6; i++) {
-    pinMode(OUTPUT_PINS[i], OUTPUT);
-    digitalWrite(OUTPUT_PINS[i], HIGH);
-    Serial.print("  GPIO ");
-    Serial.print(OUTPUT_PINS[i]);
-    Serial.println(" -> HIGH");
-  }
-  pinsActive = true;
-  pinsStartTime = millis();
-
   // Initialize NVS preferences
   preferences.begin("wifi", false);
 
@@ -661,28 +669,32 @@ void setup() {
     connectToWiFi(DEFAULT_SSID, DEFAULT_PASSWORD);
   }
 
-  if (WiFi.status() == WL_CONNECTED) {
-    // Setup MQTT
-    spaceiot::secureClient(espClient);   // verify the broker certificate (M-09)
-    mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
-    mqttClient.setCallback(mqttCallback);
-    mqttClient.setBufferSize(512);
+  // Always set up, also without Wi-Fi: loop() keeps reconnecting and needs all of this then.
+  spaceiot::secureClient(espClient);   // verify the broker certificate (M-09)
+#if SPACEIOT_MQTT_TLS
+  espClient.setHandshakeTimeout(30);   // seconds; well inside the watchdog time
+#endif
+  mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
+  mqttClient.setCallback(mqttCallback);
+  mqttClient.setBufferSize(512);
 
-    // Setup WebSocket
-    ws.onEvent(onWebSocketEvent);
-    webServer.addHandler(&ws);
+  webPassword = spaceiot::setupApPassword();
+  Serial.println("Local page login: admin / " + webPassword);
 
-    // Setup web server routes
-    webServer.on("/", HTTP_GET, handleRoot);
-    webServer.on("/connect", HTTP_POST, handleConnect);
-    webServer.on("/reset", HTTP_POST, handleReset);
+  // Setup WebSocket
+  ws.onEvent(onWebSocketEvent);
+  webServer.addHandler(&ws);
 
-    webServer.begin();
-    Serial.println("Web server started at http://" + WiFi.localIP().toString());
+  // Setup web server routes
+  webServer.on("/", HTTP_GET, handleRoot);
+  webServer.on("/connect", HTTP_POST, handleConnect);
+  webServer.on("/reset", HTTP_POST, handleReset);
 
-    // Start Wi-Fi scanner task
-    xTaskCreate(wifiScannerTask, "WiFiScanner", 4096, NULL, 1, NULL);
-  }
+  webServer.begin();
+  Serial.println("Web server started at http://" + WiFi.localIP().toString());
+
+  // Start Wi-Fi scanner task
+  xTaskCreate(wifiScannerTask, "WiFiScanner", 4096, NULL, 1, NULL);
 
   Serial.println("\n========================================");
   Serial.println("Setup complete!");
@@ -698,7 +710,7 @@ const long WIFI_CHECK_INTERVAL = 30000;  // Check WiFi every 30 seconds
 
 void loop() {
   // Feed the watchdog timer - prevents auto-reset
-  esp_task_wdt_reset();
+  spaceiot::feedWatchdog();
 
   unsigned long now = millis();
 
@@ -724,8 +736,8 @@ void loop() {
       WiFi.begin(currentSSID.c_str(), currentPassword.c_str());
     }
   } else {
-    // MQTT operations
-    if (!mqttClient.connected()) {
+    // MQTT operations. Connecting can block, so the 20-second pin timer finishes first.
+    if (!mqttClient.connected() && !pinsActive) {
       connectMQTT();
     }
     mqttClient.loop();
