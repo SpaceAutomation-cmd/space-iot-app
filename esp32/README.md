@@ -71,6 +71,7 @@ None of this has a bench record yet. Test every unit with LEDs before connecting
 **`manifold_controller.ino`**
 - Reads its manifold code and valve pins every minute from `GET /api/manifolds/device-config`, so the backend must have that route.
 - A changed pin map is applied only while every valve is OFF, and it is remembered across restarts. Maps with repeated, input-only or reserved pins are refused.
+- A timed ON ends when its time is over, also while the valve reports FAULT: a runtime alarm set to FAULT does not switch the relay off itself. An ON without a time stays on until it is switched OFF.
 - **Before flashing, compare the wiring of each manifold with the pins shown in the web application.** The unit uses the pins from the web application. If they differ, the wrong valve moves.
 
 ## Upload

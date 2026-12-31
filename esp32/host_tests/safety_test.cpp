@@ -39,6 +39,17 @@ static void valvePins() {
   for (const auto& b : bad) CHECK(planValvePins(now, b, false) == PINS_REJECT);
 }
 
+static void valveTimer() {
+  CHECK(!valveOffDue(true, true, 60000, 0, 0, 59999));
+  CHECK(valveOffDue(true, true, 60000, 0, 0, 60000));      // ON or FAULT: the relay is on, so the timer ends it
+  CHECK(!valveOffDue(false, true, 60000, 0, 0, 90000));    // already OFF
+  CHECK(!valveOffDue(true, false, 0, 0, 0, 90000));        // no timer, no limit
+  CHECK(!valveOffDue(true, false, 0, 1000, 5000, 5999));
+  CHECK(valveOffDue(true, false, 0, 1000, 5000, 6000));    // max-on limit
+  CHECK(!valveOffDue(true, true, 500, 0xFFFFFF00u, 0, 0xFFFFFF10u));   // deadline after the millis() wrap
+  CHECK(valveOffDue(true, true, 500, 0xFFFFFF00u, 0, 500));
+}
+
 static void button() {
   ResetButton b;
   CHECK(b.update(false, 0) == BUTTON_NONE);
@@ -57,6 +68,7 @@ static void button() {
 int main() {
   failsafe();
   valvePins();
+  valveTimer();
   button();
   printf("device safety: %d failures\n", failures);
   return failures ? 1 : 0;

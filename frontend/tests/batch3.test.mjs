@@ -178,6 +178,7 @@ describe('P2-4 — /scada joins the selected manifold room by its code', () => {
     assert.doesNotMatch(page, /\[dispatch, manifoldId, selectedManifold\]/);
     assert.doesNotMatch(page, /'deviceUplink'/);
     assert.match(page, /socket\.on\('manifoldOnline'/);
+    assert.match(page, /\|\| \(!isOn && !isFault\)\}/, 'OFF stays available for a valve in FAULT: its relay can still be on');
     assert.match(page, /socket\.on\('commandAcknowledged'/);
     assert.match(page, /socket\.emit\('joinManifold', manifoldCode\)/);
   });

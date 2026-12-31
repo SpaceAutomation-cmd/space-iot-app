@@ -34,6 +34,16 @@ describe('manifold_controller.ino settings (F-02)', () => {
   });
 });
 
+describe('manifold_controller.ino timed ON', () => {
+  const src = code('esp32/manifold_controller.ino');
+  test('a FAULT alarm leaves the relay on, so the timer runs for every valve that is not OFF', () => {
+    const f = fn(src, 'void enforceValveDeadlines()');
+    assert.match(f, /valveOffDue\(valves\[i\]\.status != OFF, valves\[i\]\.autoOffArmed, valves\[i\]\.autoOffDeadline,/);
+    assert.doesNotMatch(f, /status != ON/);
+    assert.match(fn(src, 'void loop()'), /enforceValveDeadlines\(\)/);
+  });
+});
+
 describe('scada_device.ino link loss (F-03)', () => {
   const src = code('esp32/scada_device.ino');
   test('an outage never erases the Wi-Fi details', () => {

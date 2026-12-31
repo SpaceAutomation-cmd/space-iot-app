@@ -613,26 +613,21 @@ bool executeValveCommand(int valveNumber, String action, unsigned long durationS
   }
 }
 
-/** Turns OFF every valve whose timed ON (or the optional max-on watchdog) has expired. */
+/** Turns OFF every valve whose timed ON (or the optional max-on watchdog) has expired, also in FAULT. */
 void enforceValveDeadlines() {
   unsigned long now = millis();
   bool changed = false;
 
   for (int i = 0; i < 4; i++) {
-    if (valves[i].status != ON) continue;
-
-    // Signed difference is rollover-safe across the 49-day millis() wrap.
-    bool timerDue = valves[i].autoOffArmed && (long)(now - valves[i].autoOffDeadline) >= 0;
-    bool watchdogDue = MAX_VALVE_ON_S > 0 && now - valves[i].lastToggleTime >= MAX_VALVE_ON_S * 1000UL;
-
-    if (timerDue || watchdogDue) {
+    if (spaceiot::valveOffDue(valves[i].status != OFF, valves[i].autoOffArmed, valves[i].autoOffDeadline,
+                              valves[i].lastToggleTime, MAX_VALVE_ON_S * 1000UL, now)) {
       digitalWrite(valves[i].pin, HIGH);  // Active LOW relay → OFF
       valves[i].status = OFF;
       valves[i].autoOffArmed = false;
       valves[i].lastToggleTime = now;
       changed = true;
 
-      Serial.print(timerDue ? "⏱ Duration elapsed: Valve " : "⚠ Max-on watchdog: Valve ");
+      Serial.print("⏱ On-time elapsed: Valve ");
       Serial.print(i + 1);
       Serial.println(" turned OFF");
     }
@@ -673,7 +668,7 @@ void checkValveHealth() {
     if (v.status == OFF) v.alarmActive = false;
 
     // Check if valve has been ON for too long (> 24 hours)
-    if (valves[i].status == ON) {
+    if (valves[i].status != OFF) {
       unsigned long onDuration = millis() - valves[i].lastToggleTime;
       if (onDuration > 86400000) {  // 24 hours in milliseconds
         Serial.print("⚠ Warning: Valve ");
