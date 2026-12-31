@@ -13,7 +13,6 @@ import {
   createSchedule,
   deleteSchedule,
   fetchManifoldDetail,
-  sendValveCommand,
   updateSchedule,
   updateValve,
   updateValveAlarmConfig,
@@ -86,6 +85,8 @@ import {
 } from 'lucide-react';
 import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
 import { AUTOMATION_DISABLED_NOTICE, CONTROL_DENIED_HINT, VALVE_AUTOMATION_ENABLED } from '@/lib/equipmentControl';
+import { OffNotConfirmedAlarm, OffPendingNote, useValveActions } from '@/components/valves/valveActions';
+import { valveDisplay, valveLabel } from '@/lib/valveStatus';
 
 // ──────────────────────────────────────────────────────────────
 // Domain types
@@ -94,7 +95,6 @@ type GlobalMode = 'MANUAL' | 'AUTO';
 type MainTab = 'control' | 'scheduling' | 'lorawan';
 type SchedulingTab = 'schedules' | 'history' | 'alarms' | 'alarm-history';
 type AlarmSeverity = 'INFO' | 'WARNING' | 'CRITICAL';
-type ValveAction = 'ON' | 'OFF' | 'PULSE';
 
 type AlarmType = 'COMM_LOSS' | 'LOW_PRESSURE' | 'HIGH_PRESSURE' | 'VALVE_FAULT' |
                  'IO_FAULT' | 'DEVICE_OFFLINE' | 'BATTERY_LOW' | 'SENSOR_FAULT' |
@@ -633,6 +633,7 @@ export default function ManifoldDetailPage() {
   const [schedulingTab, setSchedulingTab] = useState<SchedulingTab>('schedules');
   const [globalMode, setGlobalMode] = useState<GlobalMode>('MANUAL');
   const canControl = useCanControlEquipment();   // UI hint; the backend enforces control roles
+  const { askOn, askSiteCheck, sendOff, dialogs } = useValveActions(canControl);
   const [editingValve, setEditingValve] = useState<string | null>(null);
   const [savingNameValveId, setSavingNameValveId] = useState<string | null>(null);
   const [nameUpdateResult, setNameUpdateResult] = useState<Record<string, 'ok' | 'err'>>({});
@@ -900,7 +901,7 @@ export default function ManifoldDetailPage() {
   }, [activeAlarms, alarmFilter]);
 
   const activeValveCount = manifoldValves.filter(
-    (v) => v.operationalData.currentStatus === 'ON'
+    (v) => valveDisplay(v.operationalData) === 'ON'
   ).length;
 
   // Total cycles: count of enabled ON schedules with a past startAt (real-time, no backend needed)
@@ -915,9 +916,11 @@ export default function ManifoldDetailPage() {
 
   // ── System status derivations ──────────────────────────────
   const irrigationStatus: ChipStatus =
-    manifoldValves.some((v) => v.operationalData.currentStatus === 'FAULT')
+    manifoldValves.some((v) => valveDisplay(v.operationalData) === 'FAULT')
       ? 'fault'
-      : manifoldValves.some((v) => v.operationalData.currentStatus === 'ON')
+      : manifoldValves.some((v) => valveDisplay(v.operationalData) === 'NOT_CONFIRMED')
+      ? 'warn'
+      : manifoldValves.some((v) => valveDisplay(v.operationalData) === 'ON')
       ? 'ok'
       : 'offline';
 
@@ -949,14 +952,6 @@ export default function ManifoldDetailPage() {
       manifoldValves.forEach((v) => dispatch(updateValveMode({ valveId: v._id, mode })));
     },
     [dispatch, manifoldValves, canControl]
-  );
-
-  const onValveCommand = useCallback(
-    (valveId: string, action: ValveAction) => {
-      if (!canControl) return;
-      dispatch(sendValveCommand({ valveId, action }));
-    },
-    [dispatch, canControl]
   );
 
   // ── Schedule helpers ──────────────────────────────────────
@@ -1168,7 +1163,7 @@ export default function ManifoldDetailPage() {
                 </h2>
                 <p className="text-xs text-muted-foreground">
                   {globalMode === 'MANUAL'
-                    ? 'Direct ON / OFF / PULSE control on all valves via LoRaWAN downlinks'
+                    ? 'Direct ON / OFF control on all valves. Every ON has a time limit.'
                     : 'Valves are set to AUTO, but automated schedule execution is not enabled yet — nothing runs automatically. Switch to MANUAL to control them.'}
                 </p>
               </div>
@@ -1237,7 +1232,11 @@ export default function ManifoldDetailPage() {
             ))}
           </div>
 
-          {error && <Card className="border-red-500/30 p-3 text-sm text-red-400">{error}</Card>}
+          {dialogs}
+          {selectedManifold && (
+            <OffNotConfirmedAlarm valves={manifoldValves} manifoldName={selectedManifold.name} canControl={canControl} onSiteCheck={askSiteCheck} />
+          )}
+          {error && <Card role="alert" className="border-red-500/30 p-3 text-sm text-red-400 whitespace-pre-line">{error}</Card>}
 
           {/* ════════════════════════════════════════════════
               CONTROL PANEL — Two clear cards
@@ -1287,8 +1286,10 @@ export default function ManifoldDetailPage() {
                     {[...manifoldValves]
                       .sort((a, b) => a.valveNumber - b.valveNumber)
                       .map((valve) => {
-                        const isOn = valve.operationalData.currentStatus === 'ON';
-                        const isFault = valve.operationalData.currentStatus === 'FAULT';
+                        const shown = valveDisplay(valve.operationalData);
+                        const isOn = shown === 'ON';
+                        const isFault = shown === 'FAULT';
+                        const isUnconfirmed = shown === 'NOT_CONFIRMED';
                         const isEditing = editingValve === valve._id;
                         const valveName =
                           nameDraft[valve._id] ?? valve.position?.zone ?? `Valve ${valve.valveNumber}`;
@@ -1325,6 +1326,8 @@ export default function ManifoldDetailPage() {
                                 ? 'border-red-500/40 bg-red-500/5'
                                 : isOn
                                 ? 'border-emerald-500/30 bg-emerald-500/5'
+                                : isUnconfirmed
+                                ? 'border-amber-500/40 bg-amber-500/5'
                                 : 'border-border/60 bg-secondary/20'
                             } ${isEditing ? 'ring-1 ring-brand-500/40' : ''}`}
                           >
@@ -1335,6 +1338,8 @@ export default function ManifoldDetailPage() {
                                   ? 'bg-emerald-500'
                                   : isFault
                                   ? 'bg-red-500 animate-pulse'
+                                  : isUnconfirmed
+                                  ? 'bg-amber-500'
                                   : 'bg-slate-600/40'
                               }`}
                             />
@@ -1349,6 +1354,8 @@ export default function ManifoldDetailPage() {
                                         ? 'bg-emerald-500 shadow-sm shadow-emerald-500'
                                         : isFault
                                         ? 'bg-red-500 animate-pulse'
+                                        : isUnconfirmed
+                                        ? 'bg-amber-500'
                                         : 'bg-slate-500'
                                     }`}
                                   />
@@ -1400,10 +1407,12 @@ export default function ManifoldDetailPage() {
                                         ? 'bg-emerald-600 text-white text-[10px]'
                                         : isFault
                                         ? 'bg-red-600 text-white text-[10px]'
+                                        : isUnconfirmed
+                                        ? 'bg-amber-600 text-white text-[10px]'
                                         : 'bg-slate-600 text-white text-[10px]'
                                     }
                                   >
-                                    {valve.operationalData.currentStatus}
+                                    {valveLabel(valve.operationalData)}
                                   </Badge>
                                   {unackedCount > 0 && (
                                     <Badge
@@ -1527,14 +1536,13 @@ export default function ManifoldDetailPage() {
                                 <div className="min-w-0 flex-1 space-y-2">
                                   {globalMode === 'MANUAL' ? (
                                     <>
-                                      {/* ON / OFF / PULSE — three relay commands */}
-                                      <div className="grid grid-cols-3 gap-1.5">
+                                      <div className="grid grid-cols-2 gap-1.5">
                                         <Button
                                           size="sm"
-                                          onClick={() => onValveCommand(valve._id, 'ON')}
+                                          onClick={() => askOn([valve])}
                                           disabled={!canControl || !deviceOnline || isOn}
                                           className="h-8 bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40"
-                                          title="AT+RLN=1 — hold relay HIGH"
+                                          title="Asks how long the valve stays ON"
                                         >
                                           <Power className="mr-1 h-3 w-3" />
                                           ON
@@ -1542,30 +1550,17 @@ export default function ManifoldDetailPage() {
                                         <Button
                                           size="sm"
                                           variant="outline"
-                                          onClick={() => onValveCommand(valve._id, 'OFF')}
-                                          // A valve in FAULT can still be energised, so OFF must stay available.
-                                          disabled={!canControl || !deviceOnline || (!isOn && !isFault)}
+                                          onClick={() => { void sendOff([valve]); }}
+                                          // Always available: the shown status or online state can be wrong.
+                                          disabled={!canControl}
                                           className="h-8 disabled:opacity-40"
-                                          title="AT+RLN=0 — release relay"
+                                          title="Turns the valve OFF at once"
                                         >
                                           <PowerOff className="mr-1 h-3 w-3" />
                                           OFF
                                         </Button>
-                                        <Button
-                                          size="sm"
-                                          variant="outline"
-                                          onClick={() => onValveCommand(valve._id, 'PULSE')}
-                                          disabled={!canControl || !deviceOnline}
-                                          className="h-8 border-amber-500/40 text-amber-400 hover:bg-amber-500/10 disabled:opacity-40"
-                                          title="AT+RLN=2 — firmware-timed pulse (260ms or 1500ms)"
-                                        >
-                                          <Zap className="mr-1 h-3 w-3" />
-                                          PULSE
-                                        </Button>
                                       </div>
-                                      <p className="text-[10px] text-muted-foreground text-center">
-                                        Commands sent as LoRaWAN downlinks
-                                      </p>
+                                      <OffPendingNote valve={valve} canControl={canControl} onSiteCheck={askSiteCheck} />
                                     </>
                                   ) : (
                                     /* AUTO mode — show upcoming schedule status */

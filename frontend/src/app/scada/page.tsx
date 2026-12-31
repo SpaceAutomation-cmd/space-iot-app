@@ -10,7 +10,6 @@ import { AppDispatch, RootState } from '@/store/store';
 import {
   fetchManifolds,
   fetchManifoldDetail,
-  sendValveCommand,
   updateValveMode,
   updateValveStatus,
   updateManifoldStatus,
@@ -21,6 +20,8 @@ import {
   resolveAlarm,
 } from '@/store/slices/manifoldSlice';
 import { createAuthenticatedSocket } from '@/lib/socket';
+import { OffNotConfirmedAlarm, OffPendingNote, useValveActions } from '@/components/valves/valveActions';
+import { ValveDisplay, ValveOpState, valveDisplay, valveLabel } from '@/lib/valveStatus';
 import {
   Monitor,
   Zap,
@@ -64,7 +65,7 @@ interface Valve {
   _id: string;
   valveNumber: number;
   esp32PinNumber?: number;
-  operationalData: {
+  operationalData: ValveOpState & {
     currentStatus: 'ON' | 'OFF' | 'FAULT';
     mode: 'AUTO' | 'MANUAL';
     lastCommand?: { action: string; timestamp: string; issuedBy?: string };
@@ -91,12 +92,13 @@ function SLDDiagram({ valves }: { valves: Valve[] }) {
   const svgWidth = Math.max(800, 60 + valves.length * colWidth + 60);
   const svgHeight = 480;
 
-  const getLineColor = (status: 'ON' | 'OFF' | 'FAULT') => {
+  const getLineColor = (status: ValveDisplay) => {
     if (status === 'ON') return '#10b981';
     if (status === 'FAULT') return '#ef4444';
+    if (status === 'NOT_CONFIRMED') return '#f59e0b';
     return '#475569';
   };
-  const isDashed = (status: 'ON' | 'OFF' | 'FAULT') => status === 'OFF';
+  const isDashed = (status: ValveDisplay) => status !== 'ON' && status !== 'FAULT';
 
   return (
     <div className="overflow-x-auto rounded-xl border border-border/50 bg-slate-950">
@@ -123,8 +125,9 @@ function SLDDiagram({ valves }: { valves: Valve[] }) {
         )}
         {valves.map((valve, i) => {
           const cx = 60 + i * colWidth + colWidth / 2;
-          const color = getLineColor(valve.operationalData.currentStatus);
-          const dashed = isDashed(valve.operationalData.currentStatus);
+          const shown = valveDisplay(valve.operationalData);
+          const color = getLineColor(shown);
+          const dashed = isDashed(shown);
           const strokeDash = dashed ? '6 4' : undefined;
           return (
             <g key={valve._id}>
@@ -133,26 +136,27 @@ function SLDDiagram({ valves }: { valves: Valve[] }) {
               <text x={cx} y={214} textAnchor="middle" fill={color} fontSize={8} fontWeight="bold">MCB</text>
               <line x1={cx} y1={222} x2={cx} y2={268} stroke={color} strokeWidth={2} strokeDasharray={strokeDash} />
               <circle cx={cx} cy={282} r={18} fill="#0f172a" stroke={color} strokeWidth={2} />
-              {valve.operationalData.currentStatus === 'ON' && (
+              {shown === 'ON' && (
                 <>
                   <line x1={cx - 12} y1={282} x2={cx + 12} y2={282} stroke={color} strokeWidth={2} />
                   <line x1={cx} y1={270} x2={cx - 10} y2={294} stroke={color} strokeWidth={1.5} />
                   <line x1={cx} y1={270} x2={cx + 10} y2={294} stroke={color} strokeWidth={1.5} />
                 </>
               )}
-              {valve.operationalData.currentStatus === 'FAULT' && (
+              {shown === 'FAULT' && (
                 <>
                   <line x1={cx - 10} y1={272} x2={cx + 10} y2={292} stroke={color} strokeWidth={2.5} />
                   <line x1={cx + 10} y1={272} x2={cx - 10} y2={292} stroke={color} strokeWidth={2.5} />
                 </>
               )}
-              {valve.operationalData.currentStatus === 'OFF' && (
+              {(shown === 'OFF' || shown === 'CLOSED_ON_SITE') && (
                 <line x1={cx - 12} y1={282} x2={cx + 12} y2={282} stroke={color} strokeWidth={2} strokeDasharray="4 3" />
               )}
               <line x1={cx} y1={300} x2={cx} y2={340} stroke={color} strokeWidth={1.5} strokeDasharray={dashed ? '4 3' : undefined} />
               <rect x={cx - 22} y={340} width={44} height={20} rx={3} fill="#0f172a" stroke={color} strokeWidth={1} />
               <text x={cx} y={354} textAnchor="middle" fill={color} fontSize={9} fontWeight="bold">V{valve.valveNumber}</text>
-              <text x={cx} y={380} textAnchor="middle" fill={color} fontSize={8}>{valve.operationalData.currentStatus}</text>
+              <text x={cx} y={380} textAnchor="middle" fill={color} fontSize={8}>{valveLabel(valve.operationalData)}</text>
+              {shown === 'NOT_CONFIRMED' && <text x={cx} y={288} textAnchor="middle" fill={color} fontSize={18} fontWeight="bold">?</text>}
               <text x={cx} y={393} textAnchor="middle" fill="#64748b" fontSize={7}>{valve.operationalData.mode}</text>
             </g>
           );
@@ -161,6 +165,7 @@ function SLDDiagram({ valves }: { valves: Valve[] }) {
           { color: '#10b981', label: 'ON', x: 20, dashed: false },
           { color: '#475569', label: 'OFF', x: 70, dashed: true },
           { color: '#ef4444', label: 'FAULT', x: 120, dashed: false },
+          { color: '#f59e0b', label: 'Not confirmed', x: 190, dashed: true },
         ].map(({ color, label, x, dashed }) => (
           <g key={label}>
             <line x1={x} y1={svgHeight - 20} x2={x + 20} y2={svgHeight - 20} stroke={color} strokeWidth={2} strokeDasharray={dashed ? '4 3' : undefined} />
@@ -196,32 +201,37 @@ function SensorChip({ icon, label, value, color, unit }: {
 
 // ─── Valve Control Card ───────────────────────────────────────────────────
 
-type PendingAction = 'ON' | 'OFF' | 'PULSE' | 'MODE' | null;
+type PendingAction = 'OFF' | 'MODE' | null;
 
 function ValveControlCard({
   valve,
   canWrite,
-  onCommand,
+  onTurnOn,
+  onTurnOff,
+  onSiteCheck,
   onModeToggle,
 }: {
   valve: Valve;
   canWrite: boolean;
-  onCommand: (action: 'ON' | 'OFF' | 'PULSE') => Promise<unknown>;
+  /** Opens the time dialog. */
+  onTurnOn: () => void;
+  onTurnOff: () => Promise<unknown>;
+  onSiteCheck: () => void;
   onModeToggle: () => Promise<unknown>;
 }) {
   const [pendingAction, setPendingAction] = useState<PendingAction>(null);
-  const status = valve.operationalData.currentStatus;
+  const status = valveDisplay(valve.operationalData);
   const mode = valve.operationalData.mode;
   const activeAlarms = (valve.alarms ?? []).filter((a) => !a.resolved);
   const zone = valve.position?.zone;
   const runtimeHrs = (valve.operationalData.totalRuntime / 3600).toFixed(1);
   const lastCmd = valve.operationalData.lastCommand;
 
-  const handleCommand = useCallback(async (action: 'ON' | 'OFF' | 'PULSE') => {
-    if (pendingAction || !canWrite) return;
-    setPendingAction(action);
-    try { await onCommand(action); } finally { setPendingAction(null); }
-  }, [pendingAction, canWrite, onCommand]);
+  const handleOff = useCallback(async () => {
+    if (!canWrite) return;
+    setPendingAction('OFF');
+    try { await onTurnOff(); } finally { setPendingAction(null); }
+  }, [canWrite, onTurnOff]);
 
   const handleModeToggle = useCallback(async () => {
     if (pendingAction || !canWrite) return;
@@ -232,17 +242,19 @@ function ValveControlCard({
   const statusRingClass =
     status === 'ON' ? 'ring-emerald-500/40 bg-emerald-500/5' :
     status === 'FAULT' ? 'ring-red-500/40 bg-red-500/5' :
+    status === 'NOT_CONFIRMED' ? 'ring-amber-500/40 bg-amber-500/5' :
     'ring-border/40 bg-card/60';
 
   const statusBadgeClass =
     status === 'ON' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' :
     status === 'FAULT' ? 'bg-red-500/20 text-red-400 border-red-500/30' :
+    status === 'NOT_CONFIRMED' ? 'bg-amber-500/20 text-amber-400 border-amber-500/30' :
     'bg-slate-500/20 text-slate-400 border-slate-500/30';
 
   const ACTIONS = [
-    { action: 'ON' as const, cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/25 hover:bg-emerald-500/25' },
-    { action: 'OFF' as const, cls: 'bg-slate-500/15 text-slate-400 border-slate-500/25 hover:bg-slate-500/25' },
-    { action: 'PULSE' as const, cls: 'bg-blue-500/15 text-blue-400 border-blue-500/25 hover:bg-blue-500/25' },
+    { action: 'ON' as const, run: onTurnOn, busy: pendingAction !== null, cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/25 hover:bg-emerald-500/25' },
+    // OFF is never held back by another action.
+    { action: 'OFF' as const, run: () => { void handleOff(); }, busy: false, cls: 'bg-slate-500/15 text-slate-400 border-slate-500/25 hover:bg-slate-500/25' },
   ];
 
   return (
@@ -270,7 +282,7 @@ function ValveControlCard({
               <Bell className="h-2.5 w-2.5" />{activeAlarms.length}
             </span>
           )}
-          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${statusBadgeClass}`}>{status}</span>
+          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${statusBadgeClass}`}>{valveLabel(valve.operationalData)}</span>
           <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold border ${
             mode === 'AUTO' ? 'bg-blue-500/10 text-blue-400 border-blue-500/20' : 'bg-amber-500/10 text-amber-400 border-amber-500/20'
           }`}>{mode}</span>
@@ -304,13 +316,15 @@ function ValveControlCard({
         </div>
       )}
 
+      <OffPendingNote valve={valve} canControl={canWrite} onSiteCheck={onSiteCheck} />
+
       {/* Action buttons */}
       <div className="flex gap-2">
-        {ACTIONS.map(({ action, cls }) => (
+        {ACTIONS.map(({ action, run, busy, cls }) => (
           <button
             key={action}
-            onClick={() => handleCommand(action)}
-            disabled={pendingAction !== null || !canWrite}
+            onClick={run}
+            disabled={busy || !canWrite}
             title={!canWrite ? 'Insufficient permissions' : undefined}
             className={`flex-1 py-1.5 rounded-lg text-xs font-semibold border transition-colors flex items-center justify-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed ${cls}`}
           >
@@ -492,7 +506,9 @@ export default function ScadaPage() {
   // Same roles the backend accepts for valve commands / mode changes (requireEquipmentControlRole).
   const canWrite = useCanControlEquipment();
 
-  const { manifolds, valves, sensorData, loading } = useSelector((s: RootState) => s.manifolds);
+  const { askOn, askSiteCheck, sendOff, dialogs } = useValveActions(canWrite);
+
+  const { manifolds, valves, sensorData, loading, error } = useSelector((s: RootState) => s.manifolds);
 
   // Audit P1-6: load the manifold list ONCE per visit (and on Retry). The old effect refetched
   // whenever the list was empty and nothing was loading, so a 4G-only site (zero manifolds) or a
@@ -582,15 +598,16 @@ export default function ScadaPage() {
     (sum, v) => sum + ((v.alarms ?? []).filter((a) => !a.resolved && !a.acknowledged).length),
     0
   );
-  const faultCount = manifoldValves.filter((v) => v.operationalData.currentStatus === 'FAULT').length;
-  const onCount = manifoldValves.filter((v) => v.operationalData.currentStatus === 'ON').length;
+  const faultCount = manifoldValves.filter((v) => valveDisplay(v.operationalData) === 'FAULT').length;
+  const onCount = manifoldValves.filter((v) => valveDisplay(v.operationalData) === 'ON').length;
+  const unconfirmedCount = manifoldValves.filter((v) => valveDisplay(v.operationalData) === 'NOT_CONFIRMED').length;
 
   // Batch operations
-  const handleBatchCommand = async (action: 'ON' | 'OFF') => {
-    if (!canWrite || batchPending) return;
-    setBatchPending(action);
+  const handleAllOff = async () => {
+    if (!canWrite) return;
+    setBatchPending('OFF');
     try {
-      await Promise.all(manifoldValves.map((v) => dispatch(sendValveCommand({ valveId: v._id, action }))));
+      await sendOff(manifoldValves);
     } finally {
       setBatchPending(null);
     }
@@ -656,6 +673,14 @@ export default function ScadaPage() {
             </div>
           </motion.div>
 
+          {dialogs}
+          {selectedManifold && (
+            <OffNotConfirmedAlarm valves={manifoldValves} manifoldName={selectedManifold.name} canControl={canWrite} onSiteCheck={askSiteCheck} />
+          )}
+          {error && manifoldValves.length > 0 && (
+            <p role="alert" className="rounded-xl border border-red-500/30 bg-red-500/5 px-4 py-3 text-sm text-red-700 dark:text-red-400 whitespace-pre-line">{error}</p>
+          )}
+
           {/* System status banner */}
           {selectedManifoldId && manifoldValves.length > 0 && (
             <motion.div
@@ -664,26 +689,28 @@ export default function ScadaPage() {
               transition={{ delay: 0.1 }}
               className={`flex flex-wrap items-center gap-4 px-5 py-3.5 rounded-xl border text-sm ${
                 faultCount > 0 ? 'border-red-500/30 bg-red-500/5' :
-                activeAlarmCount > 0 ? 'border-amber-500/30 bg-amber-500/5' :
+                activeAlarmCount > 0 || unconfirmedCount > 0 ? 'border-amber-500/30 bg-amber-500/5' :
                 'border-emerald-500/20 bg-emerald-500/5'
               }`}
             >
               <div className="flex items-center gap-2">
                 {faultCount > 0 ? (
                   <XCircle className="h-4 w-4 text-red-400" />
-                ) : activeAlarmCount > 0 ? (
+                ) : activeAlarmCount > 0 || unconfirmedCount > 0 ? (
                   <AlertTriangle className="h-4 w-4 text-amber-400" />
                 ) : (
                   <CheckCircle className="h-4 w-4 text-emerald-400" />
                 )}
-                <span className={`font-semibold ${faultCount > 0 ? 'text-red-400' : activeAlarmCount > 0 ? 'text-amber-400' : 'text-emerald-400'}`}>
+                <span className={`font-semibold ${faultCount > 0 ? 'text-red-400' : activeAlarmCount > 0 || unconfirmedCount > 0 ? 'text-amber-400' : 'text-emerald-400'}`}>
                   {faultCount > 0 ? `${faultCount} valve${faultCount !== 1 ? 's' : ''} in FAULT` :
                    activeAlarmCount > 0 ? `${activeAlarmCount} active alarm${activeAlarmCount !== 1 ? 's' : ''}` :
+                   unconfirmedCount > 0 ? 'Valve status not confirmed' :
                    'All Clear'}
                 </span>
               </div>
               <div className="flex items-center gap-4 text-xs text-muted-foreground ml-auto">
                 <span><span className="font-bold text-emerald-400">{onCount}</span> / {manifoldValves.length} valves ON</span>
+                {unconfirmedCount > 0 && <span><span className="font-bold text-amber-400">{unconfirmedCount}</span> not confirmed</span>}
                 <span><span className="font-bold text-muted-foreground">{manifoldValves.filter((v) => v.operationalData.mode === 'AUTO').length}</span> AUTO mode</span>
               </div>
             </motion.div>
@@ -738,14 +765,14 @@ export default function ScadaPage() {
                 <div className="flex flex-wrap items-center gap-2 px-4 py-3 rounded-xl border border-border/40 bg-card/40 backdrop-blur-sm">
                   <span className="text-xs font-semibold text-muted-foreground uppercase tracking-widest mr-2">Batch Control</span>
                   {[
-                    { label: 'All ON', action: () => handleBatchCommand('ON'), key: 'ON', cls: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/20' },
-                    { label: 'All OFF', action: () => handleBatchCommand('OFF'), key: 'OFF', cls: 'bg-slate-500/10 text-slate-400 border-slate-500/20 hover:bg-slate-500/20' },
+                    { label: 'All ON', action: () => askOn(manifoldValves), key: 'ON', cls: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/20' },
+                    { label: 'All OFF', action: () => { void handleAllOff(); }, key: 'OFF', cls: 'bg-slate-500/10 text-slate-400 border-slate-500/20 hover:bg-slate-500/20' },
                     { label: 'All MANUAL', action: () => handleBatchMode('MANUAL'), key: 'MODE_MANUAL', cls: 'bg-amber-500/10 text-amber-400 border-amber-500/20 hover:bg-amber-500/20' },
                   ].map((btn) => (
                     <button
                       key={btn.key}
                       onClick={btn.action}
-                      disabled={batchPending !== null}
+                      disabled={batchPending !== null && btn.key !== 'OFF'}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all disabled:opacity-50 disabled:cursor-not-allowed ${btn.cls}`}
                     >
                       {batchPending === btn.key ? <Loader2 className="h-3 w-3 animate-spin" /> : btn.label}
@@ -806,7 +833,9 @@ export default function ScadaPage() {
                         key={valve._id}
                         valve={valve}
                         canWrite={canWrite}
-                        onCommand={(action) => dispatch(sendValveCommand({ valveId: valve._id, action }))}
+                        onTurnOn={() => askOn([valve])}
+                        onTurnOff={() => sendOff([valve])}
+                        onSiteCheck={() => askSiteCheck(valve)}
                         onModeToggle={() =>
                           dispatch(updateValveMode({
                             valveId: valve._id,

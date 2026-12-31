@@ -301,7 +301,7 @@ export function WidgetConfigPanel({ dashboardId }: Props) {
                 <Field label="Valve ID"><Input value={form.onPress?.valveId ?? ''} onChange={v => updateOP('valveId', v)} placeholder="Valve _id" /></Field>
                 <Field label="Action">
                   <Select value={form.onPress?.valveAction ?? 'ON'} onChange={v => updateOP('valveAction', v)} options={[
-                    { value: 'ON', label: 'ON' }, { value: 'OFF', label: 'OFF' }, { value: 'PULSE', label: 'PULSE' },
+                    { value: 'ON', label: 'ON' }, { value: 'OFF', label: 'OFF' },
                   ]} />
                 </Field>
               </>

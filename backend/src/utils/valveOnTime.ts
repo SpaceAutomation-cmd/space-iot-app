@@ -24,6 +24,7 @@ export interface ValveOpState {
   offAttempts?: number | null;
   offRetryAt?: Time;
   offAlarmAt?: Time;
+  siteCheckedAt?: Time;
 }
 type Op = ValveOpState | null | undefined;
 
@@ -39,11 +40,15 @@ const ms = (v: Time | undefined): number | undefined => {
  */
 export function mayBeOn(op: Op): boolean {
   if (!op) return false;
-  if (op.currentStatus === 'ON' || op.currentStatus === 'FAULT') return true;   // FAULT leaves the relay on
+  const checked = ms(op.siteCheckedAt) ?? -1;   // someone saw it closed; only what came later counts
+  const reportedAt = ms(op.reportedAt) ?? 0;
+  if ((op.currentStatus === 'ON' || op.currentStatus === 'FAULT') && reportedAt > checked) return true;   // FAULT leaves the relay on
   if (op.onSince) return true;
-  if (op.requestedStatus !== 'ON') return false;
-  const reportedOffLater = op.reportedStatus === 'OFF' && (ms(op.reportedAt) ?? 0) > (ms(op.requestedAt) ?? 0);
-  return !reportedOffLater;
+  // Records from before `requestedStatus` existed carry only lastCommand.
+  const requested = op.requestedStatus ?? op.lastCommand?.action;
+  const requestedAt = ms(op.requestedStatus ? op.requestedAt : op.lastCommand?.timestamp) ?? 0;
+  if (requested !== 'ON' || requestedAt <= checked) return false;
+  return !(op.reportedStatus === 'OFF' && reportedAt > requestedAt);
 }
 
 /** Start of the ON period a new ON command would continue, or undefined when it starts a new one. */
@@ -55,7 +60,14 @@ export function continuingOnSince(op: Op): number | undefined {
       && (ms(op.reportedAt) ?? 0) > (ms(op.requestedAt) ?? 0) + OFF_STATUS_SETTLE_MS;
     if (!stillOn) return undefined;
   }
-  return knownOnSince(op);
+  const since = knownOnSince(op);
+  // "Checked on site, valve is closed" ended the earlier ON period.
+  return since === undefined ? undefined : Math.max(since, ms(op.siteCheckedAt) ?? 0);
+}
+
+/** False while an OFF is only assumed: the board never reported it, or a newer ON / OFF is unanswered. */
+export function offIsConfirmed(op: Op): boolean {
+  return op?.currentStatus === 'OFF' && !!op.reportedAt && !op.onSince && !op.offPendingSince;
 }
 
 /** Start of the current ON period: tracked, else the last ON command, else (`lastOnCommandAt`) the history. */

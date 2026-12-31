@@ -2,6 +2,8 @@
 
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, useRouter } from 'next/navigation';
+import { serverReason } from '@/lib/valveStatus';
+import { AllRelaysOnDialog } from '@/components/valves/valveActions';
 import { API_ENDPOINTS } from '@/lib/config';
 import { apiFetch } from '@/lib/apiFetch';
 import { createAuthenticatedSocket } from '@/lib/socket';
@@ -231,6 +233,7 @@ export default function DeviceScadaPage() {
   }, [id, showToast]);
 
   // ── Control ───────────────────────────────────────────────────────────────
+  const refusal = useRef<string | null>(null);   // the server's reason of the last refused command
   const sendControl = useCallback(async (payload: Record<string, unknown>) => {
     if (!id) return;
     if (!canControl) return false;   // controls are disabled for this role; never send
@@ -239,6 +242,7 @@ export default function DeviceScadaPage() {
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
     }).catch(() => null);
+    refusal.current = res && !res.ok ? await serverReason(res, 'Command not sent') : null;
     return res?.ok ?? false;
   }, [id, canControl]);
 
@@ -251,7 +255,7 @@ export default function DeviceScadaPage() {
     setRelays(next);
     setPendingRelay(i);
     const ok = await sendControl({ relay: i, state: next[i] });
-    if (!ok) { setRelays(prevRelays.current); showToast('Failed to toggle relay. Check device connection.'); }
+    if (!ok) { setRelays(prevRelays.current); showToast(refusal.current ?? 'Failed to toggle relay. Check device connection.'); }
     setPendingRelay(null);
   };
 
@@ -260,8 +264,10 @@ export default function DeviceScadaPage() {
     prevRelays.current = snapshot;
     setRelays(Array(relays.length).fill(state));
     const ok = await sendControl({ relay: 'all', state });
-    if (!ok) { setRelays(prevRelays.current); showToast('Failed to send command. Check device connection.'); }
+    if (!ok) { setRelays(prevRelays.current); showToast(refusal.current ?? 'Failed to send command. Check device connection.'); }
   };
+  const [allOnOpen, setAllOnOpen] = useState(false);
+  const closeAllOn = useCallback(() => setAllOnOpen(false), []);
 
   const handleSetpointChange = (val: number) => {
     setSetpoint(val);
@@ -548,9 +554,12 @@ export default function DeviceScadaPage() {
               className="text-[11px] px-3 py-1 rounded-md border border-red-500/30 bg-red-500/08 text-red-400 hover:bg-red-500/15 transition-colors"
             >All OFF</button>
             <button
-              onClick={() => toggleAllRelays(true)}
+              onClick={() => setAllOnOpen(true)}
               className="text-[11px] px-3 py-1 rounded-md border border-cyan-500/30 bg-cyan-500/08 text-cyan-400 hover:bg-cyan-500/15 transition-colors"
             >All ON</button>
+            {allOnOpen && (
+              <AllRelaysOnDialog deviceName={device?.name ?? 'This device'} count={relayCount} onConfirm={() => toggleAllRelays(true)} onClose={closeAllOn} />
+            )}
           </div> : (
             <span className="text-[10px] px-2 py-0.5 rounded-md border border-border/40 text-muted-foreground" title={CONTROL_DENIED_HINT}>View only</span>
           )}

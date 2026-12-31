@@ -139,6 +139,10 @@ Commands go to the device over MQTT and are tracked until the device answers.
 - `DELETE /api/manifolds/:id` and `DELETE /api/valves/:id` send OFF first. If a valve
   that is ON does not confirm OFF within 10 seconds, nothing is deleted:
   `409 { code: "VALVE_OFF_NOT_CONFIRMED", message, unconfirmedValves }`.
+- `POST /api/valves/:id/confirm-closed` with `{ "confirm": true }` records "Checked on
+  site, valve is closed" (user and time in the activity log) and clears a waiting
+  unconfirmed OFF. It never sends a command. Without one: `409 NOTHING_TO_CONFIRM`.
+- In the `manifoldStatus` event a valve with `unconfirmed: true` must not be shown as OFF.
 - 4G controller commands answer `503 CONTROLLER_STANDBY` on a standby backend
   instance, and `503 COMMANDS_DISABLED` when `CONTROLLER_COMMANDS_ENABLED` is off.
 
@@ -287,6 +291,7 @@ apply it to every route in the file, in addition to the guards listed.
 | PUT | `/api/valves/:id` | `auth` `page: valves` | `routes/valveRoutes.ts` |
 | DELETE | `/api/valves/:id` | `auth` `page: valves` | `routes/valveRoutes.ts` |
 | POST | `/api/valves/:id/command` | `auth` `page: valves` `valveCommandLimiter` | `routes/valveRoutes.ts` |
+| POST | `/api/valves/:id/confirm-closed` | `auth` `page: valves` | `routes/valveRoutes.ts` |
 | PATCH | `/api/valves/:id/mode` | `auth` `page: valves` | `routes/valveRoutes.ts` |
 | PATCH | `/api/valves/:id/alarm-config` | `auth` `page: valves` | `routes/valveRoutes.ts` |
 | PATCH | `/api/valves/:id/timer` | `auth` `page: valves` | `routes/valveRoutes.ts` |

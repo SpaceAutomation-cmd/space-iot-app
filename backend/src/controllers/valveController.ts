@@ -5,7 +5,7 @@ import { Manifold } from '../models/Manifold';
 import { ValveCommand } from '../models/ValveCommand';
 import { randomUUID as uuidv4 } from 'crypto';   // built-in (L-11: no uuid package)
 import {
-  MAX_VALVE_DURATION_S, commandValve, offNotConfirmedBody, parseValveDuration, switchOffAndConfirm,
+  MAX_VALVE_DURATION_S, commandValve, confirmClosedOnSite, offNotConfirmedBody, parseValveDuration, switchOffAndConfirm,
 } from '../services/valveCommands';
 import { logActivity } from '../utils/logActivity';
 import { auditSnapshot } from '../utils/auditSanitize';
@@ -645,6 +645,46 @@ export const sendValveCommand = async (req: Request, res: Response): Promise<voi
   } catch (error: any) {
     console.error('Error sending valve command:', error);
     sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error sending valve command');
+  }
+};
+
+/**
+ * "Checked on site, valve is closed": clears a waiting "OFF not confirmed" block. Sends nothing to the
+ * board. Body `{ confirm: true }` is required. The user and time are kept on the valve and in the
+ * activity log.
+ *
+ * @route POST /api/valves/:id/confirm-closed
+ * @access Private (control roles, owner of the manifold)
+ */
+export const confirmValveClosed = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const valve = await Valve.findById(req.params.id);
+    if (!valve) {
+      res.status(404).json({ error: 'VALVE_NOT_FOUND', message: 'Valve not found' });
+      return;
+    }
+    const manifold = await Manifold.findOne({ _id: valve.manifoldId, owner: req.user._id });
+    if (!manifold) {
+      res.status(403).json({ error: 'UNAUTHORIZED', message: 'You do not have access to this valve' });
+      return;
+    }
+    if (req.body?.confirm !== true) {
+      res.status(400).json({ error: 'CONFIRMATION_REQUIRED', code: 'CONFIRMATION_REQUIRED', message: 'Confirm that the valve was checked on site and is closed.' });
+      return;
+    }
+    const cleared = await confirmClosedOnSite(valve._id, req.user._id);
+    if (!cleared) {
+      res.status(409).json({ error: 'NOTHING_TO_CONFIRM', code: 'NOTHING_TO_CONFIRM', message: 'No OFF is waiting for confirmation on this valve. Send OFF first.' });
+      return;
+    }
+    await logActivity(req.user, 'VALVE_CLOSED_CONFIRMED_ON_SITE', 'valves', `Valve ${valve.valveNumber}`, String(valve._id), {
+      manifoldId: manifold.manifoldId, valveNumber: valve.valveNumber,
+      offPendingSince: cleared.offPendingSince, checkedAt: cleared.siteCheckedAt, reportedStatus: valve.operationalData.currentStatus,
+    });
+    res.json({ success: true, message: 'Recorded: checked on site, valve is closed. No command was sent.', valveId: valve._id, siteCheckedAt: cleared.siteCheckedAt });
+  } catch (error: unknown) {
+    console.error('Error confirming valve closed:', error);
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error confirming valve closed');
   }
 };
 

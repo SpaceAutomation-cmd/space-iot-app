@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import Link from 'next/link';
 import { motion } from 'framer-motion';
+import { ValveOpState, valveDisplay, valveLabel } from '@/lib/valveStatus';
 import { MainLayout } from '@/components/MainLayout';
 import { Button } from '@/components/ui/button';
 import { AppDispatch, RootState } from '@/store/store';
@@ -427,9 +428,10 @@ export default function ReportsPage() {
   }), [ttnUplinks, rssiCutoff, rssiDeviceFilter]);
 
   // Valve stats
-  const valveOn = allValves.filter((v) => (v as unknown as { operationalData: { currentStatus: string } }).operationalData.currentStatus === 'ON').length;
-  const valveOff = allValves.filter((v) => (v as unknown as { operationalData: { currentStatus: string } }).operationalData.currentStatus === 'OFF').length;
-  const valveFault = allValves.filter((v) => (v as unknown as { operationalData: { currentStatus: string } }).operationalData.currentStatus === 'FAULT').length;
+  const valveOn = allValves.filter((v) => valveDisplay(v.operationalData) === 'ON').length;
+  const valveOff = allValves.filter((v) => ['OFF', 'CLOSED_ON_SITE'].includes(valveDisplay(v.operationalData))).length;
+  const valveFault = allValves.filter((v) => valveDisplay(v.operationalData) === 'FAULT').length;
+  const valveUnconfirmed = allValves.filter((v) => valveDisplay(v.operationalData) === 'NOT_CONFIRMED').length;
   const maxRuntime = useMemo(() => Math.max(0, ...allValves.map((v) => ((v as unknown as { operationalData: { totalRuntime: number } }).operationalData.totalRuntime / 3600))), [allValves]);
 
   // RSSI stats
@@ -459,7 +461,7 @@ export default function ReportsPage() {
       const vv = v as unknown as {
         _id: string;
         valveNumber: number;
-        operationalData: { currentStatus: string; mode: string; cycleCount: number; totalRuntime: number; lastCommand?: { action: string; timestamp: string } };
+        operationalData: ValveOpState & { currentStatus: string; mode: string; cycleCount: number; totalRuntime: number; lastCommand?: { action: string; timestamp: string } };
       };
       const manifoldId = Object.keys(valves).find((mid) =>
         (valves[mid] as unknown as { _id: string }[]).some((x) => x._id === vv._id)
@@ -468,7 +470,7 @@ export default function ReportsPage() {
       return [
         manifoldName,
         vv.valveNumber,
-        vv.operationalData.currentStatus,
+        valveLabel(vv.operationalData),
         vv.operationalData.mode,
         vv.operationalData.cycleCount,
         (vv.operationalData.totalRuntime / 3600).toFixed(2),
@@ -601,6 +603,7 @@ export default function ReportsPage() {
                 <StatChip label="Total Valves" value={allValves.length} cls="border-border/50 bg-card/60" />
                 <StatChip label="ON" value={valveOn} cls="border-emerald-500/20 bg-emerald-500/10 text-emerald-400" />
                 <StatChip label="OFF" value={valveOff} cls="border-slate-500/20 bg-slate-500/10 text-slate-400" />
+                <StatChip label="Not confirmed" value={valveUnconfirmed} cls="border-amber-500/20 bg-amber-500/10 text-amber-400" />
                 <StatChip label="FAULT" value={valveFault} cls="border-red-500/20 bg-red-500/10 text-red-400" />
                 {allValves.length > 0 && (
                   <StatChip
@@ -677,15 +680,17 @@ export default function ReportsPage() {
                         const vv = v as unknown as {
                           _id: string;
                           valveNumber: number;
-                          operationalData: { currentStatus: string; mode: string; cycleCount: number; totalRuntime: number; lastCommand?: { action: string; timestamp: string } };
+                          operationalData: ValveOpState & { currentStatus: string; mode: string; cycleCount: number; totalRuntime: number; lastCommand?: { action: string; timestamp: string } };
                         };
                         const manifoldId = Object.keys(valves).find((mid) =>
                           (valves[mid] as unknown as { _id: string }[]).some((x) => x._id === vv._id)
                         );
                         const manifoldName = manifolds.find((m) => m._id === manifoldId)?.name ?? '—';
+                        const shown = valveDisplay(vv.operationalData);
                         const statusColor =
-                          vv.operationalData.currentStatus === 'ON' ? 'text-emerald-400' :
-                          vv.operationalData.currentStatus === 'FAULT' ? 'text-red-400' : 'text-slate-400';
+                          shown === 'ON' ? 'text-emerald-400' :
+                          shown === 'FAULT' ? 'text-red-400' :
+                          shown === 'NOT_CONFIRMED' ? 'text-amber-400' : 'text-slate-400';
                         const runtimeHrs = vv.operationalData.totalRuntime / 3600;
                         return (
                           <tr key={`${vv._id}-${idx}`} className="hover:bg-muted/10 transition-colors">
@@ -693,10 +698,11 @@ export default function ReportsPage() {
                             <td className="px-4 py-3 text-xs font-mono">V{vv.valveNumber}</td>
                             <td className="px-4 py-3">
                               <span className={`text-xs font-bold px-2 py-0.5 rounded-full border ${
-                                vv.operationalData.currentStatus === 'ON' ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400' :
-                                vv.operationalData.currentStatus === 'FAULT' ? 'bg-red-500/10 border-red-500/20 text-red-400' :
+                                shown === 'ON' ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400' :
+                                shown === 'FAULT' ? 'bg-red-500/10 border-red-500/20 text-red-400' :
+                                shown === 'NOT_CONFIRMED' ? 'bg-amber-500/10 border-amber-500/20 text-amber-400' :
                                 'bg-slate-500/10 border-slate-500/20 text-slate-400'
-                              } ${statusColor}`}>{vv.operationalData.currentStatus}</span>
+                              } ${statusColor}`}>{valveLabel(vv.operationalData)}</span>
                             </td>
                             <td className="px-4 py-3 text-xs text-muted-foreground">{vv.operationalData.mode}</td>
                             <td className="px-4 py-3 text-xs font-mono tabular-nums">{vv.operationalData.cycleCount}</td>

@@ -14,6 +14,7 @@ import { User, requiresEmailVerification } from '../models/User';
 import { Device } from '../models/Device';
 import { NetworkDevice } from '../models/NetworkDevice';
 import { Manifold } from '../models/Manifold';
+import { statusEntry } from '../services/valveCommands';
 import { Valve } from '../models/Valve';
 import { TTNApplication } from '../models/TTNApplication';
 
@@ -89,8 +90,7 @@ export async function ownedManifoldStatus(socket: ResourceSocketLike, manifoldId
   return {
     manifoldId: manifold.manifoldId,
     valves: (valves as any[]).map((v) => ({
-      valveNumber: v.valveNumber,
-      status: v.operationalData?.currentStatus,
+      ...statusEntry(v),
       mode: v.operationalData?.mode,
     })),
     timestamp: new Date(),

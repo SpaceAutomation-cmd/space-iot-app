@@ -1,6 +1,6 @@
 /**
  * Lists manifold valves that are ON, longest first, and marks those that go OFF right after the
- * MAX_ON (4 hours) update. Run it BEFORE deploying. It only reads: no writes, no MQTT, no index build.
+ * MAX_ON (4 hours) update. Valves with an unknown state are listed separately. Run it BEFORE deploying. It only reads: no writes, no MQTT, no index build.
  *
  *   cd backend && npx ts-node scripts/listLongOnValves.ts
  *
@@ -19,15 +19,20 @@ async function main() {
     autoIndex: false, autoCreate: false, serverSelectionTimeoutMS: 10_000, readPreference: 'secondaryPreferred',
   }).asPromise();
   try {
-    const rows = await listOnValves(conn.db as unknown as ReadOnlyDb);
-    const off = rows.filter((r) => r.goesOffAtUpdate);
-    console.log(`Valves ON or possibly ON: ${rows.length}. Will be switched OFF right after the update: ${off.length}.`);
-    console.table(rows.map((r) => ({
-      manifold: r.manifold, name: r.manifoldName, valve: r.valveNumber, reported: r.reported,
-      'confirmed by board': r.confirmedByBoard ? 'yes' : 'no',
-      'ON since': r.onSince ? r.onSince.toISOString() : 'unknown', hours: r.hoursOn ?? 'unknown',
-      'OFF at update': r.goesOffAtUpdate ? 'YES' : 'no',
+    const { on, unknown, off } = await listOnValves(conn.db as unknown as ReadOnlyDb);
+    const when = (d: Date | null) => (d ? d.toISOString() : '-');
+    console.log(`\n1. ON or possibly ON: ${on.length}. Switched OFF right after the update: ${on.filter((r) => r.goesOffAtUpdate).length}.`);
+    if (on.length) console.table(on.map((r) => ({
+      manifold: r.manifold, name: r.manifoldName, valve: r.valveNumber, 'saved status': r.savedStatus,
+      'confirmed by board': r.confirmedByBoard ? 'yes' : 'no', 'last ON command': when(r.lastOnCommand),
+      'ON since': when(r.onSince), hours: r.hoursOn ?? 'unknown', 'OFF at update': r.goesOffAtUpdate ? 'YES' : 'no',
     })));
+    console.log(`\n2. UNKNOWN: ${unknown.length}. The saved status is not proof. The update sends these nothing; check them on site.`);
+    if (unknown.length) console.table(unknown.map((r) => ({
+      manifold: r.manifold, name: r.manifoldName, valve: r.valveNumber, 'saved status': r.savedStatus,
+      'last ON command': when(r.lastOnCommand), why: r.reason,
+    })));
+    console.log(`\n3. Reported OFF by the board after the last ON command: ${off}.`);
   } finally {
     await conn.close();
   }

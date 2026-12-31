@@ -6,6 +6,8 @@ import { apiFetch } from '@/lib/apiFetch';
 import type { ConsoleWidget } from '@/store/slices/consoleSlice';
 import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
 import { CONTROL_DENIED_HINT } from '@/lib/equipmentControl';
+import { serverReason } from '@/lib/valveStatus';
+import { AllRelaysOnDialog } from '@/components/valves/valveActions';
 
 interface Props {
   widget: ConsoleWidget;
@@ -36,28 +38,32 @@ export function RelayGridWidget({ widget, liveValue, isEditMode }: Props) {
   })();
 
   const [localRelays, setLocalRelays] = useState<boolean[]>(Array(relayCount).fill(false));
+  const [allOnOpen, setAllOnOpen] = useState(false);
   const relays = liveRelays.length >= relayCount ? liveRelays : localRelays;
 
   const sendControl = async (relay: number | 'all', state: boolean) => {
-    if (!deviceId || isEditMode || viewOnly) return;
-    try {
-      await apiFetch(API_ENDPOINTS.DEVICE_CONTROL(deviceId), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ relay, state }),
+    if (isEditMode || viewOnly) return;
+    if (!deviceId) throw new Error('No device is set for this widget.');
+    const res = await apiFetch(API_ENDPOINTS.DEVICE_CONTROL(deviceId), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ relay, state }),
+    });
+    if (!res.ok) throw new Error(await serverReason(res, 'Command not sent'));
+    if (relay === 'all') {
+      setLocalRelays(Array(relayCount).fill(state));
+    } else {
+      setLocalRelays(prev => {
+        const next = [...prev];
+        next[relay] = state;
+        return next;
       });
-      if (relay === 'all') {
-        setLocalRelays(Array(relayCount).fill(state));
-      } else {
-        setLocalRelays(prev => {
-          const next = [...prev];
-          next[relay] = state;
-          return next;
-        });
-      }
-    } catch {
-      // silently fail — MQTT will reflect real state
     }
+  };
+  const [error, setError] = useState<string | null>(null);
+  const send = async (relay: number | 'all', state: boolean) => {
+    setError(null);
+    try { await sendControl(relay, state); } catch (err) { setError(err instanceof Error ? err.message : 'Command not sent'); }
   };
 
   return (
@@ -69,15 +75,20 @@ export function RelayGridWidget({ widget, liveValue, isEditMode }: Props) {
           <span className="text-[10px] px-2 py-0.5 rounded border border-border/40 text-muted-foreground" title={CONTROL_DENIED_HINT}>View only</span>
         ) : <div className="flex gap-1.5">
           <button
-            onClick={() => sendControl('all', false)}
+            onClick={() => { void send('all', false); }}
             className="text-[10px] px-2 py-0.5 rounded border border-red-500/30 bg-red-500/08 text-red-400 hover:bg-red-500/15 transition-colors"
           >All OFF</button>
           <button
-            onClick={() => sendControl('all', true)}
+            onClick={() => { if (!isEditMode) setAllOnOpen(true); }}
             className="text-[10px] px-2 py-0.5 rounded border border-cyan-500/30 bg-cyan-500/08 text-cyan-400 hover:bg-cyan-500/15 transition-colors"
           >All ON</button>
         </div>}
+        {allOnOpen && (
+          <AllRelaysOnDialog deviceName={widget.label || 'This device'} count={relayCount} onConfirm={() => sendControl('all', true)} onClose={() => setAllOnOpen(false)} />
+        )}
       </div>
+
+      {error && <p role="alert" className="text-[10px] text-red-400">{error}</p>}
 
       {/* Relay grid */}
       <div
@@ -89,7 +100,7 @@ export function RelayGridWidget({ widget, liveValue, isEditMode }: Props) {
           return (
             <button
               key={i}
-              onClick={() => sendControl(i, !on)}
+              onClick={() => { void send(i, !on); }}
               disabled={isEditMode || viewOnly}
               title={viewOnly ? CONTROL_DENIED_HINT : undefined}
               className={`flex flex-col items-center justify-center gap-0.5 rounded-lg border py-2 transition-all ${

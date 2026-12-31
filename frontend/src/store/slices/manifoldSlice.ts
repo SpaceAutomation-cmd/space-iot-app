@@ -1,6 +1,7 @@
 import { createSlice, createAsyncThunk, PayloadAction } from '@reduxjs/toolkit';
 import { API_ENDPOINTS } from '@/lib/config';
 import { apiFetch } from '@/lib/apiFetch';
+import { serverReason } from '@/lib/valveStatus';
 
 // Interfaces
 interface Alarm {
@@ -65,6 +66,12 @@ interface Valve {
     reportedStatus?: 'ON' | 'OFF' | 'FAULT';
     reportedAt?: string;
     autoOffAt?: string;
+    /** Start of the ON period, and an OFF the board has not confirmed (lib/valveStatus.ts valveDisplay). */
+    onSince?: string;
+    offPendingSince?: string;
+    offAlarmAt?: string;
+    /** "Checked on site, valve is closed". */
+    siteCheckedAt?: string;
     mode: 'AUTO' | 'MANUAL';
     lastCommand?: {
       action: 'ON' | 'OFF' | 'PULSE';
@@ -198,6 +205,11 @@ interface ManifoldState {
   error: string | null;
 }
 
+/** Nothing is waiting for the board any more (OFF confirmed, or checked on site). */
+function clearPending(valve: Valve) {
+  Object.assign(valve.operationalData, { onSince: undefined, autoOffAt: undefined, offPendingSince: undefined, offAlarmAt: undefined });
+}
+
 const initialState: ManifoldState = {
   manifolds: [],
   selectedManifold: null,
@@ -301,7 +313,7 @@ export const deleteManifold = createAsyncThunk(
     });
 
     if (!response.ok) {
-      throw new Error('Failed to delete manifold');
+      throw new Error(await serverReason(response, 'Failed to delete manifold'));
     }
 
     return manifoldId;
@@ -311,24 +323,32 @@ export const deleteManifold = createAsyncThunk(
 export const sendValveCommand = createAsyncThunk(
   'manifolds/sendValveCommand',
   async (
-    { valveId, action }: { valveId: string; action: 'ON' | 'OFF' | 'PULSE' }
+    { valveId, action, durationSec }: { valveId: string; action: 'ON'; durationSec: number } | { valveId: string; action: 'OFF'; durationSec?: undefined }
   ) => {
     const response = await apiFetch(API_ENDPOINTS.VALVE_COMMAND(valveId), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ action }),
+      body: JSON.stringify(action === 'ON' ? { action, duration: durationSec } : { action }),
     });
 
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.message || 'Failed to send valve command');
-    }
+    if (!response.ok) throw new Error(await serverReason(response, 'Failed to send valve command'));
 
     return { valveId, action, ...(await response.json()) };
   }
 );
+
+/** "Checked on site, valve is closed": clears an unconfirmed OFF on the server; sends no command. */
+export const confirmValveClosed = createAsyncThunk('manifolds/confirmValveClosed', async (valveId: string) => {
+  const response = await apiFetch(API_ENDPOINTS.VALVE_CONFIRM_CLOSED(valveId), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true }),
+  });
+  if (!response.ok) throw new Error(await serverReason(response, 'Could not save the site check'));
+  return (await response.json()) as { valveId: string; siteCheckedAt: string };
+});
 
 export const createSchedule = createAsyncThunk(
   'manifolds/createSchedule',
@@ -569,13 +589,21 @@ const manifoldSlice = createSlice({
 
       // Update valves in state
       if (state.valves[manifoldKey]) {
-        valveUpdates.forEach((update: { valveNumber: number; status: 'ON' | 'OFF' | 'FAULT' }) => {
+        valveUpdates.forEach((update: { valveNumber: number; status: 'ON' | 'OFF' | 'FAULT'; unconfirmed?: boolean }) => {
           const valve = state.valves[manifoldKey].find(
             (v) => v.valveNumber === update.valveNumber
           );
           if (valve) {
             valve.operationalData.currentStatus = update.status;
+            // The server marks an OFF that does not count as a confirmation: keep what is waiting.
+            if (update.unconfirmed) {
+              valve.operationalData.reportedAt = undefined;   // shown as "Not confirmed"
+              return;
+            }
             valve.operationalData.reportedStatus = update.status;
+            valve.operationalData.reportedAt = new Date().toISOString();
+            valve.operationalData.siteCheckedAt = undefined;   // the board's own report is newer
+            if (update.status === 'OFF') clearPending(valve);
             // The controller now reports what was asked for: nothing is pending.
             if (valve.operationalData.requestedStatus === update.status) {
               valve.operationalData.requestedStatus = undefined;
@@ -618,10 +646,19 @@ const manifoldSlice = createSlice({
       if (!event || typeof event.commandId !== 'string') return;
       state.lastCommandStatus = event;
       if (event.status !== 'FAILED' && event.status !== 'EXPIRED') return;
+      const offNotConfirmed = !!event.message?.startsWith('OFF not confirmed');
       Object.values(state.valves).forEach((valveList) => {
         const valve = valveList.find((v) => v._id === event.valveId);
-        if (valve) valve.operationalData.requestedStatus = undefined;
+        if (!valve) return;
+        valve.operationalData.requestedStatus = undefined;
+        if (offNotConfirmed) valve.operationalData.offAlarmAt = event.timestamp ?? new Date().toISOString();
+        // The board refused an ON for a valve that was OFF: it is still OFF.
+        if (event.status === 'FAILED' && event.action === 'ON' && valve.operationalData.currentStatus === 'OFF') clearPending(valve);
       });
+      if (offNotConfirmed) {
+        state.error = event.message as string;
+        return;
+      }
       const verb = event.status === 'FAILED' ? 'failed' : 'timed out';
       state.error = `Valve ${event.valveNumber ?? ''} ${event.action ?? ''} command ${verb}${event.message ? `: ${event.message}` : ''}`
         .replace(/\s+/g, ' ');
@@ -733,17 +770,37 @@ const manifoldSlice = createSlice({
           if (valve) {
             // SCADA-02: a sent command is only a request. currentStatus changes when
             // the controller reports (manifoldStatus), never optimistically here.
-            if (valveAction === 'ON' || valveAction === 'OFF') {
-              valve.operationalData.requestedStatus = valveAction;
-              valve.operationalData.requestedAt = requestedAt ?? new Date().toISOString();
-              valve.operationalData.autoOffAt = valveAction === 'ON' ? autoOffAt : undefined;
-            }
+            const op = valve.operationalData;
+            const at = requestedAt ?? new Date().toISOString();
+            op.requestedStatus = valveAction;
+            op.requestedAt = at;
+            op.autoOffAt = valveAction === 'ON' ? autoOffAt : undefined;
+            // Shown as "Not confirmed" until the board answers.
+            if (valveAction === 'ON') op.onSince ??= at;
+            op.offPendingSince = valveAction === 'OFF' ? op.offPendingSince ?? at : undefined;
+            if (valveAction === 'ON') op.offAlarmAt = undefined;
             valve.operationalData.cycleCount += 1;
           }
         });
       })
       .addCase(sendValveCommand.rejected, (state, action) => {
-        state.error = action.error.message || 'Failed to send valve command';
+        const { valveId, action: valveAction } = action.meta.arg;
+        const valve = Object.values(state.valves).flat().find((v) => v._id === valveId);
+        const reason = `${valve ? `Valve ${valve.valveNumber} ` : ''}${valveAction}: ${action.error.message || 'Failed to send valve command'}`;
+        state.error = state.error ? `${state.error}\n${reason}` : reason;   // one line per valve of a batch
+      })
+
+      .addCase(confirmValveClosed.fulfilled, (state, action) => {
+        const valve = Object.values(state.valves).flat().find((v) => v._id === action.payload.valveId);
+        if (!valve) return;
+        clearPending(valve);
+        valve.operationalData.requestedStatus = undefined;
+        valve.operationalData.siteCheckedAt = action.payload.siteCheckedAt;
+        valve.operationalData.reportedAt = undefined;   // older than the check (browser and server clocks differ)
+      })
+
+      .addCase(deleteManifold.rejected, (state, action) => {
+        state.error = action.error.message || 'Failed to delete manifold';
       })
 
       // Create Schedule

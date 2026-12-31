@@ -8,6 +8,8 @@ process.env.WIFI_ENCRYPTION_KEY = process.env.WIFI_ENCRYPTION_KEY || 'a'.repeat(
 import { test, describe, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { AddressInfo } from 'node:net';
 import express from 'express';
 import mongoose from 'mongoose';
@@ -18,12 +20,13 @@ import { Component } from '../models/Component';
 import { Device } from '../models/Device';
 import { ValveCommand } from '../models/ValveCommand';
 import { ActivityLog } from '../models/ActivityLog';
-import { configureValveTimer, deleteValve, sendValveCommand } from '../controllers/valveController';
+import { configureValveTimer, confirmValveClosed, deleteValve, sendValveCommand } from '../controllers/valveController';
 import { createManifold, deleteManifold, DEFAULT_VALVE_PINS } from '../controllers/manifoldController';
+import { requireEquipmentControlRole } from '../middleware/authorize';
 import { createApiLimiter, valveCommandLimiter } from '../middleware/rateLimiter';
 import {
   AUTO_OFF_RETRY_MS, MAX_VALVE_DURATION_S, OFF_GIVE_UP_MS, OFF_RETRY_GAPS_MS, MqttPublisher,
-  handleManifoldAck, resumeUnconfirmedOffs, runValveAutoOffSweep, settleReportedStatus, switchOffAndConfirm,
+  handleManifoldAck, resumeUnconfirmedOffs, runValveAutoOffSweep, settleReportedStatus, statusEntry, switchOffAndConfirm,
 } from '../services/valveCommands';
 import { listOnValves } from '../services/longOnValvesReport';
 import { memoryCollection, installStubs, matches, seed } from './helpers/memoryModel';
@@ -475,11 +478,133 @@ describe('read-only list before the update', () => {
     const names: Record<string, Loose[]> = { valves: valves.docs, manifolds: manifolds.docs, valvecommands: commands.docs };
     const snapshot = JSON.stringify(names);
     const db = { collection: (n: string) => ({ find: (f: Loose) => ({ toArray: async () => names[n].filter((d) => matches(d, f)) }) }) };
-    const rows = await listOnValves(db);
-    assert.deepEqual(rows.map((r) => [r.valveNumber, r.goesOffAtUpdate, r.confirmedByBoard]), [[3, true, false], [1, true, true], [2, false, true]]);
+    const { on, unknown, off } = await listOnValves(db);
+    assert.deepEqual(on.map((r) => [r.valveNumber, r.goesOffAtUpdate, r.confirmedByBoard]), [[3, true, false], [1, true, true], [2, false, true]]);
+    assert.deepEqual([unknown.map((r) => r.valveNumber), off], [[4], 0]);
     assert.equal(JSON.stringify(names), snapshot, 'nothing changed');
     const pub = board();
     await runValveAutoOffSweep({ publisher: pub });
     assert.deepEqual(actions(pub).sort(), ['OFF1', 'OFF3']);
   });
+
+  test('saved status OFF is not trusted: the last ON command decides, unknown valves are listed apart', async () => {
+    const ago = (h: number) => new Date(Date.now() - h * HOUR);
+    // Old record: only lastCommand, board never reported.
+    await seedValve(1, { lastCommand: { action: 'ON', timestamp: ago(6) } });
+    // OFF was sent after the ON, but never confirmed.
+    const lost = await seedValve(2, { requestedStatus: 'OFF', requestedAt: ago(1), lastCommand: { action: 'OFF', timestamp: ago(1) } });
+    await seed(commands, { commandId: 'a', valveId: lost._id, action: 'ON', status: 'EXPIRED', createdAt: ago(7) });
+    // The board reported OFF after the last ON.
+    const off = await seedValve(3, { reportedStatus: 'OFF', reportedAt: ago(2), requestedStatus: 'OFF' });
+    await seed(commands, { commandId: 'b', valveId: off._id, action: 'ON', status: 'ACKNOWLEDGED', createdAt: ago(3) });
+    // The board reported OFF before the last ON; the ON is only in the history.
+    const stale = await seedValve(4, { reportedStatus: 'OFF', reportedAt: ago(9), requestedStatus: 'OFF' });
+    await seed(commands, { commandId: 'c', valveId: stale._id, action: 'ON', status: 'SENT', createdAt: ago(5) });
+    const names: Record<string, Loose[]> = { valves: valves.docs, manifolds: manifolds.docs, valvecommands: commands.docs };
+    const r = await listOnValves({ collection: (n: string) => ({ find: (f: Loose) => ({ toArray: async () => names[n].filter((d) => matches(d, f)) }) }) });
+    assert.deepEqual(r.on.map((x) => [x.valveNumber, x.savedStatus, x.confirmedByBoard, x.goesOffAtUpdate]), [[1, 'OFF', false, true]]);
+    assert.deepEqual(r.unknown.map((x) => x.valveNumber), [4, 2]);
+    assert.equal(r.off, 1);
+    const pub = board();
+    await runValveAutoOffSweep({ publisher: pub });
+    assert.deepEqual(actions(pub), ['OFF1'], 'the server does what the list says');
+  });
+});
+
+describe('"Checked on site, valve is closed"', () => {
+  const user = { _id: ownerId, name: 'Asha', email: 'asha@example.test', role: 'engineer' };
+  const confirm = async (valve: Loose, over: Loose = {}) => {
+    const res = fakeRes();
+    await confirmValveClosed(req({ params: { id: String(valve._id) }, body: { confirm: true }, user, ...over }, over.pub ?? null), res);
+    return res;
+  };
+  /** The board keeps reporting ON 5 hours after the ON, although OFF was sent. */
+  const stuck = (n: number) => seedValve(n, {
+    currentStatus: 'ON', reportedStatus: 'ON', reportedAt: new Date(), onSince: new Date(Date.now() - 5 * HOUR), requestedStatus: 'OFF',
+    requestedAt: new Date(Date.now() - HOUR), offPendingSince: new Date(Date.now() - HOUR), offAttempts: 8, offAlarmAt: new Date(),
+  });
+
+  test('a silent old board does not block a new ON after 4 hours; one that keeps reporting ON does', async () => {
+    const silent = await seedValve(1);
+    await command(silent, { action: 'ON' }, board());
+    const t = Date.now() + MAX_MS;
+    await runValveAutoOffSweep({ publisher: board(), now: t });
+    assert.ok(silent.operationalData.offPendingSince);
+    assert.equal((await command(silent, { action: 'ON' }, board())).statusCode, 200);
+    assert.equal((await command(await stuck(2), { action: 'ON' }, board())).body.code, 'MAX_ON_REACHED');
+  });
+
+  test('clears the block, sends nothing, keeps user and time, and a new ON works afterwards', async () => {
+    const valve = await stuck(2);
+    const pub = board();
+    const res = await confirm(valve, { pub });
+    assert.equal(res.statusCode, 200);
+    assert.equal(pub.sent.length, 0, 'never sends a command');
+    assert.equal(commands.docs.length, 0);
+    const op = valve.operationalData;
+    assert.deepEqual([op.offPendingSince, op.offRetryAt, op.onSince, op.autoOffAt], [undefined, undefined, undefined, undefined]);
+    assert.ok(op.siteCheckedAt instanceof Date);
+    assert.equal(String(op.siteCheckedBy), String(ownerId));
+    assert.equal(op.currentStatus, 'ON', 'the device-reported state is not rewritten');
+    const log = logs.docs.find((l) => l.action === 'VALVE_CLOSED_CONFIRMED_ON_SITE');
+    assert.equal(String(log.user), String(ownerId));
+    assert.equal(log.userName, 'Asha');
+    assert.ok(log.timestamp instanceof Date);
+    await runValveAutoOffSweep({ publisher: pub });
+    assert.equal(pub.sent.length, 0, 'no OFF or ON follows');
+    assert.equal((await command(valve, { action: 'ON', duration: 600 }, pub)).statusCode, 200);
+  });
+
+  test('the board reports ON again afterwards: OFF is sent again, and ON is not locked out', async () => {
+    const valve = await stuck(1);
+    await confirm(valve);
+    valve.operationalData.reportedAt = new Date(Date.now() + 10);
+    const pub = board();
+    await runValveAutoOffSweep({ publisher: pub, now: Date.now() + 20 });
+    assert.deepEqual(actions(pub), ['OFF1']);
+    valve.operationalData.reportedAt = new Date(Date.now() + 10_000);
+    assert.equal((await command(valve, { action: 'ON' }, pub)).statusCode, 200);
+  });
+
+  test('a delete that a silent board blocked works after the check', async () => {
+    const valve = await seedValve(3);
+    const pub = board();
+    await command(valve, { action: 'ON' }, pub);
+    await command(valve, { action: 'OFF' }, pub);
+    await confirm(valve);
+    const res = fakeRes();
+    await deleteValve(req({ params: { id: String(valve._id) } }, pub), res);
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  });
+
+  test('refused: another user, no confirmation, nothing waiting, a valve that is running', async () => {
+    const valve = await stuck(1);
+    assert.equal((await confirm(valve, { user: { _id: strangerId, role: 'admin' } })).statusCode, 403);
+    assert.equal((await confirm(valve, { body: {} })).body.code, 'CONFIRMATION_REQUIRED');
+    assert.ok(valve.operationalData.offPendingSince, 'still blocked');
+    const running = await seedValve(2);
+    await command(running, { action: 'ON' }, board());
+    assert.equal((await confirm(running)).body.code, 'NOTHING_TO_CONFIRM');
+    assert.ok(running.operationalData.autoOffAt, 'a running valve keeps its OFF time');
+    assert.equal(logs.docs.filter((l) => l.action === 'VALVE_CLOSED_CONFIRMED_ON_SITE').length, 0);
+  });
+
+  test('the route needs a control role', () => {
+    const routes = readFileSync(path.join(__dirname, '..', 'routes', 'valveRoutes.ts'), 'utf8');
+    assert.match(routes, /post\('\/:id\/confirm-closed', requireEquipmentControlRole\('valves', 'confirm_closed'\)/);
+    const res = fakeRes();
+    let passed = false;
+    requireEquipmentControlRole('valves', 'confirm_closed')(req({ user: { _id: ownerId, role: 'operator', isActive: true } }), res, () => { passed = true; });
+    assert.equal(res.statusCode, 403);
+    assert.equal(passed, false);
+  });
+});
+
+test('manifoldStatus marks an OFF the board did not confirm', () => {
+  const entry = (op: Loose) => statusEntry({ valveNumber: 1, operationalData: op });
+  assert.deepEqual(entry({ currentStatus: 'OFF', reportedAt: new Date() }), { valveNumber: 1, status: 'OFF' });
+  assert.deepEqual(entry({ currentStatus: 'ON', offPendingSince: new Date() }), { valveNumber: 1, status: 'ON' });
+  for (const op of [{}, { reportedAt: new Date(), onSince: new Date() }, { reportedAt: new Date(), offPendingSince: new Date() }]) {
+    assert.deepEqual(entry({ currentStatus: 'OFF', ...op }), { valveNumber: 1, status: 'OFF', unconfirmed: true });
+  }
 });

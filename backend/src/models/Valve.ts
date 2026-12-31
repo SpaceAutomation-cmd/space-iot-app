@@ -45,6 +45,9 @@ export interface IValve extends mongoose.Document {
     offAttempts?: number;
     offRetryAt?: Date;
     offAlarmAt?: Date;
+    /** "Checked on site, valve is closed": when and by whom. Not a device report. */
+    siteCheckedAt?: Date;
+    siteCheckedBy?: mongoose.Types.ObjectId;
   };
 
   position: {
@@ -210,7 +213,9 @@ const valveSchema = new mongoose.Schema({
     offPendingSince: { type: Date },
     offAttempts: { type: Number, min: 0 },
     offRetryAt: { type: Date },
-    offAlarmAt: { type: Date }
+    offAlarmAt: { type: Date },
+    siteCheckedAt: { type: Date },
+    siteCheckedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
   },
 
   position: {

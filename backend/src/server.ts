@@ -373,6 +373,7 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
         try { statusData = JSON.parse(message.toString()); } catch { console.warn(`Invalid JSON in manifold status from ${manifoldId}`); return; }
         // Only well-formed entries (valveNumber + ON/OFF/FAULT) reach the valves (services/valveCommands.ts).
         const reported = validStatusEntries(statusData?.valves);
+        const unconfirmedOff = new Set<number>();
         const manifold = await Manifold.findOne({ manifoldId });
         if (manifold) {
           for (const valveData of reported) {
@@ -390,7 +391,7 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
               { returnDocument: 'after' }
             );
             // A reported OFF ends the ON period and confirms a pending OFF (N-01).
-            if (updatedValve) await settleReportedStatus(updatedValve, valveData.status, reportedAt.getTime());
+            if (updatedValve && !(await settleReportedStatus(updatedValve, valveData.status, reportedAt.getTime()))) unconfirmedOff.add(valveData.valveNumber);
             if (
               updatedValve?.alarmConfig?.enabled &&
               updatedValve.alarmConfig.ruleType === 'STATUS' &&
@@ -416,7 +417,7 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
         }
         io.to(`manifold-${manifoldId}`).emit('manifoldStatus', {
           manifoldId,
-          valves: reported,
+          valves: reported.map((v) => (unconfirmedOff.has(v.valveNumber) ? { ...v, unconfirmed: true } : v)),
           timestamp: statusData?.timestamp || Date.now()
         });
       } else if (type === 'online') {

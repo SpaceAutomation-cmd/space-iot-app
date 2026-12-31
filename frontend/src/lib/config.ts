@@ -66,6 +66,7 @@ export const API_ENDPOINTS = {
   VALVES: `${API_BASE_URL}/api/valves`,
   VALVE_DETAIL: (id: string) => `${API_BASE_URL}/api/valves/${id}`,
   VALVE_COMMAND: (id: string) => `${API_BASE_URL}/api/valves/${id}/command`,
+  VALVE_CONFIRM_CLOSED: (id: string) => `${API_BASE_URL}/api/valves/${id}/confirm-closed`,
   VALVE_STATUS: (id: string) => `${API_BASE_URL}/api/valves/${id}/status`,
   VALVE_HISTORY: (id: string) => `${API_BASE_URL}/api/valves/${id}/history`,
   VALVE_ALARMS: (id: string) => `${API_BASE_URL}/api/valves/${id}/alarms`,

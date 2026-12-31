@@ -30,7 +30,7 @@ import { Valve } from '../models/Valve';
 import { Manifold } from '../models/Manifold';
 import { ValveCommand } from '../models/ValveCommand';
 import {
-  MAX_VALVE_DURATION_S, MAX_VALVE_ON_MS, OFF_STATUS_SETTLE_MS, ValveOpState, continuingOnSince, knownOnSince, mayBeOn, needsOffTime,
+  MAX_VALVE_DURATION_S, MAX_VALVE_ON_MS, OFF_STATUS_SETTLE_MS, ValveOpState, continuingOnSince, knownOnSince, mayBeOn, needsOffTime, offIsConfirmed,
 } from '../utils/valveOnTime';
 
 /** MAX_ON: longest ON accepted by the API and sent to the firmware (4 hours). */
@@ -187,7 +187,7 @@ export function commandStatusEvent(manifoldCode: string, command: any, message?:
 
 const OP = 'operationalData.';
 /** What this file needs of a stored Valve / Manifold / ValveCommand document. */
-interface ValveRecord { _id: Types.ObjectId; valveId?: string; valveNumber: number; manifoldId?: Types.ObjectId; operationalData?: ValveOpState }
+interface ValveRecord { _id: Types.ObjectId; valveId?: string; valveNumber: number; position?: { zone?: string }; manifoldId?: Types.ObjectId; operationalData?: ValveOpState }
 interface ManifoldRecord { _id: Types.ObjectId; manifoldId: string; owner?: unknown }
 interface CommandRecord { commandId: string; status: string; errorMessage?: string; createdAt?: Date; autoOffAt?: Date; valveId?: unknown; valveNumber?: number; action?: string }
 type UpdateResult = { matchedCount?: number; n?: number } | null | undefined;
@@ -377,7 +377,7 @@ async function setMissingOffTimes(now: number) {
   const candidates = await findValves({
     [OP + 'autoOffAt']: null,
     [OP + 'offPendingSince']: null,
-    $or: [{ [OP + 'currentStatus']: { $in: ['ON', 'FAULT'] } }, { [OP + 'requestedStatus']: 'ON' }],
+    $or: [{ [OP + 'currentStatus']: { $in: ['ON', 'FAULT'] } }, { [OP + 'requestedStatus']: 'ON' }, { [OP + 'requestedStatus']: null, [OP + 'lastCommand.action']: 'ON' }],
   });
   for (const valve of candidates) {
     const op = valve.operationalData ?? {};
@@ -387,9 +387,11 @@ async function setMissingOffTimes(now: number) {
       const lastOn = await latestCommand({ valveId: valve._id, action: 'ON', status: { $ne: 'FAILED' } });
       since = knownOnSince(op, lastOn?.createdAt) ?? now;
     }
+    // Someone confirmed it closed after the last OFF, yet the board reports ON: nobody asked for that.
+    const offNow = !!op.siteCheckedAt && op.requestedStatus === 'OFF';
     await Valve.updateOne(
       { _id: valve._id, ...opUnchanged(op, ['autoOffAt', 'offPendingSince', 'requestedAt']) },
-      opUpdate({ onSince: new Date(since), autoOffAt: new Date(since + MAX_VALVE_ON_MS) }),
+      opUpdate({ onSince: new Date(since), autoOffAt: new Date(offNow ? now : since + MAX_VALVE_ON_MS) }),
     );
   }
 }
@@ -397,7 +399,8 @@ async function setMissingOffTimes(now: number) {
 async function raiseOffAlarms(deps: SweepDeps, now: number) {
   const overdue = await findValves({ [OP + 'offPendingSince']: { $lte: new Date(now - OFF_GIVE_UP_MS) }, [OP + 'offAlarmAt']: null });
   for (const valve of overdue) {
-    const message = `OFF not confirmed: valve ${valve.valveNumber} did not confirm OFF. It may still be ON. Check it on site.`;
+    const name = valve.position?.zone ? `valve ${valve.valveNumber} (${valve.position.zone})` : `valve ${valve.valveNumber}`;
+    const message = `OFF not confirmed: ${name} did not confirm OFF. It may still be ON. Check it on site.`;
     const r = await Valve.updateOne(
       { _id: valve._id, [OP + 'offPendingSince']: valve.operationalData?.offPendingSince, [OP + 'offAlarmAt']: null },
       {
@@ -433,15 +436,42 @@ export async function resumeUnconfirmedOffs(manifoldId: Types.ObjectId, now = Da
 /**
  * Called with the valve as stored after a status message. A reported OFF ends the ON period and any
  * pending OFF, unless a command was sent so recently that the message may be older than it.
+ * Returns false when the reported OFF does not count as a confirmation.
  */
 export async function settleReportedStatus(valve: ValveRecord, status: 'ON' | 'OFF' | 'FAULT', now = Date.now()) {
-  if (status !== 'OFF') return;
+  if (status !== 'OFF') return true;
   const op = valve.operationalData ?? {};
-  if (!(Object.keys(OFF_CONFIRMED) as Array<keyof ValveOpState>).some((k) => op[k] !== undefined && op[k] !== null)) return;
+  if (!(Object.keys(OFF_CONFIRMED) as Array<keyof ValveOpState>).some((k) => op[k] !== undefined && op[k] !== null)) return true;
   const wait = op.requestedStatus === 'ON' ? VALVE_COMMAND_TIMEOUT_MS : OFF_STATUS_SETTLE_MS;
-  if (op.requestedAt && now - new Date(op.requestedAt).getTime() < wait) return;
-  await Valve.updateOne({ _id: valve._id, ...opUnchanged(op, ['requestedAt']) }, opUpdate(OFF_CONFIRMED));
+  if (op.requestedAt && now - new Date(op.requestedAt).getTime() < wait) return false;
+  return matched(await Valve.updateOne({ _id: valve._id, ...opUnchanged(op, ['requestedAt']) }, opUpdate(OFF_CONFIRMED)));
 }
+
+/**
+ * "Checked on site, valve is closed": a person confirms what the board never did. Ends the pending
+ * OFF and the earlier ON period, so the valve can be deleted or switched ON again. It sends nothing
+ * and leaves the device-reported state and the alarms alone; if the board reports ON afterwards, the
+ * sweep acts on it again. Returns null when no OFF is waiting for confirmation.
+ */
+export function confirmClosedOnSite(valveId: Types.ObjectId, userId: unknown, now = Date.now()) {
+  return withValveLock(String(valveId), async () => {
+    const [valve] = await findValves({ _id: valveId });
+    const op = valve?.operationalData;
+    if (!op?.offPendingSince || op.requestedStatus === 'ON') return null;
+    const done = matched(await Valve.updateOne(
+      { _id: valve._id, ...opUnchanged(op, ['requestedAt', 'offPendingSince']) },
+      opUpdate({ ...OFF_CONFIRMED, siteCheckedAt: new Date(now), siteCheckedBy: userId }),
+    ));
+    return done ? { offPendingSince: op.offPendingSince as Date, siteCheckedAt: new Date(now) } : null;
+  });
+}
+
+/** `unconfirmed` marks an OFF that must not be shown as OFF (manifoldStatus event). */
+export const statusEntry = (valve: { valveNumber: number; operationalData?: ValveOpState | null }) => ({
+  valveNumber: valve.valveNumber,
+  status: valve.operationalData?.currentStatus,
+  ...(valve.operationalData?.currentStatus === 'OFF' && !offIsConfirmed(valve.operationalData) ? { unconfirmed: true } : {}),
+});
 
 /**
  * Before a delete: send OFF to every valve, then wait until each one that is or may be ON confirms.
@@ -481,7 +511,7 @@ export function offNotConfirmedBody(what: 'Manifold' | 'Valve', valves: ValveRec
   return {
     error: 'VALVE_OFF_NOT_CONFIRMED',
     code: 'VALVE_OFF_NOT_CONFIRMED',
-    message: `${what} not deleted: ${list} did not confirm OFF and may still be ON. Check that the board is online, or check the valve on site, then try again.`,
+    message: `${what} not deleted: ${list} did not confirm OFF and may still be ON. Check that the board is online and try again. If the valve is closed on site, choose "Checked on site, valve is closed" for it first.`,
     unconfirmedValves: valves.map((v) => ({ _id: String(v._id), valveId: v.valveId, valveNumber: v.valveNumber })),
   };
 }
