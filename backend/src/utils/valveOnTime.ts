@@ -77,6 +77,11 @@ export function knownOnSince(op: Op, lastOnCommandAt?: Time): number | undefined
     ?? ms(lastOnCommandAt);
 }
 
+/** The last command was OFF, yet the board reports the valve energised: nobody asked for that, so OFF is due now. */
+export function reportedOnAfterOff(op: Op): boolean {
+  return op?.requestedStatus === 'OFF' && (op.currentStatus === 'ON' || op.currentStatus === 'FAULT');
+}
+
 /** ON (or possibly ON) with neither a stored OFF time nor an OFF under way: the server must set one. */
 export function needsOffTime(op: Op): boolean {
   return mayBeOn(op) && !op?.autoOffAt && !op?.offPendingSince;

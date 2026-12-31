@@ -7,7 +7,7 @@
  *   off      the board reported OFF after the last ON command (only counted).
  * Uses only `find` on the raw collections (no Mongoose model, no index build).
  */
-import { MAX_VALVE_ON_MS, ValveOpState, knownOnSince, mayBeOn } from '../utils/valveOnTime';
+import { MAX_VALVE_ON_MS, ValveOpState, knownOnSince, mayBeOn, needsOffTime, reportedOnAfterOff } from '../utils/valveOnTime';
 
 /** Fields read from the `valves`, `manifolds` and `valvecommands` documents. */
 interface Row {
@@ -71,7 +71,9 @@ export async function listOnValves(db: ReadOnlyDb, now = Date.now()): Promise<Va
         confirmedByBoard: op.currentStatus === 'ON' || op.currentStatus === 'FAULT',
         onSince: since === undefined ? null : new Date(since),
         hoursOn: since === undefined ? null : Math.round((now - since) / 360_000) / 10,
-        goesOffAtUpdate: op.autoOffAt ? time(op.autoOffAt) <= now : since !== undefined && since + MAX_VALVE_ON_MS <= now,
+        goesOffAtUpdate: op.autoOffAt
+          ? time(op.autoOffAt) <= now
+          : (needsOffTime(op) && reportedOnAfterOff(op)) || (since !== undefined && since + MAX_VALVE_ON_MS <= now),
       });
     } else if (Math.max(op.reportedStatus === 'OFF' ? time(op.reportedAt) : 0, time(op.siteCheckedAt)) > lastOn) {
       report.off += 1;

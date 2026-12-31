@@ -31,6 +31,7 @@ import { Manifold } from '../models/Manifold';
 import { ValveCommand } from '../models/ValveCommand';
 import {
   MAX_VALVE_DURATION_S, MAX_VALVE_ON_MS, OFF_STATUS_SETTLE_MS, ValveOpState, continuingOnSince, knownOnSince, mayBeOn, needsOffTime, offIsConfirmed,
+  reportedOnAfterOff,
 } from '../utils/valveOnTime';
 
 /** MAX_ON: longest ON accepted by the API and sent to the firmware (4 hours). */
@@ -372,7 +373,10 @@ async function automaticOff(
   if (r.outcome === 'issued') results.push({ valveId: String(valve._id), status: r.command.status });
 }
 
-/** Valves switched ON before MAX_ON existed, or reported ON without a command: OFF time = last ON + MAX_ON. */
+/**
+ * Valves switched ON before MAX_ON existed, or reported ON without a command: OFF time = last ON + MAX_ON.
+ * A valve reported ON / FAULT although the last command was OFF is due at once.
+ */
 async function setMissingOffTimes(now: number) {
   const candidates = await findValves({
     [OP + 'autoOffAt']: null,
@@ -387,8 +391,7 @@ async function setMissingOffTimes(now: number) {
       const lastOn = await latestCommand({ valveId: valve._id, action: 'ON', status: { $ne: 'FAILED' } });
       since = knownOnSince(op, lastOn?.createdAt) ?? now;
     }
-    // Someone confirmed it closed after the last OFF, yet the board reports ON: nobody asked for that.
-    const offNow = !!op.siteCheckedAt && op.requestedStatus === 'OFF';
+    const offNow = reportedOnAfterOff(op);
     await Valve.updateOne(
       { _id: valve._id, ...opUnchanged(op, ['autoOffAt', 'offPendingSince', 'requestedAt']) },
       opUpdate({ onSince: new Date(since), autoOffAt: new Date(offNow ? now : since + MAX_VALVE_ON_MS) }),
@@ -505,7 +508,7 @@ export async function switchOffAndConfirm(p: {
 }
 
 /** 409 body of a refused delete: names every valve that did not confirm OFF. */
-export function offNotConfirmedBody(what: 'Manifold' | 'Valve', valves: ValveRecord[]) {
+export function offNotConfirmedBody(what: 'Manifold' | 'Valve' | 'Device', valves: ValveRecord[]) {
   const names = valves.map((v) => `Valve ${v.valveNumber}`).sort();
   const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
   return {
@@ -579,9 +582,14 @@ export async function handleManifoldAck(manifoldCode: string, raw: Buffer | stri
     command.status = 'FAILED';
     if (command.action === 'ON') {
       // A timed ON that never happened must not trigger an auto-OFF later. A valve that was already
-      // ON keeps its OFF time, and so does a pending OFF.
+      // ON keeps its OFF time, and so does a pending OFF. The OFF time must also still be the one of
+      // THIS command: a newer command writes its own requestedAt / autoOffAt before it is published.
+      const sentAt = new Date(new Date(command.expiresAt).getTime() - VALVE_COMMAND_TIMEOUT_MS);
       await Valve.updateOne(
-        { _id: command.valveId, [OP + 'currentStatus']: 'OFF', [OP + 'requestedStatus']: { $ne: 'OFF' } },
+        {
+          _id: command.valveId, [OP + 'currentStatus']: 'OFF', [OP + 'requestedStatus']: { $ne: 'OFF' },
+          [OP + 'requestedAt']: sentAt, [OP + 'autoOffAt']: command.autoOffAt ?? null,
+        },
         opUpdate({ autoOffAt: undefined, onSince: undefined }),
       );
     }

@@ -65,8 +65,6 @@ import {
   MapPin,
   Network,
   Pencil,
-  Power,
-  PowerOff,
   Radio,
   RefreshCw,
   Save,
@@ -85,7 +83,7 @@ import {
 } from 'lucide-react';
 import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
 import { AUTOMATION_DISABLED_NOTICE, CONTROL_DENIED_HINT, VALVE_AUTOMATION_ENABLED } from '@/lib/equipmentControl';
-import { OffNotConfirmedAlarm, OffPendingNote, useValveActions } from '@/components/valves/valveActions';
+import { OffNotConfirmedAlarm, OffPendingNote, ValveButtons, useValveActions } from '@/components/valves/valveActions';
 import { valveDisplay, valveLabel } from '@/lib/valveStatus';
 
 // ──────────────────────────────────────────────────────────────
@@ -1534,35 +1532,15 @@ export default function ManifoldDetailPage() {
 
                                 {/* Control area */}
                                 <div className="min-w-0 flex-1 space-y-2">
-                                  {globalMode === 'MANUAL' ? (
-                                    <>
-                                      <div className="grid grid-cols-2 gap-1.5">
-                                        <Button
-                                          size="sm"
-                                          onClick={() => askOn([valve])}
-                                          disabled={!canControl || !deviceOnline || isOn}
-                                          className="h-8 bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40"
-                                          title="Asks how long the valve stays ON"
-                                        >
-                                          <Power className="mr-1 h-3 w-3" />
-                                          ON
-                                        </Button>
-                                        <Button
-                                          size="sm"
-                                          variant="outline"
-                                          onClick={() => { void sendOff([valve]); }}
-                                          // Always available: the shown status or online state can be wrong.
-                                          disabled={!canControl}
-                                          className="h-8 disabled:opacity-40"
-                                          title="Turns the valve OFF at once"
-                                        >
-                                          <PowerOff className="mr-1 h-3 w-3" />
-                                          OFF
-                                        </Button>
-                                      </div>
-                                      <OffPendingNote valve={valve} canControl={canControl} onSiteCheck={askSiteCheck} />
-                                    </>
-                                  ) : (
+                                  <ValveButtons
+                                    canControl={canControl}
+                                    showOn={globalMode === 'MANUAL'}
+                                    onDisabled={!deviceOnline || isOn}
+                                    onOn={() => askOn([valve])}
+                                    onOff={() => { void sendOff([valve]); }}
+                                  />
+                                  <OffPendingNote valve={valve} canControl={canControl} onSiteCheck={askSiteCheck} />
+                                  {globalMode !== 'MANUAL' && (
                                     /* AUTO mode — show upcoming schedule status */
                                     <div className="rounded-lg border border-amber-500/20 bg-amber-500/10 p-2.5 space-y-1">
                                       {nextSchedule ? (

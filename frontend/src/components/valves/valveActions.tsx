@@ -9,7 +9,8 @@
 import { ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useDispatch } from 'react-redux';
-import { AlertTriangle, Loader2 } from 'lucide-react';
+import { AlertTriangle, Loader2, Power, PowerOff } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import type { AppDispatch } from '@/store/store';
 import { confirmValveClosed, sendValveCommand } from '@/store/slices/manifoldSlice';
 import { DEFAULT_ON_MINUTES, MAX_ON_MINUTES, NamedValve, ValveOpState, offOverdue, parseOnMinutes, valveName } from '@/lib/valveStatus';
@@ -182,6 +183,40 @@ export function useValveActions(canControl: boolean) {
     </>
   );
   return { askOn, askSiteCheck, sendOff, dialogs };
+}
+
+/** ON / OFF of one valve. OFF is there in every mode; `showOn` is false in AUTO, where the server refuses ON. */
+export function ValveButtons({ canControl, showOn, onDisabled, onOn, onOff }: {
+  canControl: boolean; showOn: boolean; onDisabled: boolean; onOn: () => void; onOff: () => void;
+}) {
+  return (
+    <div className={`grid gap-1.5 ${showOn ? 'grid-cols-2' : 'grid-cols-1'}`}>
+      {showOn && (
+        <Button
+          size="sm"
+          onClick={onOn}
+          disabled={!canControl || onDisabled}
+          className="h-8 bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40"
+          title="Asks how long the valve stays ON"
+        >
+          <Power className="mr-1 h-3 w-3" />
+          ON
+        </Button>
+      )}
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={onOff}
+        // Always available: the shown status or online state can be wrong.
+        disabled={!canControl}
+        className="h-8 disabled:opacity-40"
+        title="Turns the valve OFF at once"
+      >
+        <PowerOff className="mr-1 h-3 w-3" />
+        OFF
+      </Button>
+    </div>
+  );
 }
 
 /** Red alarm on top of the page for every valve whose OFF was never confirmed. */

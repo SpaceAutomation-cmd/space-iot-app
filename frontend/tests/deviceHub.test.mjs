@@ -67,7 +67,7 @@ describe('delete policy', () => {
     assert.equal(H.apiErrorMessage({ message: '<b>Only administrators</b> can delete' }, 'x'), 'bOnly administrators/b can delete');
     assert.equal(H.apiErrorMessage({ error: 'Device not found' }, 'x'), 'Device not found');
     assert.equal(H.apiErrorMessage(null, 'fallback'), 'fallback');
-    assert.equal(H.apiErrorMessage({ message: 'y'.repeat(500) }, 'x').length, 200);
+    assert.equal(H.apiErrorMessage({ message: 'y'.repeat(500) }, 'x').length, 400);
   });
 });
 

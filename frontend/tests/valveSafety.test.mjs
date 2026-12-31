@@ -153,9 +153,37 @@ describe('ON asks for a time, OFF does not', () => {
     assert.match(scada, /label: 'All ON', action: \(\) => askOn\(manifoldValves\)/);
     assert.match(scada, /disabled=\{batchPending !== null && btn\.key !== 'OFF'\}/);
     const page = read('app/manifolds/[id]/page.tsx');
-    const off = page.slice(page.indexOf('sendOff([valve])'), page.indexOf('sendOff([valve])') + 300);
-    assert.match(off, /disabled=\{!canControl\}/);
+    assert.match(page, /onOff=\{\(\) => \{ void sendOff\(\[valve\]\); \}\}/);
     for (const src of [scada, page]) assert.doesNotMatch(src, /sendValveCommand|onValveCommand/);
+  });
+});
+
+describe('ON / OFF buttons of a valve', () => {
+  const render = (over = {}) => {
+    const clicked = [];
+    const tree = actions.ValveButtons({ canControl: true, showOn: true, onDisabled: false, onOn: () => clicked.push('ON'), onOff: () => clicked.push('OFF'), ...over });
+    const all = findAll(tree, (n) => n.props?.size === 'sm');
+    return { clicked, labels: all.map((b) => textOf(b).trim()), get: (label) => all.find((b) => textOf(b).trim() === label) };
+  };
+  test('AUTO mode: OFF is there and works, ON is not', () => {
+    const r = render({ showOn: false, onDisabled: true });
+    assert.deepEqual(r.labels, ['OFF']);
+    assert.equal(r.get('OFF').props.disabled, false);
+    r.get('OFF').props.onClick();
+    assert.deepEqual(r.clicked, ['OFF']);
+  });
+  test('MANUAL mode: both; a board that is offline or a valve that is ON disables only ON', () => {
+    const r = render({ onDisabled: true });
+    assert.deepEqual(r.labels, ['ON', 'OFF']);
+    assert.deepEqual([r.get('ON').props.disabled, r.get('OFF').props.disabled], [true, false]);
+    assert.equal(render({ canControl: false }).get('OFF').props.disabled, true, 'view-only');
+  });
+  test('the manifold page shows the buttons in every mode; the mode only hides ON', () => {
+    const page = read('app/manifolds/[id]/page.tsx');
+    const area = page.slice(page.indexOf('{/* Control area */}'), page.indexOf('<OffPendingNote'));
+    assert.match(area, /<div className="[^"]*">\s*<ValveButtons\s/, 'first element, outside any condition');
+    assert.match(area, /showOn=\{globalMode === 'MANUAL'\}/);
+    assert.equal(area.match(/globalMode/g).length, 1);
   });
 });
 

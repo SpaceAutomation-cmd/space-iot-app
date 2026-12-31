@@ -21,11 +21,12 @@ import { Device } from '../models/Device';
 import { ValveCommand } from '../models/ValveCommand';
 import { ActivityLog } from '../models/ActivityLog';
 import { configureValveTimer, confirmValveClosed, deleteValve, sendValveCommand } from '../controllers/valveController';
+import { deleteDevice } from '../controllers/deviceController';
 import { createManifold, deleteManifold, DEFAULT_VALVE_PINS } from '../controllers/manifoldController';
 import { requireEquipmentControlRole } from '../middleware/authorize';
 import { createApiLimiter, valveCommandLimiter } from '../middleware/rateLimiter';
 import {
-  AUTO_OFF_RETRY_MS, MAX_VALVE_DURATION_S, OFF_GIVE_UP_MS, OFF_RETRY_GAPS_MS, MqttPublisher,
+  AUTO_OFF_RETRY_MS, VALVE_COMMAND_TIMEOUT_MS, MAX_VALVE_DURATION_S, OFF_GIVE_UP_MS, OFF_RETRY_GAPS_MS, MqttPublisher,
   handleManifoldAck, reportedStatusUpdate, resumeUnconfirmedOffs, runValveAutoOffSweep, settleReportedStatus, statusEntry, switchOffAndConfirm, validStatusEntries,
 } from '../services/valveCommands';
 import { listOnValves } from '../services/longOnValvesReport';
@@ -185,6 +186,36 @@ describe('N-01 — MAX_ON', () => {
     assert.deepEqual(actions(pub).sort(), ['OFF1', 'OFF3']);
     assert.equal(old.operationalData.currentStatus, 'ON', 'not shown as OFF before the board confirms');
     assert.ok(Math.abs(recent.operationalData.autoOffAt.getTime() - (Date.now() + 3 * HOUR)) < 5_000);
+  });
+});
+
+describe('the board reports ON or FAULT although the last command was OFF', () => {
+  for (const status of ['ON', 'FAULT']) {
+    test(`${status}: OFF is sent at once, without a site check`, async () => {
+      const recently = new Date(Date.now() - 60_000);
+      const valve = await seedValve(1, {
+        currentStatus: status, reportedStatus: status, reportedAt: new Date(), requestedStatus: 'OFF', requestedAt: recently,
+        lastCommand: { action: 'OFF', timestamp: recently },
+      });
+      // Its last ON was only 10 minutes ago, so MAX_ON alone would leave it ON for almost 4 hours.
+      await seed(commands, { commandId: 'h', valveId: valve._id, action: 'ON', status: 'ACKNOWLEDGED', createdAt: new Date(Date.now() - 600_000) });
+      const names: Record<string, Loose[]> = { valves: valves.docs, manifolds: manifolds.docs, valvecommands: commands.docs };
+      const { on } = await listOnValves({ collection: (n: string) => ({ find: (f: Loose) => ({ toArray: async () => names[n].filter((d) => matches(d, f)) }) }) });
+      assert.deepEqual(on.map((r) => r.goesOffAtUpdate), [true], 'the read-only list agrees');
+      const pub = board();
+      await runValveAutoOffSweep({ publisher: pub });
+      assert.deepEqual(actions(pub), ['OFF1']);
+      assert.ok(valve.operationalData.offPendingSince, 'retried until confirmed');
+    });
+  }
+
+  test('a valve that was sent ON keeps its time', async () => {
+    const at = new Date(Date.now() - 600_000);
+    const valve = await seedValve(1, { currentStatus: 'ON', reportedStatus: 'ON', reportedAt: new Date(), requestedStatus: 'ON', requestedAt: at, lastCommand: { action: 'ON', timestamp: at } });
+    const pub = board();
+    await runValveAutoOffSweep({ publisher: pub });
+    assert.equal(pub.sent.length, 0);
+    assert.equal(valve.operationalData.autoOffAt.getTime(), at.getTime() + MAX_MS);
   });
 });
 
@@ -449,6 +480,68 @@ describe('N-06 / ownership — deleting', () => {
   });
 });
 
+describe('deleting the board of a manifold', () => {
+  const linked = async (owner: Loose = ownerId) => {
+    const device = await seed(devices, { owner, name: 'Board' });
+    manifold.esp32DeviceId = device._id;
+    return device;
+  };
+  const del = async (device: Loose, pub: MqttPublisher | null) => {
+    const res = fakeRes();
+    await deleteDevice(req({ params: { id: String(device._id) } }, pub), res);
+    return res;
+  };
+
+  test('every valve confirms OFF: the device is deleted after that', async () => {
+    const device = await linked();
+    const valve = await seedValve(1, { currentStatus: 'ON' });
+    const pub = board({ confirm: true });
+    const res = await del(device, pub);
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    assert.deepEqual(actions(pub), ['OFF1']);
+    assert.equal(valve.operationalData.currentStatus, 'OFF');
+    assert.equal(devices.docs.length, 0);
+  });
+
+  test('a valve does not confirm: 409 with its name, the device stays', { timeout: 20_000 }, async () => {
+    const device = await linked();
+    await seedValve(1, { currentStatus: 'ON' });
+    await seedValve(2, { currentStatus: 'ON' });
+    const res = await del(device, board({ confirm: [1] }));
+    assert.equal(res.statusCode, 409);
+    assert.equal(res.body.code, 'VALVE_OFF_NOT_CONFIRMED');
+    assert.match(res.body.message, /^Device not deleted: Valve 2 did not confirm OFF/);
+    assert.deepEqual(res.body.unconfirmedValves.map((v: Loose) => v.valveNumber), [2]);
+    assert.equal(devices.docs.length, 1);
+  });
+
+  test('no broker: a valve that is ON blocks the delete', async () => {
+    const device = await linked();
+    await seedValve(1, { currentStatus: 'ON' });
+    assert.equal((await del(device, null)).statusCode, 409);
+    assert.equal(devices.docs.length, 1);
+  });
+
+  test("another user's device: 404; another user's manifold: 403; no OFF is sent and nothing is deleted", async () => {
+    await seedValve(1, { currentStatus: 'ON' });
+    const pub = board({ confirm: true });
+    assert.equal((await del(await linked(strangerId), pub)).statusCode, 404);
+    const own = await linked();
+    manifold.owner = strangerId;
+    assert.equal((await del(own, pub)).statusCode, 403);
+    assert.equal(pub.sent.length, 0);
+    assert.equal(devices.docs.length, 2);
+  });
+
+  test('a device without a manifold is deleted as before', async () => {
+    const device = await seed(devices, { owner: ownerId, name: 'Sensor' });
+    const pub = board();
+    assert.equal((await del(device, pub)).statusCode, 200);
+    assert.equal(pub.sent.length, 0);
+    assert.equal(devices.docs.length, 0);
+  });
+});
+
 describe('F-06 — default pins of a new manifold', () => {
   test('25, 26, 27, 33 without gpioPins; given pins are kept', async () => {
     assert.deepEqual(DEFAULT_VALVE_PINS, [25, 26, 27, 33]);
@@ -677,5 +770,22 @@ describe('messages of the new and the old manifold firmware', () => {
     assert.equal(events[0][0], 'commandStatus');
     assert.equal(events[0][1].message, 'ON refused: sent before the board connected');
     assert.equal(valve.operationalData.autoOffAt, undefined);
+    assert.equal(valve.operationalData.onSince, undefined);
+    assert.equal(VALVE_COMMAND_TIMEOUT_MS, commands.docs[0].expiresAt.getTime() - valve.operationalData.requestedAt.getTime());
+  });
+
+  test('a late refusal of an old ON leaves the OFF time of a newer command alone', async () => {
+    const valve = await seedValve(1);
+    const pub = board();
+    await command(valve, { action: 'ON', duration: 600 }, pub);
+    await new Promise((r) => setTimeout(r, 5));
+    await command(valve, { action: 'ON', duration: 60 }, pub);
+    const { autoOffAt, onSince } = valve.operationalData;
+    assert.ok(autoOffAt && onSince);
+    assert.equal((await handleManifoldAck('MANIFOLD-A1', refusal(pub.sent[0].payload.commandId))).result, 'failed');
+    assert.deepEqual([valve.operationalData.autoOffAt, valve.operationalData.onSince], [autoOffAt, onSince]);
+    // The newer ON is refused too: now nothing is left to switch OFF.
+    await handleManifoldAck('MANIFOLD-A1', refusal(pub.sent[1].payload.commandId));
+    assert.deepEqual([valve.operationalData.autoOffAt, valve.operationalData.onSince], [undefined, undefined]);
   });
 });

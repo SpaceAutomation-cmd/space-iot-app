@@ -131,5 +131,5 @@ export function apiErrorMessage(body: unknown, fallback: string): string {
   const b = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
   const raw = typeof b.message === 'string' ? b.message : typeof b.error === 'string' ? b.error : '';
   const clean = raw.replace(/[<>]/g, '').trim();
-  return clean ? clean.slice(0, 200) : fallback;
+  return clean ? clean.slice(0, 400) : fallback;
 }
