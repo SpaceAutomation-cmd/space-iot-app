@@ -57,6 +57,14 @@ describe('scada_device.ino link loss (F-03)', () => {
     }
     assert.match(src, /pinMode\(RESET_PIN, INPUT_PULLDOWN\)/);
   });
+  test('an identity in device_secrets.h replaces the saved one, and the broker host never keeps a port', () => {
+    const setup = fn(src, 'void setup()');
+    const saved = setup.indexOf('mqttHost = savedMqttHost');
+    const fixed = setup.indexOf('mqttHost = SPACEIOT_MQTT_HOST');
+    assert.ok(saved > 0 && fixed > saved);
+    assert.ok(setup.indexOf("mqttHost.indexOf(':')") > fixed);
+    assert.match(fn(src, 'bool registerWithBackend()'), /mqttHost\.indexOf\(':'\)/);
+  });
 });
 
 describe('esp32_wifi_device.ino start-up (F-05)', () => {

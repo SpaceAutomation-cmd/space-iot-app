@@ -1,5 +1,5 @@
 /**
- * SpaceIoT SCADA Device Firmware v2.2.0
+ * SpaceIoT SCADA Device Firmware v2.3.0
  *
  * Hardware:
  *   - 8 relay outputs  : GPIO 5, 18, 19, 21, 22, 23, 26, 4
@@ -34,7 +34,7 @@
 
 // ─── Configuration ────────────────────────────────────────────────────────────
 
-#define FIRMWARE_VERSION   "2.2.0"
+#define FIRMWARE_VERSION   "2.3.0"
 #define AP_SSID            "SpaceIoT_Setup"
 // Setup-AP password: per device (spaceiot_secure_transport.h), never a committed constant (M-09).
 #define AP_IP              "192.168.10.1"
@@ -49,6 +49,11 @@
 // defined in spaceiot_secure_transport.h (default: the ISRG roots, Let's Encrypt; a root_ca.h next
 // to this sketch defining ROOT_CA_PEM overrides it). The certificate check is never skipped.
 // Optional device_secrets.h (git-ignored): SPACEIOT_AP_PASSWORD, SPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY.
+//
+// Identity issued before flashing (needed with an external broker such as HiveMQ Cloud, where the
+// login must be created in the broker console first): set all three in device_secrets.h, one file
+// per unit. The unit then never registers itself; only Wi-Fi comes from the setup network.
+//   SPACEIOT_DEVICE_ID, SPACEIOT_DEVICE_API_KEY, SPACEIOT_MQTT_HOST   (see esp32/README.md)
 #if defined(__has_include)
 #  if __has_include("device_secrets.h")
 #    include "device_secrets.h"
@@ -56,6 +61,17 @@
 #endif
 #include "spaceiot_secure_transport.h"
 #include "spaceiot_device_safety.h"   // fail-safe, watchdog, reset button (F-03)
+
+#if defined(SPACEIOT_DEVICE_ID) || defined(SPACEIOT_DEVICE_API_KEY)
+#  if !defined(SPACEIOT_DEVICE_ID) || !defined(SPACEIOT_DEVICE_API_KEY) || !defined(SPACEIOT_MQTT_HOST)
+#    error "Set SPACEIOT_DEVICE_ID, SPACEIOT_DEVICE_API_KEY and SPACEIOT_MQTT_HOST together in device_secrets.h"
+#  endif
+static_assert(sizeof(SPACEIOT_DEVICE_ID) == 25, "SPACEIOT_DEVICE_ID must be the 24-character device id");
+static_assert(sizeof(SPACEIOT_DEVICE_API_KEY) > 1, "SPACEIOT_DEVICE_API_KEY is empty");
+#  define SPACEIOT_FIXED_IDENTITY 1
+#else
+#  define SPACEIOT_FIXED_IDENTITY 0
+#endif
 
 #define UPLINK_INTERVAL_MS 5000     // sensor publish every 5s
 #define HEARTBEAT_MS       10000    // online ping every 10s
@@ -354,6 +370,8 @@ bool registerWithBackend() {
       // Save MQTT broker credentials returned by backend
       if (doc.containsKey("mqttBroker") && doc["mqttBroker"].as<String>().length() > 0)
         mqttHost = doc["mqttBroker"].as<String>();
+      int portAt = mqttHost.indexOf(':');   // older backends sent "host:8883"
+      if (portAt > 0) mqttHost = mqttHost.substring(0, portAt);
       if (doc.containsKey("mqttUser") && doc["mqttUser"].as<String>().length() > 0)
         mqttUser = doc["mqttUser"].as<String>();
       if (doc.containsKey("mqttPassword") && doc["mqttPassword"].as<String>().length() > 0)
@@ -726,6 +744,17 @@ void setup() {
   String savedMqttHost = prefs.getString("mqttHost", "");
   prefs.end();
   if (savedMqttHost.length() > 0) mqttHost = savedMqttHost;
+#if SPACEIOT_FIXED_IDENTITY
+  // device_secrets.h wins over anything saved by an earlier self-registration.
+  deviceId = SPACEIOT_DEVICE_ID;
+  apiKey   = SPACEIOT_DEVICE_API_KEY;
+  mqttUser = "";   // log in as deviceId / apiKey
+  mqttPass = "";
+  mqttHost = SPACEIOT_MQTT_HOST;
+#endif
+  // Backends before this version sent "host:8883"; the port is fixed (MQTT_PORT), DNS needs the host alone.
+  int portAt = mqttHost.indexOf(':');
+  if (portAt > 0) mqttHost = mqttHost.substring(0, portAt);
 
   Serial.println("[CFG] Backend: " + backendUrl);
   Serial.println("[CFG] MQTT:    " + mqttHost);  // shows final resolved host

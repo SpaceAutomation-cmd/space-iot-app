@@ -44,6 +44,14 @@ Credentials go in `device_secrets.h` next to the sketch. It is git-ignored, so n
 #define SPACEIOT_MANIFOLD_CODE  "<manifold code>"       // manifold_controller.ino only
 ```
 
+`scada_device.ino` registers itself and needs no `device_secrets.h` when the backend runs its own broker (`MQTT_MODE=local`). With an external broker (`MQTT_MODE=cloud`, for example HiveMQ Cloud) each unit's login must exist in the broker first, so issue the identity before flashing:
+
+1. Run `powershell -ExecutionPolicy Bypass -File esp32\tools\new_scada_unit.ps1 -Unit 1`. It registers one ESP32 and makes a sketch folder with its `device_secrets.h` in `Documents\SpaceIoT-units\unit-1`.
+2. In the broker console create a login: username = device id, password = `SPACEIOT_DEVICE_API_KEY`, permission to publish and subscribe on `devices/<device id>/#` only.
+3. Flash the sketch from that folder. Repeat for every unit; never flash one folder onto two units.
+
+With `SPACEIOT_DEVICE_ID` set, `scada_device.ino` also needs `SPACEIOT_DEVICE_API_KEY` and `SPACEIOT_MQTT_HOST`, and it never registers itself.
+
 Transport security (`spaceiot_secure_transport.h`):
 
 - MQTT runs over TLS on 8883, and backend calls use HTTPS. Both verify the server certificate against the ISRG roots (Let's Encrypt).

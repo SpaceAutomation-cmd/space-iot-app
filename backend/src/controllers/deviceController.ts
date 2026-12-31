@@ -303,14 +303,21 @@ async function keyMatches(deviceId: Types.ObjectId | string, presented: unknown,
   return verdict !== null;
 }
 
-/** Broker endpoint for the firmware. Never includes credentials. */
-function brokerEndpoint() {
-  const rawBrokerUrl = process.env.MQTT_BROKER_URL || '';
-  const mqttBroker = rawBrokerUrl.replace(/^mqtts?:\/\//, '')
-    || process.env.MQTT_BROKER_HOST
-    || process.env.BACKEND_HOST
-    || 'localhost';
-  return { mqttBroker, mqttPort: Number(process.env.MQTT_PORT) || 1883 };
+/**
+ * Broker endpoint for the firmware: a bare host name and the port. Never includes credentials.
+ * The sketches pass `mqttBroker` to PubSubClient.setServer() as a DNS name, so "host:8883" fails there.
+ */
+export function brokerEndpoint(env: NodeJS.ProcessEnv = process.env) {
+  const envPort = Number(env.MQTT_PORT) || 1883;
+  const raw = env.MQTT_BROKER_URL?.trim();
+  if (raw) {
+    try {
+      const url = new URL(raw.includes('://') ? raw : `mqtt://${raw}`);
+      const tls = url.protocol === 'mqtts:' || url.protocol === 'ssl:' || url.protocol === 'tls:';
+      if (url.hostname) return { mqttBroker: url.hostname, mqttPort: Number(url.port) || (tls ? 8883 : envPort) };
+    } catch { /* not a URL: use the host settings below */ }
+  }
+  return { mqttBroker: env.MQTT_BROKER_HOST || env.BACKEND_HOST || 'localhost', mqttPort: envPort };
 }
 
 /** Valid, unexpired pair code → its user id (does not consume it). */

@@ -78,7 +78,7 @@ Server running on port 5000
 ## Step 5 — Expected Serial Monitor Output (115200 baud)
 
 ```
-=== SpaceIoT SCADA Device v2.2.0 ===
+=== SpaceIoT SCADA Device v2.3.0 ===
 [WiFi] Connecting to YOUR_HOTSPOT...
 [WiFi] Connected: 192.168.137.xxx
 [REG] Registering with backend...

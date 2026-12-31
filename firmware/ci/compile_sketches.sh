@@ -33,7 +33,8 @@ UNO=arduino:avr:uno
 # name | sketch | board | configuration written by write_config
 SKETCHES=(
   "manifold_controller|esp32/manifold_controller.ino|$ESP32|device_secrets"
-  "scada_device|esp32/scada_device.ino|$ESP32|device_secrets"
+  "scada_device|esp32/scada_device.ino|$ESP32|none"
+  "scada_device_fixed_identity|esp32/scada_device.ino|$ESP32|device_secrets"
   "device|esp32/device.ino|$ESP32|device_secrets"
   "dynamic_wifi_device|esp32/dynamic_wifi_device.ino|$ESP32|device_secrets"
   "esp32_wifi_device|esp32/esp32_wifi_device.ino|$ESP32|device_secrets"
@@ -93,6 +94,7 @@ write_config() {
 #define SPACEIOT_DEVICE_ID      "0123456789abcdef01234567"
 #define SPACEIOT_DEVICE_API_KEY "ci-build-only"
 #define SPACEIOT_MANIFOLD_CODE  "CI-BUILD-ONLY"
+#define SPACEIOT_MQTT_HOST      "ci.invalid"
 EOF
       ;;
     glt500t_secrets)
@@ -124,6 +126,7 @@ EOF
         grep -q '^#define PROVISIONING_MODE  *PROVISIONING_MANUAL' "$dir/config.h"
       fi
       ;;
+    none) ;;      # builds without a configuration file
     example) ;;   # the library examples build with their own config.example.h
     *) echo "unknown configuration '$kind'" >&2; return 1 ;;
   esac
