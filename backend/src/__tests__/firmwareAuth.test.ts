@@ -102,3 +102,33 @@ describe('GLT500T EC200U TLS verification default (M-08)', () => {
     assert.match(src, /#warning "MQTT_TLS_VERIFY_SERVER 0/);
   });
 });
+
+describe('GLT500T sketches: task watchdog and TLS 1.2 (F-07, F-08)', () => {
+  const dir = 'firmware/groundwater_glt500t';
+  const cell = code(readRepo(`${dir}/glt500t_ec200u/glt500t_ec200u.ino`));
+  const wifi = code(readRepo(`${dir}/glt500t_wifi/glt500t_wifi.ino`));
+  for (const [name, src] of [['glt500t_ec200u', cell], ['glt500t_wifi', wifi]] as const) {
+    test(`${name} starts the watchdog in setup() and feeds it in loop()`, () => {
+      assert.match(src, /esp_task_wdt_reconfigure\(&wdt\)/, 'ESP32 core 3.x');
+      assert.match(src, /esp_task_wdt_init\(WDT_TIMEOUT_S, true\)/, 'ESP32 core 2.x');
+      assert.match(src, /esp_task_wdt_add\(NULL\)/);
+      assert.match(src.slice(src.indexOf('void setup() {')), /^void setup\(\) \{[^}]*?beginWdt\(\);[^}]*?Wire\.begin/, 'before the first I2C access');
+      assert.match(src, /void loop\(\) \{\s*feedWdt\(\);/);
+    });
+  }
+  test('glt500t_ec200u feeds it in every modem wait loop, so a slow network never restarts the unit', () => {
+    for (const fn of ['bool waitFor(', 'AtResult at(', 'bool waitPrompt(']) {
+      const body = cell.slice(cell.indexOf(fn));
+      assert.match(body.slice(0, body.indexOf('\n}\n')), /while \([^\n]*timeoutMs\) \{\s*feedWdt\(\);/, fn);
+    }
+  });
+  test('glt500t_wifi limits the TLS handshake to less than the watchdog time', () => {
+    assert.match(wifi, /tlsClient\.setHandshakeTimeout\(TLS_HANDSHAKE_S\)/);
+    const num = (n: string) => Number(wifi.match(new RegExp(`#define ${n}\\s+(\\d+)`))?.[1]);
+    // DNS 31 s + TCP connect 30 s + CONNACK 15 s come on top of the handshake.
+    assert.ok(num('TLS_HANDSHAKE_S') + 76 < num('WDT_TIMEOUT_S'));
+  });
+  test('glt500t_ec200u allows TLS 1.2 only', () => {
+    assert.deepEqual([...cell.matchAll(/\\"sslversion\\",%u,(\d)/g)].map((m) => m[1]), ['3']);
+  });
+});
