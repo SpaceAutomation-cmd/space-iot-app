@@ -28,7 +28,7 @@ import { TTNDevice } from '../models/TTNDevice';
 import { TTNApplication } from '../models/TTNApplication';
 import { ActivityLog } from '../models/ActivityLog';
 import { signAccessToken } from '../utils/tokens';
-import { registerDevice, pairCodes, buildDeviceUpdate, normalizeMac } from '../controllers/deviceController';
+import { brokerEndpoint, registerDevice, pairCodes, buildDeviceUpdate, normalizeMac } from '../controllers/deviceController';
 import { internalBrokerHost, mqttAnonymousPolicy, mqttBindHost, verifyDeviceLogin } from '../services/mqttBrokerPolicy';
 import { memoryCollection, installStubs, seed } from './helpers/memoryModel';
 
@@ -154,6 +154,14 @@ describe('C3 — POST /api/devices/register never leaks credentials', () => {
     const r = await register({ mac: 'AA:BB:CC:00:00:02', pairCode: issuePairCode(attacker) }, 'victim-key');
     assert.equal(r.status, 200);
     assert.equal(String(victim.owner), String(owner._id), 'owner unchanged');
+  });
+
+  test('broker endpoint: a bare host name plus the port, as the firmware needs', () => {
+    const ep = (env: Record<string, string>) => brokerEndpoint(env as NodeJS.ProcessEnv);
+    assert.deepEqual(ep({ MQTT_BROKER_URL: 'mqtts://u:p@abc.s1.eu.hivemq.cloud:8883', MQTT_PORT: '1883' }), { mqttBroker: 'abc.s1.eu.hivemq.cloud', mqttPort: 8883 });
+    assert.deepEqual(ep({ MQTT_BROKER_URL: 'mqtts://abc.example.com' }), { mqttBroker: 'abc.example.com', mqttPort: 8883 });
+    assert.deepEqual(ep({ MQTT_BROKER_URL: 'abc.example.com', MQTT_PORT: '8883' }), { mqttBroker: 'abc.example.com', mqttPort: 8883 });
+    assert.deepEqual(ep({ MQTT_BROKER_HOST: '192.168.1.100' }), { mqttBroker: '192.168.1.100', mqttPort: 1883 });
   });
 
   test('invalid MAC → 400', async () => {

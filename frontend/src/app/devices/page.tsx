@@ -1104,11 +1104,11 @@ function HowToConnectGuide({ onAddEsp }: { onAddEsp: () => void }) {
           },
           {
             step: '2', icon: <Wifi className="h-5 w-5" />, title: 'Connect to Hotspot',
-            desc: 'ESP32 broadcasts "SpaceIoT_Setup" (pass: 12345678). Connect your phone or laptop to that WiFi.',
+            desc: 'ESP32 broadcasts "SpaceIoT_Setup". Its password is different for every unit: read it in the Serial Monitor (115200 baud) at power-up.',
           },
           {
             step: '3', icon: <Server className="h-5 w-5" />, title: 'Configure & Connect',
-            desc: 'Open 192.168.10.1, select your WiFi, enter password, set Backend URL to api.spaceautotech.com, save.',
+            desc: 'Open 192.168.10.1, select your WiFi, enter its password and the code from Add ESP32, then save. The Backend URL is already filled in.',
           },
         ].map(s => (
           <div key={s.step} className="flex gap-3">
@@ -1455,7 +1455,8 @@ function AddEspWizard({
                 </div>
                 <div className="rounded-xl bg-muted/40 border border-border/40 px-4 py-3 space-y-1.5 text-xs">
                   <div className="flex justify-between"><span className="text-muted-foreground">Network name</span><span className="font-mono font-semibold">SpaceIoT_Setup</span></div>
-                  <div className="flex justify-between"><span className="text-muted-foreground">Password</span><span className="font-mono font-semibold">12345678</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">Password</span><span className="font-semibold">On the unit label or Serial Monitor</span></div>
+                  <p className="text-muted-foreground leading-relaxed">Every unit has its own password. The Serial Monitor (115200 baud) shows it at power-up.</p>
                 </div>
               </div>
             )}
