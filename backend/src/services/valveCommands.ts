@@ -547,6 +547,10 @@ export async function expireValveCommands(deps: { emit?: Emit; now?: number } = 
 // ─── Device messages ──────────────────────────────────────────────────────────
 
 const VALVE_STATES = new Set(['ON', 'OFF', 'FAULT']);
+/** Why a board says a valve is OFF (esp32/spaceiot_valve_guard.h). Boards with older firmware send none. */
+export const OFF_REASONS = ['RESTART', 'COMMAND', 'TIMER', 'MAX_ON', 'LINK_LOSS', 'ALARM'] as const;
+export type OffReason = (typeof OFF_REASONS)[number];
+export interface StatusEntry { valveNumber: number; status: 'ON' | 'OFF' | 'FAULT'; mode?: 'AUTO' | 'MANUAL'; offReason?: OffReason; offAgoSec?: number }
 
 /** manifolds/<code>/ack. Returns what happened (for logs and tests). */
 export async function handleManifoldAck(manifoldCode: string, raw: Buffer | string, deps: { emit?: Emit; now?: number } = {}) {
@@ -614,12 +618,33 @@ export async function handleManifoldAck(manifoldCode: string, raw: Buffer | stri
  * The reported states of a manifolds/<code>/status message: entries with a valid valveNumber and
  * an ON / OFF / FAULT status only (anything else is dropped instead of written to the valve).
  */
-export function validStatusEntries(valves: unknown): Array<{ valveNumber: number; status: 'ON' | 'OFF' | 'FAULT'; mode?: 'AUTO' | 'MANUAL' }> {
+export function validStatusEntries(valves: unknown): StatusEntry[] {
   if (!Array.isArray(valves)) return [];
   return valves.flatMap((v: any) => {
     if (!v || !Number.isInteger(v.valveNumber) || v.valveNumber < 1 || v.valveNumber > 64) return [];
     if (typeof v.status !== 'string' || !VALVE_STATES.has(v.status)) return [];
     const mode = v.mode === 'AUTO' || v.mode === 'MANUAL' ? v.mode : undefined;
-    return [{ valveNumber: v.valveNumber, status: v.status, ...(mode ? { mode } : {}) }];
+    const offReason = v.status === 'OFF' && OFF_REASONS.includes(v.offReason) ? (v.offReason as OffReason) : undefined;
+    const offAgoSec = offReason && Number.isInteger(v.offAgoSec) && v.offAgoSec >= 0 ? (v.offAgoSec as number) : undefined;
+    return [{
+      valveNumber: v.valveNumber, status: v.status, ...(mode ? { mode } : {}),
+      ...(offReason ? { offReason } : {}), ...(offAgoSec !== undefined ? { offAgoSec } : {}),
+    }];
   });
+}
+
+/** What a status entry changes on its valve: the reported state (SCADA-02) and, for an OFF, why and when. */
+export function reportedStatusUpdate(entry: StatusEntry, reportedAt: Date) {
+  return {
+    $set: {
+      [OP + 'currentStatus']: entry.status,   // mirrors reportedStatus
+      [OP + 'reportedStatus']: entry.status,
+      [OP + 'reportedAt']: reportedAt,
+      ...(entry.mode ? { [OP + 'mode']: entry.mode } : {}),
+      ...(entry.offReason ? { [OP + 'offReason']: entry.offReason } : {}),
+      ...(entry.offAgoSec !== undefined ? { [OP + 'offAt']: new Date(reportedAt.getTime() - entry.offAgoSec * 1000) } : {}),
+      updatedAt: reportedAt,
+    },
+    ...(entry.status === 'OFF' ? {} : { $unset: { [OP + 'offReason']: 1 as const, [OP + 'offAt']: 1 as const } }),
+  };
 }

@@ -26,7 +26,7 @@ import { requireEquipmentControlRole } from '../middleware/authorize';
 import { createApiLimiter, valveCommandLimiter } from '../middleware/rateLimiter';
 import {
   AUTO_OFF_RETRY_MS, MAX_VALVE_DURATION_S, OFF_GIVE_UP_MS, OFF_RETRY_GAPS_MS, MqttPublisher,
-  handleManifoldAck, resumeUnconfirmedOffs, runValveAutoOffSweep, settleReportedStatus, statusEntry, switchOffAndConfirm,
+  handleManifoldAck, reportedStatusUpdate, resumeUnconfirmedOffs, runValveAutoOffSweep, settleReportedStatus, statusEntry, switchOffAndConfirm, validStatusEntries,
 } from '../services/valveCommands';
 import { listOnValves } from '../services/longOnValvesReport';
 import { memoryCollection, installStubs, matches, seed } from './helpers/memoryModel';
@@ -607,4 +607,75 @@ test('manifoldStatus marks an OFF the board did not confirm', () => {
   for (const op of [{}, { reportedAt: new Date(), onSince: new Date() }, { reportedAt: new Date(), offPendingSince: new Date() }]) {
     assert.deepEqual(entry({ currentStatus: 'OFF', ...op }), { valveNumber: 1, status: 'OFF', unconfirmed: true });
   }
+});
+
+describe('messages of the new and the old manifold firmware', () => {
+  // Both texts were written by statusJson() / ackJson() of esp32/spaceiot_valve_guard.h.
+  const NEW_STATUS = '{"manifoldId":"MANIFOLD-A1","deviceId":"0123456789abcdef01234567","timestamp":391000,"valves":[{"valveNumber":1,"status":"OFF","cycleCount":1,"pin":12,"mode":"MANUAL","alarmActive":false,"timerSec":0,"offReason":"LINK_LOSS","offAgoSec":90},{"valveNumber":2,"status":"OFF","cycleCount":1,"pin":13,"mode":"MANUAL","alarmActive":false,"timerSec":0,"offReason":"TIMER","offAgoSec":330},{"valveNumber":3,"status":"ON","cycleCount":1,"pin":14,"mode":"AUTO","alarmActive":false,"timerSec":0},{"valveNumber":4,"status":"FAULT","cycleCount":1,"pin":15,"mode":"MANUAL","alarmActive":true,"timerSec":0}]}';
+  const refusal = (id: string) => `{"commandId":"${id}","manifoldId":"MANIFOLD-A1","deviceId":"0123456789abcdef01234567","valveNumber":1,"action":"ON","success":false,"message":"ON refused: sent before the board connected","timestamp":391000}`;
+
+  /** What server.ts does with a manifolds/{code}/status message. */
+  async function report(message: string, at: Date) {
+    const entries = validStatusEntries(JSON.parse(message).valves);
+    for (const entry of entries) {
+      const updated: Loose = await Valve.findOneAndUpdate({ manifoldId: manifold._id, valveNumber: entry.valveNumber }, reportedStatusUpdate(entry, at), { returnDocument: 'after' });
+      await settleReportedStatus(updated, entry.status, at.getTime());
+    }
+    return entries;
+  }
+
+  test('after a reconnect the server stores the real state, the reason and the time, and ends the ON period', async () => {
+    const all = [await seedValve(1), await seedValve(2), await seedValve(3), await seedValve(4)];
+    const pub = board({ confirm: true });
+    await command(all[0], { action: 'ON' }, pub);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(all[0].operationalData.currentStatus, 'ON');
+    const at = new Date(Date.now() + 10 * 60_000);
+    const entries = await report(NEW_STATUS, at);
+    assert.deepEqual(entries.map((e) => e.offReason), ['LINK_LOSS', 'TIMER', undefined, undefined]);
+    const op = all[0].operationalData;
+    assert.equal(op.currentStatus, 'OFF');
+    assert.equal(op.offReason, 'LINK_LOSS');
+    assert.equal(op.offAt.getTime(), at.getTime() - 90_000);
+    assert.equal(op.autoOffAt, undefined);
+    assert.equal(op.onSince, undefined);
+    assert.equal(all[2].operationalData.currentStatus, 'ON');
+    assert.equal(all[3].operationalData.currentStatus, 'FAULT');
+  });
+
+  test('the reason goes away when the valve is ON again', async () => {
+    const valve = await seedValve(1, { offReason: 'MAX_ON', offAt: new Date() });
+    await report(JSON.stringify({ valves: [{ valveNumber: 1, status: 'ON' }] }), new Date());
+    assert.equal(valve.operationalData.offReason, undefined);
+    assert.equal(valve.operationalData.offAt, undefined);
+  });
+
+  test('the status of an old board (no reason) is still accepted', async () => {
+    const valve = await seedValve(1, { currentStatus: 'ON' });
+    const old = { manifoldId: 'MANIFOLD-A1', deviceId: 'x', timestamp: 5, valves: [{ valveNumber: 1, status: 'OFF', cycleCount: 3, pin: 12, mode: 'AUTO', alarmActive: false, timerSec: 0 }] };
+    assert.deepEqual(await report(JSON.stringify(old), new Date()), [{ valveNumber: 1, status: 'OFF', mode: 'AUTO' }]);
+    assert.equal(valve.operationalData.currentStatus, 'OFF');
+    assert.equal(valve.operationalData.mode, 'AUTO');
+    assert.equal(valve.operationalData.offReason, undefined);
+  });
+
+  test('an unknown reason or a wrong age is dropped, the state is kept', () => {
+    assert.deepEqual(validStatusEntries([
+      { valveNumber: 1, status: 'OFF', offReason: { $gt: '' }, offAgoSec: 5 }, { valveNumber: 2, status: 'OFF', offReason: 'TIMER', offAgoSec: -1 },
+      { valveNumber: 3, status: 'ON', offReason: 'TIMER', offAgoSec: 1 },
+    ]), [{ valveNumber: 1, status: 'OFF' }, { valveNumber: 2, status: 'OFF', offReason: 'TIMER' }, { valveNumber: 3, status: 'ON' }]);
+  });
+
+  test('a refused ON is FAILED with the reason of the board and leaves no OFF time behind', async () => {
+    const valve = await seedValve(1);
+    const pub = board();
+    await command(valve, { action: 'ON' }, pub);
+    assert.ok(Math.abs(pub.sent[0].payload.timestamp - Date.now()) < 5_000, 'the board checks the age of the ON by this');
+    const events: Loose[] = [];
+    const r = await handleManifoldAck('MANIFOLD-A1', refusal(pub.sent[0].payload.commandId), { emit: (_room, event, data) => events.push([event, data]) });
+    assert.equal(r.result, 'failed');
+    assert.equal(events[0][0], 'commandStatus');
+    assert.equal(events[0][1].message, 'ON refused: sent before the board connected');
+    assert.equal(valve.operationalData.autoOffAt, undefined);
+  });
 });

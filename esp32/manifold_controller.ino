@@ -11,6 +11,13 @@
  * - Cycle count tracking per valve
  * - Fault detection and alarm generation
  *
+ * Valve safety (spaceiot_valve_guard.h; a separate task, so it also works while the main loop is
+ * busy with Wi-Fi or the broker):
+ * - every valve is OFF as soon as the board starts
+ * - every ON ends by itself: after its duration, and at the latest 4 hours after the first ON (MAX_ON)
+ * - all valves go OFF 5 minutes after the broker connection is lost (SPACEIOT_FAILSAFE_AFTER_S)
+ * - only a fresh ON is accepted: not an old, retained or repeated one, and none from before a restart
+ *
  * Hardware Requirements:
  * - ESP32 DevKit
  * - 4-Channel Relay Module (Active LOW)
@@ -65,7 +72,8 @@
 #define SPACEIOT_MANIFOLD_CODE ""      // manifold code; the server config may also supply it
 #endif
 #include "spaceiot_secure_transport.h"   // HTTPS / MQTT over TLS with the certificate verified (M-09)
-#include "spaceiot_device_safety.h"      // valve pin map checks, glitch-free outputs (F-02)
+#include "spaceiot_device_safety.h"      // valve pin map checks, glitch-free outputs, watchdog (F-02)
+#include "spaceiot_valve_guard.h"        // valve timers, fresh-ON check, messages (N-01, N-02, N-03)
 // Backend and broker (M-09): HTTPS and MQTT over TLS with the certificate verified
 // (spaceiot_secure_transport.h). Override in device_secrets.h; the broker host must be a DNS
 // name its certificate covers. Plain 1883 / http:// only with SPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY.
@@ -93,16 +101,30 @@ int VALVE_PINS[4] = {12, 13, 14, 15};  // Default pins; replaced by the last map
 int pendingPins[4];                    // new map waiting for every valve to be OFF
 bool pinsPending = false;
 
-// Valve States
-enum ValveStatus { OFF, ON, FAULT };
+// The relay module is active LOW (see the header): LOW = valve ON, HIGH = valve OFF.
+const int RELAY_ON = LOW;
+const int RELAY_OFF = HIGH;
+
+// ---- Shared by the main loop and the valve task: touch these only while holding a ValveLock. ----
+// Never do Wi-Fi, MQTT, HTTP, Preferences (flash) or Serial work while holding it. VALVE_PINS is
+// written only by the main loop, under the lock.
+SemaphoreHandle_t valveMutex = NULL;
+struct ValveLock {
+  ValveLock() { xSemaphoreTake(valveMutex, portMAX_DELAY); }
+  ~ValveLock() { xSemaphoreGive(valveMutex); }
+};
+void driveRelay(int index, bool on) { digitalWrite(VALVE_PINS[index], on ? RELAY_ON : RELAY_OFF); }
+spaceiot::ValveBank valveBank(driveRelay, SPACEIOT_FAILSAFE_AFTER_S * 1000UL);
+bool valvesChangedByTask = false;   // the task switched a valve OFF: the main loop reports it
+// ---- End of shared state ----
+
+const uint32_t VALVE_TASK_PERIOD_MS = 50;
+
+spaceiot::OnGuard onGuard;   // main loop only
+
+// Valve settings, used by the main loop only
 struct Valve {
-  int pin;
-  ValveStatus status;
-  int cycleCount;
-  unsigned long lastToggleTime;
   bool manualOverride;
-  bool autoOffArmed;            // true while a timed ON is running
-  unsigned long autoOffDeadline; // millis() at which the valve must turn OFF
   bool autoMode;                // MODE from manifolds/{id}/config: true = AUTO, false = MANUAL
   // ALARM_CONFIG from manifolds/{id}/config. Evaluated locally for metric "runtime"
   // (seconds ON) and "status"; other metrics are evaluated by the backend.
@@ -124,19 +146,15 @@ const unsigned long STATUS_PUBLISH_INTERVAL = 5000;  // 5 seconds
 const unsigned long HEARTBEAT_INTERVAL = 10000;      // 10 seconds
 const unsigned long WIFI_RECONNECT_INTERVAL = 30000; // 30 seconds
 const unsigned long CONFIG_FETCH_INTERVAL = 60000;   // 1 minute
-
-// Timed ON safety (SCADA-01). A command's "duration" (seconds) is enforced
-// locally, so the valve turns OFF even if the server or network is down.
-const unsigned long MAX_VALVE_DURATION_S = 14400;   // matches backend MAX_VALVE_DURATION_S
-// Optional watchdog: force OFF any valve left ON longer than this, even without a
-// duration. 0 disables it (default: an untimed ON stays ON until commanded OFF).
-const unsigned long MAX_VALVE_ON_S = 0;
+const unsigned long CLOCK_RETRY_INTERVAL = 15000;    // until the server time is known (no ON before that)
+const unsigned long MQTT_RETRY_INTERVAL = 5000;      // 5 seconds
 
 // Timers
 unsigned long lastStatusPublish = 0;
 unsigned long lastHeartbeat = 0;
 unsigned long lastWiFiCheck = 0;
 unsigned long lastConfigFetch = 0;
+unsigned long lastMqttAttempt = 0;
 
 // Objects
 spaceiot::NetClient wifiClient;   // WiFiClientSecure unless SPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY
@@ -148,6 +166,13 @@ Preferences preferences;
 // ============================
 
 void setup() {
+  // Outputs first, before anything slow: every valve OFF on the last pin map received from the
+  // server, else on the default pins.
+  preferences.begin("manifold", false);
+  loadValvePins();
+  initializeValves();
+  startValveTask();
+
   Serial.begin(115200);
   delay(1000);
 
@@ -156,18 +181,13 @@ void setup() {
   Serial.println("MANIFOLD-27 System");
   Serial.println("=================================\n");
 
-  // Initialize preferences
-  preferences.begin("manifold", false);
-
   // Load WiFi credentials from preferences
   loadWiFiCredentials();
 
   // Load or generate Device ID
   loadDeviceID();
 
-  // Initialize GPIO pins: the last map received from the server, else the defaults
-  loadValvePins();
-  initializeValves();
+  printValvePins();
 
   // Connect to WiFi
   connectWiFi();
@@ -179,8 +199,10 @@ void setup() {
   spaceiot::secureClient(wifiClient);
   mqttClient.setServer(MQTT_SERVER.c_str(), MQTT_PORT);
   mqttClient.setCallback(mqttCallback);
-  mqttClient.setKeepAlive(60);
-  mqttClient.setSocketTimeout(30);
+  limitHandshake(wifiClient);
+  mqttClient.setKeepAlive(30);       // a dead connection is noticed within about a minute
+  mqttClient.setSocketTimeout(15);
+  if (!mqttClient.setBufferSize(spaceiot::MQTT_BUFFER_BYTES)) Serial.println("✗ No memory for the MQTT buffer");
 
   // Connect to MQTT
   connectMQTT();
@@ -195,6 +217,7 @@ void setup() {
 
 void loop() {
   unsigned long currentMillis = millis();
+  spaceiot::feedWatchdog();
 
   // Maintain WiFi connection
   if (currentMillis - lastWiFiCheck >= WIFI_RECONNECT_INTERVAL) {
@@ -206,10 +229,18 @@ void loop() {
   }
 
   // Maintain MQTT connection
-  if (!mqttClient.connected()) {
+  if (!mqttClient.connected() && currentMillis - lastMqttAttempt >= MQTT_RETRY_INTERVAL) {
     connectMQTT();
+    lastMqttAttempt = millis();
   }
-  mqttClient.loop();
+  if (mqttClient.loop()) {
+    ValveLock lock;
+    valveBank.linkSeen(millis());
+  }
+
+  // Report valves that the valve task switched OFF. Offline, the status sent after the
+  // reconnect carries the same state and reason.
+  reportTaskChanges();
 
   // Publish status periodically
   if (currentMillis - lastStatusPublish >= STATUS_PUBLISH_INTERVAL) {
@@ -224,13 +255,10 @@ void loop() {
   }
 
   // Fetch configuration periodically
-  if (currentMillis - lastConfigFetch >= CONFIG_FETCH_INTERVAL) {
+  if (currentMillis - lastConfigFetch >= (onGuard.synced() ? CONFIG_FETCH_INTERVAL : CLOCK_RETRY_INTERVAL)) {
     lastConfigFetch = currentMillis;
     fetchManifoldConfig();
   }
-
-  // Turn OFF valves whose timed ON has elapsed (runs even while offline)
-  enforceValveDeadlines();
 
   // Apply a new pin map once no valve is running
   if (pinsPending && !anyValveEnergised()) {
@@ -241,7 +269,66 @@ void loop() {
   // Monitor valve health
   checkValveHealth();
 
-  delay(10);  // Small delay to prevent watchdog issues
+  delay(10);
+}
+
+// ============================
+// Valve Task
+// ============================
+
+/** Ends every ON on time, also while the main loop waits for Wi-Fi, the broker or the server. */
+void valveTask(void*) {
+  esp_task_wdt_add(NULL);
+  for (;;) {
+    {
+      ValveLock lock;
+      if (valveBank.tick(millis())) valvesChangedByTask = true;
+    }
+    spaceiot::feedWatchdog();
+    vTaskDelay(pdMS_TO_TICKS(VALVE_TASK_PERIOD_MS));
+  }
+}
+
+/** The watchdog monitors this (main loop) task and the valve task. Without the task no valve may run. */
+void startValveTask() {
+  valveMutex = xSemaphoreCreateMutex();
+  spaceiot::beginWatchdog();
+  // Above the main loop (priority 1), so that it is never kept waiting.
+  if (valveMutex == NULL || xTaskCreate(valveTask, "valves", 3072, NULL, 3, NULL) != pdPASS) {
+    delay(1000);
+    ESP.restart();
+  }
+}
+
+/** Uptime that does not wrap after 49 days like millis(). */
+uint64_t uptimeMs() { return (uint64_t)esp_timer_get_time() / 1000; }
+
+/** A server time in ms since 1970, 0 when it is missing or not a number. */
+uint64_t serverMs(double value) { return value > 0 && value < 9e15 ? (uint64_t)value : 0; }
+
+/** The default TLS handshake limit equals the watchdog time. */
+void limitHandshake(spaceiot::NetClient& client) {
+#if SPACEIOT_MQTT_TLS
+  client.setHandshakeTimeout(20);
+#else
+  (void)client;
+#endif
+}
+
+void reportTaskChanges() {
+  bool changed;
+  spaceiot::ValveState now[4];
+  {
+    ValveLock lock;
+    changed = valvesChangedByTask;
+    valvesChangedByTask = false;
+    valveBank.copyTo(now);
+  }
+  if (!changed) return;
+  for (int i = 0; i < 4; i++) {
+    if (!now[i].on) Serial.printf("⏱ Valve %d is OFF (%s)\n", i + 1, spaceiot::offReasonName(now[i].offReason));
+  }
+  publishStatus();
 }
 
 // ============================
@@ -274,6 +361,7 @@ void connectWiFi() {
   int attempts = 0;
   while (WiFi.status() != WL_CONNECTED && attempts < 30) {
     delay(500);
+    spaceiot::feedWatchdog();
     Serial.print(".");
     attempts++;
   }
@@ -313,35 +401,39 @@ void connectMQTT() {
 
   String onlineTopic = "manifolds/" + MANIFOLD_ID + "/online";
 
-  int attempts = 0;
-  while (!mqttClient.connected() && attempts < 5) {
-    // client ID = username = DEVICE_ID, password = apiKey; last will marks the manifold offline.
-    if (mqttClient.connect(DEVICE_ID.c_str(), DEVICE_ID.c_str(), DEVICE_API_KEY.c_str(),
-                           onlineTopic.c_str(), 0, true, "false")) {
-      Serial.println("✓ MQTT Connected");
-
-      // Valve commands and valve MODE / ALARM_CONFIG changes
-      String commandTopic = "manifolds/" + MANIFOLD_ID + "/command";
-      String configTopic  = "manifolds/" + MANIFOLD_ID + "/config";
-      mqttClient.subscribe(commandTopic.c_str());
-      mqttClient.subscribe(configTopic.c_str());
-      Serial.print("✓ Subscribed to: ");
-      Serial.print(commandTopic);
-      Serial.print(", ");
-      Serial.println(configTopic);
-
-      // Publish online status
-      publishHeartbeat();
-      publishStatus();
-
-    } else {
-      // rc 4/5 = bad credentials / not authorized: check DEVICE_ID, API key and the manifold link.
-      Serial.print("✗ MQTT Connection failed, rc=");
-      Serial.println(mqttClient.state());
-      delay(2000);
-      attempts++;
-    }
+  // One attempt per call; loop() tries again. client ID = username = DEVICE_ID, password = apiKey;
+  // the last will marks the manifold offline.
+  spaceiot::feedWatchdog();
+  const bool connected = mqttClient.connect(DEVICE_ID.c_str(), DEVICE_ID.c_str(), DEVICE_API_KEY.c_str(),
+                                            onlineTopic.c_str(), 0, true, "false");
+  spaceiot::feedWatchdog();
+  if (!connected) {
+    // rc 4/5 = bad credentials / not authorized: check DEVICE_ID, API key and the manifold link.
+    Serial.print("✗ MQTT Connection failed, rc=");
+    Serial.println(mqttClient.state());
+    return;
   }
+
+  Serial.println("✓ MQTT Connected");
+  onGuard.connected(uptimeMs());   // before subscribing: a retained or queued ON is older than this
+  {
+    ValveLock lock;
+    valveBank.linkSeen(millis());
+  }
+
+  // Valve commands and valve MODE / ALARM_CONFIG changes
+  String commandTopic = "manifolds/" + MANIFOLD_ID + "/command";
+  String configTopic  = "manifolds/" + MANIFOLD_ID + "/config";
+  mqttClient.subscribe(commandTopic.c_str());
+  mqttClient.subscribe(configTopic.c_str());
+  Serial.print("✓ Subscribed to: ");
+  Serial.print(commandTopic);
+  Serial.print(", ");
+  Serial.println(configTopic);
+
+  // Publish online status, then the real valve states with the reason of every OFF
+  publishHeartbeat();
+  publishStatus();
 }
 
 bool isDeviceObjectId(const String& id) {
@@ -402,7 +494,7 @@ void handleConfigMessage(JsonDocument& doc) {
   } else if (type == "AUTO_OFF_TIMER") {
     long sec = doc["autoOffDurationSec"] | -1L;
     if (sec < 0) { Serial.println("✗ Config ignored: invalid autoOffDurationSec"); return; }
-    v.timerSec = (unsigned long)sec > MAX_VALVE_DURATION_S ? MAX_VALVE_DURATION_S : (unsigned long)sec;
+    v.timerSec = (unsigned long)sec > spaceiot::MAX_VALVE_ON_S ? spaceiot::MAX_VALVE_ON_S : (unsigned long)sec;
     snprintf(key, sizeof(key), "timer%d", valveNumber);
     preferences.putULong(key, v.timerSec);
     Serial.printf("✓ Valve %d auto-off timer → %lu s\n", valveNumber, v.timerSec);
@@ -439,11 +531,11 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   String commandId = doc["commandId"] | "";
   int valveNumber = doc["valveNumber"] | 0;
   String action = doc["action"] | "";
-  unsigned long timestamp = doc["timestamp"] | 0;
-  // Seconds to stay ON; 0/absent = no timer. Anything above the max is clamped.
+  uint64_t sentMs = serverMs(doc["timestamp"].as<double>());   // server time of the command
+  // Seconds to stay ON; 0/absent = MAX_ON. Anything above the max is clamped.
   long durationRaw = doc["duration"] | 0;
   unsigned long durationSec = durationRaw > 0 ? (unsigned long)durationRaw : 0;
-  if (durationSec > MAX_VALVE_DURATION_S) durationSec = MAX_VALVE_DURATION_S;
+  if (durationSec > spaceiot::MAX_VALVE_ON_S) durationSec = spaceiot::MAX_VALVE_ON_S;
 
   Serial.println("Command Details:");
   Serial.print("  Command ID: ");
@@ -465,12 +557,41 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     return;
   }
 
-  // Execute command
-  bool success = executeValveCommand(valveNumber, action, durationSec);
+  // Execute command. OFF is never checked or refused.
+  const int index = valveNumber - 1;
+  if (action == "OFF") {
+    onGuard.noteOff(index, sentMs, uptimeMs());
+    {
+      ValveLock lock;
+      valveBank.turnOff(index, spaceiot::OFF_COMMAND, millis());
+    }
+    Serial.println("✓ Valve turned OFF");
+    publishAcknowledgment(commandId, valveNumber, action, true, "Command executed successfully");
 
-  // Publish acknowledgment
-  String message = success ? "Command executed successfully" : "Command execution failed";
-  publishAcknowledgment(commandId, valveNumber, action, success, message);
+  } else if (action == "ON") {
+    const spaceiot::OnGuard::Verdict verdict = onGuard.checkOn(index, sentMs, uptimeMs());
+    if (verdict == spaceiot::OnGuard::REPEATED) {
+      // Already answered. The status below tells the server the real state.
+      Serial.println("Repeated ON ignored");
+    } else if (verdict != spaceiot::OnGuard::FRESH) {
+      Serial.println(spaceiot::OnGuard::message(verdict));
+      publishAcknowledgment(commandId, valveNumber, action, false, spaceiot::OnGuard::message(verdict));
+    } else {
+      spaceiot::ValveBank::OnResult result;
+      {
+        ValveLock lock;
+        result = valveBank.turnOn(index, durationSec * 1000UL, millis());
+      }
+      const bool done = result == spaceiot::ValveBank::ON_DONE;
+      Serial.println(done ? "✓ Valve turned ON" : "✗ ON refused: 4 hour limit reached");
+      publishAcknowledgment(commandId, valveNumber, action, done,
+                            done ? "Command executed successfully" : "ON refused: 4 hour limit reached");
+    }
+
+  } else {
+    Serial.println("✗ Unknown action");
+    publishAcknowledgment(commandId, valveNumber, "", false, "Unknown action");
+  }
 
   // Publish updated status immediately
   publishStatus();
@@ -480,20 +601,15 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 // Valve Control Functions
 // ============================
 
+/** Outputs OFF first; then the saved settings. Runs before the valve task exists, so no lock. */
 void initializeValves() {
-  Serial.println("Initializing valves...");
+  for (int i = 0; i < 4; i++) spaceiot::beginOutput(VALVE_PINS[i], RELAY_OFF);
 
   for (int i = 0; i < 4; i++) {
-    valves[i].pin = VALVE_PINS[i];
-    valves[i].status = OFF;
-    valves[i].cycleCount = 0;
-    valves[i].lastToggleTime = 0;
-    valves[i].manualOverride = false;
-    valves[i].autoOffArmed = false;
-    valves[i].autoOffDeadline = 0;
     char key[16];
     snprintf(key, sizeof(key), "mode%d", i + 1);
     valves[i].autoMode = preferences.getBool(key, false);   // last MODE received (default MANUAL)
+    valves[i].manualOverride = false;
     valves[i].alarmEnabled = false;
     valves[i].alarmThresholdRule = false;
     valves[i].alarmMetricRuntime = false;
@@ -503,14 +619,11 @@ void initializeValves() {
     valves[i].alarmActive = false;
     snprintf(key, sizeof(key), "timer%d", i + 1);
     valves[i].timerSec = preferences.getULong(key, 0);
-
-    spaceiot::beginOutput(valves[i].pin, HIGH);  // Relay is Active LOW, so HIGH = OFF
-
-    Serial.print("  Valve ");
-    Serial.print(i + 1);
-    Serial.print(" → GPIO ");
-    Serial.println(valves[i].pin);
   }
+}
+
+void printValvePins() {
+  for (int i = 0; i < 4; i++) Serial.printf("  Valve %d → GPIO %d\n", i + 1, VALVE_PINS[i]);
 }
 
 /** The last pin map received from the server, so a restart without network keeps the right wiring. */
@@ -521,10 +634,10 @@ void loadValvePins() {
   if (spaceiot::validValvePins(saved)) memcpy(VALVE_PINS, saved, sizeof(saved));
 }
 
-/** A FAULT valve can still be energised, so only OFF counts as idle. */
+/** A FAULT valve is still energised, so only OFF counts as idle. */
 bool anyValveEnergised() {
-  for (int i = 0; i < 4; i++) if (valves[i].status != OFF) return true;
-  return false;
+  ValveLock lock;
+  return valveBank.anyOn();
 }
 
 /** The settings arrive every minute: act only on a real change, and never under a running valve. */
@@ -547,137 +660,49 @@ void handleServerPins(const int pins[4]) {
   }
 }
 
+/** Called only when every valve is OFF. Only the main loop switches valves ON, so they stay OFF here. */
 void updateValvePins(const int pins[4]) {
   Serial.println("Updating valve GPIO pins...");
-
-  // Turn off all valves first
-  for (int i = 0; i < 4; i++) {
-    digitalWrite(valves[i].pin, HIGH);
-    valves[i].status = OFF;
-    valves[i].autoOffArmed = false;
+  {
+    ValveLock lock;
+    for (int i = 0; i < 4; i++) digitalWrite(VALVE_PINS[i], RELAY_OFF);
+    for (int i = 0; i < 4; i++) {
+      VALVE_PINS[i] = pins[i];
+      spaceiot::beginOutput(VALVE_PINS[i], RELAY_OFF);
+    }
   }
-
-  // Update pins
-  for (int i = 0; i < 4; i++) {
-    valves[i].pin = pins[i];
-    VALVE_PINS[i] = pins[i];
-    spaceiot::beginOutput(valves[i].pin, HIGH);  // OFF state
-
-    Serial.print("  Valve ");
-    Serial.print(i + 1);
-    Serial.print(" → GPIO ");
-    Serial.println(valves[i].pin);
-  }
+  printValvePins();
 
   // Save to preferences
   preferences.putBytes("valve_pins", VALVE_PINS, sizeof(VALVE_PINS));
 }
 
-bool executeValveCommand(int valveNumber, String action, unsigned long durationSec) {
-  int index = valveNumber - 1;  // Convert to 0-based index
-
-  Serial.print("Executing command: Valve ");
-  Serial.print(valveNumber);
-  Serial.print(" → ");
-  Serial.println(action);
-
-  if (action == "ON") {
-    digitalWrite(valves[index].pin, LOW);  // Active LOW relay
-    valves[index].status = ON;
-
-    // Increment cycle count only when turning ON
-    if (millis() - valves[index].lastToggleTime > 1000) {  // Debounce
-      valves[index].cycleCount++;
-    }
-    valves[index].lastToggleTime = millis();
-
-    // A new ON replaces any running timer; ON without a duration has none.
-    valves[index].autoOffArmed = durationSec > 0;
-    valves[index].autoOffDeadline = millis() + durationSec * 1000UL;
-
-    Serial.println("✓ Valve turned ON");
-    return true;
-
-  } else if (action == "OFF") {
-    digitalWrite(valves[index].pin, HIGH);  // Active LOW relay
-    valves[index].status = OFF;
-    valves[index].lastToggleTime = millis();
-    valves[index].autoOffArmed = false;
-
-    Serial.println("✓ Valve turned OFF");
-    return true;
-
-  } else {
-    Serial.println("✗ Unknown action");
-    return false;
-  }
-}
-
-/** Turns OFF every valve whose timed ON (or the optional max-on watchdog) has expired, also in FAULT. */
-void enforceValveDeadlines() {
-  unsigned long now = millis();
-  bool changed = false;
-
-  for (int i = 0; i < 4; i++) {
-    if (spaceiot::valveOffDue(valves[i].status != OFF, valves[i].autoOffArmed, valves[i].autoOffDeadline,
-                              valves[i].lastToggleTime, MAX_VALVE_ON_S * 1000UL, now)) {
-      digitalWrite(valves[i].pin, HIGH);  // Active LOW relay → OFF
-      valves[i].status = OFF;
-      valves[i].autoOffArmed = false;
-      valves[i].lastToggleTime = now;
-      changed = true;
-
-      Serial.print("⏱ On-time elapsed: Valve ");
-      Serial.print(i + 1);
-      Serial.println(" turned OFF");
-    }
-  }
-
-  if (changed && mqttClient.connected()) {
-    publishStatus();  // reports the OFF so the backend's reportedStatus follows
-  }
-}
-
+/** ALARM_CONFIG runtime threshold (seconds ON), evaluated locally so it works offline. */
 void checkValveHealth() {
-  // Simple health check - you can add more sophisticated checks
-  // For example, check if valve is stuck, measure current, etc.
-
   for (int i = 0; i < 4; i++) {
-    // ALARM_CONFIG runtime threshold (seconds ON), evaluated locally so it works offline.
     Valve& v = valves[i];
-    if (v.alarmEnabled && v.alarmThresholdRule && v.alarmMetricRuntime && v.status == ON) {
-      float onSec = (millis() - v.lastToggleTime) / 1000.0f;
-      const char* op = v.alarmOperator;
-      bool hit = (!strcmp(op, ">") && onSec > v.alarmThreshold) || (!strcmp(op, ">=") && onSec >= v.alarmThreshold) ||
-                 (!strcmp(op, "<") && onSec < v.alarmThreshold) || (!strcmp(op, "<=") && onSec <= v.alarmThreshold) ||
-                 (!strcmp(op, "==") && (long)onSec == (long)v.alarmThreshold) || (!strcmp(op, "!=") && (long)onSec != (long)v.alarmThreshold);
-      if (hit && !v.alarmActive) {
-        v.alarmActive = true;
-        Serial.printf("⚠ Alarm: Valve %d runtime %.0f s\n", i + 1, onSec);
-        if (v.alarmTriggerOff) {
-          digitalWrite(v.pin, HIGH);  // Active LOW relay → OFF
-          v.status = OFF;
-          v.autoOffArmed = false;
-          v.lastToggleTime = millis();
-        } else {
-          v.status = FAULT;
-        }
-        publishStatus();
-      }
+    spaceiot::ValveState state;
+    {
+      ValveLock lock;
+      state = valveBank.valve(i);
     }
-    if (v.status == OFF) v.alarmActive = false;
+    if (!state.on) { v.alarmActive = false; continue; }
+    if (!v.alarmEnabled || !v.alarmThresholdRule || !v.alarmMetricRuntime || v.alarmActive) continue;
 
-    // Check if valve has been ON for too long (> 24 hours)
-    if (valves[i].status != OFF) {
-      unsigned long onDuration = millis() - valves[i].lastToggleTime;
-      if (onDuration > 86400000) {  // 24 hours in milliseconds
-        Serial.print("⚠ Warning: Valve ");
-        Serial.print(i + 1);
-        Serial.println(" has been ON for > 24 hours");
-        // You could set fault status here if needed
-        // valves[i].status = FAULT;
-      }
+    float onSec = (uint32_t)(millis() - state.onSince) / 1000.0f;
+    const char* op = v.alarmOperator;
+    bool hit = (!strcmp(op, ">") && onSec > v.alarmThreshold) || (!strcmp(op, ">=") && onSec >= v.alarmThreshold) ||
+               (!strcmp(op, "<") && onSec < v.alarmThreshold) || (!strcmp(op, "<=") && onSec <= v.alarmThreshold) ||
+               (!strcmp(op, "==") && (long)onSec == (long)v.alarmThreshold) || (!strcmp(op, "!=") && (long)onSec != (long)v.alarmThreshold);
+    if (!hit) continue;
+    v.alarmActive = true;
+    {
+      ValveLock lock;
+      if (v.alarmTriggerOff) valveBank.turnOff(i, spaceiot::OFF_ALARM, millis());
+      else valveBank.setFault(i);   // the relay stays on; the valve timers keep running
     }
+    Serial.printf("⚠ Alarm: Valve %d runtime %.0f s\n", i + 1, onSec);
+    publishStatus();
   }
 }
 
@@ -685,58 +710,41 @@ void checkValveHealth() {
 // Publishing Functions
 // ============================
 
+/** Sends one message and says so when it could not be sent. */
+bool publishMessage(const String& topic, const char* payload, size_t length) {
+  spaceiot::feedWatchdog();
+  const bool sent = length > 0 && spaceiot::fitsMqttBuffer(topic.length(), length) && mqttClient.publish(topic.c_str(), payload);
+  spaceiot::feedWatchdog();
+  if (sent) Serial.printf("📡 Published %u bytes to %s\n", (unsigned)length, topic.c_str());
+  else Serial.printf("✗ Publish FAILED: %s, %u bytes (0 = too long), buffer %u, MQTT state %d\n",
+                     topic.c_str(), (unsigned)length, (unsigned)mqttClient.getBufferSize(), mqttClient.state());
+  return sent;
+}
+
+char messageBuffer[spaceiot::MQTT_BUFFER_BYTES];   // main loop only
+
 void publishStatus() {
   if (!mqttClient.connected()) return;
 
-  StaticJsonDocument<1024> doc;
-  doc["manifoldId"] = MANIFOLD_ID;
-  doc["deviceId"] = DEVICE_ID;
-  doc["timestamp"] = millis();
-
-  JsonArray valvesArray = doc.createNestedArray("valves");
-
-  for (int i = 0; i < 4; i++) {
-    JsonObject valve = valvesArray.createNestedObject();
-    valve["valveNumber"] = i + 1;
-    valve["status"] = valves[i].status == ON ? "ON" : (valves[i].status == FAULT ? "FAULT" : "OFF");
-    valve["cycleCount"] = valves[i].cycleCount;
-    valve["pin"] = valves[i].pin;
-    valve["mode"] = valves[i].autoMode ? "AUTO" : "MANUAL";
-    valve["alarmActive"] = valves[i].alarmActive;
-    valve["timerSec"] = valves[i].timerSec;
+  spaceiot::ValveState states[4];
+  spaceiot::ValveInfo info[4];
+  for (int i = 0; i < 4; i++) info[i] = {VALVE_PINS[i], valves[i].autoMode, valves[i].alarmActive, (uint32_t)valves[i].timerSec};
+  uint32_t now;
+  {
+    ValveLock lock;
+    valveBank.copyTo(states);
+    now = millis();
   }
-
-  String jsonString;
-  serializeJson(doc, jsonString);
-
-  String topic = "manifolds/" + MANIFOLD_ID + "/status";
-  mqttClient.publish(topic.c_str(), jsonString.c_str());
-
-  Serial.print("📡 Published status to: ");
-  Serial.println(topic);
+  size_t length = spaceiot::statusJson(messageBuffer, sizeof(messageBuffer), MANIFOLD_ID.c_str(), DEVICE_ID.c_str(), states, info, now);
+  publishMessage("manifolds/" + MANIFOLD_ID + "/status", messageBuffer, length);
 }
 
-void publishAcknowledgment(String commandId, int valveNumber, String action, bool success, String message) {
+void publishAcknowledgment(const String& commandId, int valveNumber, const String& action, bool success, const char* message) {
   if (!mqttClient.connected()) return;
 
-  StaticJsonDocument<512> doc;
-  doc["commandId"] = commandId;
-  doc["manifoldId"] = MANIFOLD_ID;
-  doc["deviceId"] = DEVICE_ID;
-  doc["valveNumber"] = valveNumber;
-  doc["action"] = action;
-  doc["success"] = success;
-  doc["message"] = message;
-  doc["timestamp"] = millis();
-
-  String jsonString;
-  serializeJson(doc, jsonString);
-
-  String topic = "manifolds/" + MANIFOLD_ID + "/ack";
-  mqttClient.publish(topic.c_str(), jsonString.c_str());
-
-  Serial.print("✓ Published ACK to: ");
-  Serial.println(topic);
+  size_t length = spaceiot::ackJson(messageBuffer, sizeof(messageBuffer), commandId.c_str(), MANIFOLD_ID.c_str(), DEVICE_ID.c_str(),
+                                    valveNumber, action.c_str(), success, message, millis());
+  publishMessage("manifolds/" + MANIFOLD_ID + "/ack", messageBuffer, length);
 }
 
 void publishHeartbeat() {
@@ -745,7 +753,7 @@ void publishHeartbeat() {
   // The backend reads manifolds/{id}/online as the literal "true" / "false" (anything else is
   // treated as offline); the last will set in connectMQTT() publishes "false".
   String topic = "manifolds/" + MANIFOLD_ID + "/online";
-  mqttClient.publish(topic.c_str(), "true", true);
+  if (!mqttClient.publish(topic.c_str(), "true", true)) Serial.println("✗ Publish FAILED: online");
 }
 
 // ============================
@@ -787,6 +795,7 @@ void fetchManifoldConfig() {
   }
   spaceiot::NetClient httpsClient;
   spaceiot::secureClient(httpsClient);   // verify the backend certificate
+  limitHandshake(httpsClient);
 
   Serial.print("Fetching configuration from: ");
   Serial.println(url);
@@ -795,7 +804,11 @@ void fetchManifoldConfig() {
   http.addHeader("X-Device-Id", DEVICE_ID);
   http.addHeader("X-API-Key", DEVICE_API_KEY);
 
+  spaceiot::feedWatchdog();
+  const uint64_t askedAt = uptimeMs();
   int httpCode = http.GET();
+  const uint64_t answeredAt = uptimeMs();
+  spaceiot::feedWatchdog();
 
   if (httpCode == 200) {
     String payload = http.getString();
@@ -805,6 +818,11 @@ void fetchManifoldConfig() {
     DeserializationError error = deserializeJson(doc, payload);
 
     if (!error) {
+      // Server time, needed to tell a fresh ON from an old one
+      if (!onGuard.setClock(serverMs(doc["serverTime"].as<double>()), askedAt, answeredAt)) {
+        Serial.println("⚠ No usable server time in the settings (backend too old, or a slow answer)");
+      }
+
       // Update manifold ID (keep the configured one if the server sends none)
       String code = doc["manifoldId"] | "";
       if (code.length() > 0 && code != MANIFOLD_ID) {

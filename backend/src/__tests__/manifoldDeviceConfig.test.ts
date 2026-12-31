@@ -50,10 +50,12 @@ beforeEach(async () => {
 afterEach(() => restores.forEach((r) => r()));
 
 describe('manifold settings for the device', () => {
-  test('its own key: manifold code and the 4 pins in valve order, nothing else', async () => {
+  test('its own key: manifold code and the 4 pins in valve order, server time, nothing else', async () => {
     const res = await as(a._id, keyA.key);
     assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), {
+    const { serverTime, ...body } = (await res.json()) as { serverTime: number };
+    assert.ok(Math.abs(Date.now() - serverTime) < 5_000, 'the board takes its clock from here');
+    assert.deepEqual(body, {
       manifoldId: 'MANIFOLD-A',
       valves: [16, 17, 18, 19].map((esp32PinNumber, i) => ({ valveNumber: i + 1, esp32PinNumber })),
     });

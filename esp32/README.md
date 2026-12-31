@@ -81,7 +81,12 @@ None of this has a bench record yet. Test every unit with LEDs before connecting
 **`manifold_controller.ino`**
 - Reads its manifold code and valve pins every minute from `GET /api/manifolds/device-config`, so the backend must have that route.
 - A changed pin map is applied only while every valve is OFF, and it is remembered across restarts. Maps with repeated, input-only or reserved pins are refused.
-- A timed ON ends when its time is over, also while the valve reports FAULT: a runtime alarm set to FAULT does not switch the relay off itself. An ON without a time stays on until it is switched OFF.
+- All valves are OFF as soon as the board starts. A separate task runs the valve timers, so an OFF is on time even while the board is reconnecting. The watchdog restarts the board if that task or the main loop hangs.
+- Every ON ends by itself, also while the valve reports FAULT: after its duration, and at the latest 4 hours after the first ON. Repeated ON commands do not extend the 4 hours.
+- All valves go OFF 5 minutes after the broker connection is lost (`SPACEIOT_FAILSAFE_AFTER_S`). A dead connection can take about a minute to be noticed. A shorter drop changes nothing.
+- An ON is refused when it is old, retained, repeated or was sent before the board (re)connected. The board needs the server time for this, from `serverTime` in the settings answer. **Update the backend before flashing: with an older backend every ON is refused.** OFF always works.
+- The status message tells why a valve is OFF: `RESTART`, `COMMAND`, `TIMER`, `MAX_ON`, `LINK_LOSS` or `ALARM`.
+- The relay module must be active LOW. Pins can still move for a moment between power-up and the start of the program; only the bench test or a pull-up resistor on the relay input settles that.
 - **Before flashing, compare the wiring of each manifold with the pins shown in the web application.** The unit uses the pins from the web application. If they differ, the wrong valve moves.
 
 ## Upload

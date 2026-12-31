@@ -42,7 +42,7 @@ import { parseGsmMessage } from './services/gsmPayload';
 import { handleMqttListenError } from './services/mqttListenError';
 import { TTNApplication } from './models/TTNApplication';
 import { syncAllTTNApplications } from './services/ttnSync';
-import { AUTO_OFF_SWEEP_INTERVAL_MS, expireValveCommands, handleManifoldAck, resumeUnconfirmedOffs, runValveAutoOffSweep, settleReportedStatus, validStatusEntries } from './services/valveCommands';
+import { AUTO_OFF_SWEEP_INTERVAL_MS, expireValveCommands, handleManifoldAck, reportedStatusUpdate, resumeUnconfirmedOffs, runValveAutoOffSweep, settleReportedStatus, validStatusEntries } from './services/valveCommands';
 import { ValveCommand } from './models/ValveCommand';
 import { DeviceCommand } from './models/DeviceCommand';
 import { expireDeviceCommands, handleDeviceAck } from './services/deviceCommands';
@@ -380,14 +380,7 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
             const reportedAt = new Date();
             const updatedValve = await Valve.findOneAndUpdate(
               { manifoldId: manifold._id, valveNumber: valveData.valveNumber },
-              {
-                // Device-reported state (SCADA-02): currentStatus mirrors reportedStatus.
-                'operationalData.currentStatus': valveData.status,
-                'operationalData.reportedStatus': valveData.status,
-                'operationalData.reportedAt': reportedAt,
-                ...(valveData.mode ? { 'operationalData.mode': valveData.mode } : {}),
-                updatedAt: reportedAt
-              },
+              reportedStatusUpdate(valveData, reportedAt),
               { returnDocument: 'after' }
             );
             // A reported OFF ends the ON period and confirms a pending OFF (N-01).

@@ -54,6 +54,7 @@ docs/       Architecture and deployment docs
 - ESP32 sketches log in with client ID = username = the 24-hex Device `_id` and password = its apiKey (`services/mqttAcl.ts`). Put them in a git-ignored `device_secrets.h`.
 - ESP32 transport comes from `esp32/spaceiot_secure_transport.h`: MQTT over TLS on 8883 and HTTPS, certificate verified. Plaintext needs `SPACEIOT_ALLOW_PLAINTEXT_DEV_ONLY`. Setup-AP passwords are per device; never commit one.
 - Output safety in the ESP32 sketches comes from `esp32/spaceiot_device_safety.h` (outputs OFF at boot, offline fail-safe, watchdog, valve pin map checks). Never erase saved Wi-Fi details because of an outage.
+- Manifold valve timing, the fresh-ON check and the status/ACK texts are in `esp32/spaceiot_valve_guard.h` (host-tested). In the sketch, touch `valveBank` / `VALVE_PINS` only under a `ValveLock` and never do Wi-Fi, MQTT, flash or Serial work while holding it. A new ON path must go through `OnGuard`; the board's clock is `serverTime` from `/api/manifolds/device-config`.
 - `devices/{segment}/...` lookups go through `services/deviceTopicLookup.ts`: exact `mqttTopic`, then the indexed `mqttTopicKey`, then `_id`. Never add a regex or `Device.find({})` on the MQTT hot path.
 - 4G controllers have one active instance (`services/controllerLeadership.ts`). In aws/cloud mode with Redis, a leader lock picks it; standbys refuse commands with 503 `CONTROLLER_STANDBY`. Local Aedes mode supports one backend instance only.
 - `gsm/{deviceId}/online|data|location` — GSM devices

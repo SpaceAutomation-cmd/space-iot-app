@@ -45,6 +45,9 @@ export interface IValve extends mongoose.Document {
     offAttempts?: number;
     offRetryAt?: Date;
     offAlarmAt?: Date;
+    /** Why and when the valve went OFF, as reported by the board (e.g. MAX_ON, LINK_LOSS). Gone while it is ON. */
+    offReason?: string;
+    offAt?: Date;
     /** "Checked on site, valve is closed": when and by whom. Not a device report. */
     siteCheckedAt?: Date;
     siteCheckedBy?: mongoose.Types.ObjectId;
@@ -214,6 +217,8 @@ const valveSchema = new mongoose.Schema({
     offAttempts: { type: Number, min: 0 },
     offRetryAt: { type: Date },
     offAlarmAt: { type: Date },
+    offReason: { type: String },
+    offAt: { type: Date },
     siteCheckedAt: { type: Date },
     siteCheckedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
   },
