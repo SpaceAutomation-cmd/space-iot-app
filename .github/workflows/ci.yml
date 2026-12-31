@@ -93,3 +93,18 @@ jobs:
       # ESP32 transport / setup-AP header (audit M-09): TLS and plaintext-dev builds, compile guards.
       - name: ESP32 transport host tests
         run: sh esp32/host_tests/run_tests.sh
+
+  # Audit F-13: every .ino is compiled with fixed ESP32 / AVR core and library versions (listed in the
+  # script). A sketch that does not compile, or that the script does not list, fails the pull request.
+  firmware-compile:
+    name: Firmware sketches (arduino-cli compile)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      JOBS: '3'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install arduino-cli, cores and libraries
+        run: bash firmware/ci/compile_sketches.sh install
+      - name: Compile every sketch
+        run: bash firmware/ci/compile_sketches.sh compile

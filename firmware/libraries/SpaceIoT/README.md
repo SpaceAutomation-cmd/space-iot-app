@@ -125,7 +125,9 @@ The pin rules (reserved, input-only and ADC/DAC/PWM pins, UARTs) are checked liv
 
 ## Memory
 
-These figures are **from host builds**. Nothing was measured on AVR, because `arduino-cli` is not installed on the machine that produced this release, so neither example has been compiled for a real target and there are no measured RAM/Flash figures for the ATmega328P.
+The buffer sizes below come from the source. CI compiles both examples (`firmware/ci/compile_sketches.sh`), and its log shows the current RAM and flash figures.
+
+**ATmega328P (UNO, AVR core 1.8.6, example `config.h`):** 27 546 B flash (85 %) and 1 820 B of globals (88 %). That leaves 228 B for the stack, which is less than the 256 B bootstrap buffer alone. The example compiles, but do not deploy it on an ATmega328P until its RAM use is reduced; it has not been run on a board.
 
 AVR buffer sizes:
 
@@ -162,7 +164,7 @@ These estimates sit around the 800 B target. On top of them come:
 - the `config.h` string constants;
 - the 256 B bootstrap stack peak.
 
-Expect the 2 KB SRAM to be tight but workable. Measure with `arduino-cli compile --fqbn arduino:avr:uno` before deploying.
+The compiled total above does not fit safely in 2 KB. After changing `config.h` or the sketch, measure again with `arduino-cli compile --fqbn arduino:avr:uno`.
 
 ## Tests
 
@@ -187,7 +189,7 @@ cd extras/host_tests
 sh run_tests.sh        # needs g++ (C++11); -Werror, default and AVR buffer sizes (27 tests, 541 checks each)
 ```
 
-Compile the examples when `arduino-cli` is available:
+CI compiles both examples. To compile them yourself:
 
 ```sh
 arduino-cli compile --fqbn arduino:avr:uno   --library firmware/libraries/SpaceIoT firmware/libraries/SpaceIoT/examples/ATmega328P_4G_SCADA
