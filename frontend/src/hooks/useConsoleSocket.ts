@@ -4,6 +4,7 @@ import { useEffect, useRef, type MutableRefObject } from 'react';
 import { useDispatch } from 'react-redux';
 import type { Socket } from 'socket.io-client';
 import { AppDispatch } from '@/store/store';
+import { VALVE_DISPLAY_LABEL } from '@/lib/valveStatus';
 import { createAuthenticatedSocket } from '@/lib/socket';
 import { setWidgetValue, pushAlert } from '@/store/slices/consoleSlice';
 import type { ConsoleDashboard, ConsoleWidget, ConsoleAlert } from '@/store/slices/consoleSlice';
@@ -202,8 +203,9 @@ export function useConsoleSocket(dashboard: ConsoleDashboard | null) {
     };
 
     // Manifold status: { manifoldId, valves: [...] }
-    const handleManifoldStatus = (data: { valves: unknown[] }) => {
-      dispatchForWidgets({ valves: data.valves });
+    const handleManifoldStatus = (data: { valves: Array<{ status?: string; unconfirmed?: boolean }> }) => {
+      // An OFF the board did not confirm is never shown as OFF.
+      dispatchForWidgets({ valves: data.valves.map((v) => (v.unconfirmed ? { ...v, status: VALVE_DISPLAY_LABEL.NOT_CONFIRMED } : v)) });
     };
 
     // Generic MQTT: { deviceId, pressure, relays, inputs, setpoint, rssi, temperature, humidity, value,

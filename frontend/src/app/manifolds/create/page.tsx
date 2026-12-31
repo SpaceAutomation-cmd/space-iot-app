@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useDispatch, useSelector } from 'react-redux';
 import { MainLayout } from '@/components/MainLayout';
+import { DEFAULT_VALVE_PINS, UNSAFE_VALVE_PINS } from '@/lib/valveStatus';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { createManifold } from '@/store/slices/manifoldSlice';
@@ -42,7 +43,7 @@ export default function CreateManifoldPage() {
     installedBy: '',
     notes: '',
     esp32DeviceId: '',
-    gpioPins: [12, 13, 14, 15],
+    gpioPins: [...DEFAULT_VALVE_PINS],
     maxPressure: 150,
     maxFlowRate: 100,
   });
@@ -419,10 +420,16 @@ export default function CreateManifoldPage() {
                     Recommended GPIO Pins:
                   </p>
                   <p className="text-sm text-muted-foreground">
-                    GPIO 12, 13, 14, 15 are commonly used for relay control. Avoid
-                    GPIO 0, 2, 6-11, 34-39 (input only).
+                    GPIO {DEFAULT_VALVE_PINS.join(', ')}. Avoid GPIO 0, 2, 6-11, 12, 15 and 34-39
+                    (input only). The pins must match the wiring of the board.
                   </p>
                 </div>
+                {formData.gpioPins.some((pin) => UNSAFE_VALVE_PINS.includes(pin)) && (
+                  <p role="alert" className="p-4 rounded-xl border border-amber-500/40 bg-amber-500/10 text-sm">
+                    GPIO 12 and 15 are start-up pins: a relay on them can stop the ESP32 from starting or
+                    switch a valve while it starts. Use them only if the board is already wired this way.
+                  </p>
+                )}
 
                 <div className="grid grid-cols-2 gap-4">
                   <div>

@@ -32,7 +32,7 @@ import { TTNApplication } from '../models/TTNApplication';
 import { TTNDevice } from '../models/TTNDevice';
 import { SystemConfig, ensureSystemConfig, DEFAULT_SYSTEM_CONFIG } from '../models/SystemConfig';
 import {
-  MAX_VALVE_DURATION_S, parseValveDuration, issueValveCommand, runValveAutoOffSweep,
+  MAX_VALVE_DURATION_S, VALVE_COMMAND_TIMEOUT_MS, parseValveDuration, issueValveCommand, runValveAutoOffSweep,
   expireValveCommands, handleManifoldAck, validStatusEntries, MqttPublisher,
 } from '../services/valveCommands';
 import { sendValveCommand } from '../controllers/valveController';
@@ -165,7 +165,7 @@ describe('SCADA-02 — requested vs reported state', () => {
     assert.equal(res.body.reportedStatus, 'OFF');
     assert.equal(valve.operationalData.currentStatus, 'OFF', 'no optimistic currentStatus');
     assert.equal(valve.operationalData.requestedStatus, 'ON');
-    assert.equal(valve.operationalData.autoOffAt, undefined, 'untimed ON has no autoOffAt');
+    assert.ok(valve.operationalData.autoOffAt, 'an ON without a duration still gets an OFF time (N-01)');
     assert.equal(commands.docs[0].status, 'SENT');
     assert.equal(pub.published[0].topic, 'manifolds/MANIFOLD-A1/command');
     assert.equal(pub.published[0].options.qos, 0);
@@ -234,7 +234,9 @@ describe('SCADA-03 / MQTT-02 — manifold ACK', () => {
   async function sentCommand(action: 'ON' | 'OFF', durationSec?: number) {
     const valve = await seedValve();
     const cmd = await issueValveCommand({ manifold, valve, action, durationSec, issuedBy: ownerId, publisher: fakePublisher() });
-    if (durationSec) await Valve.updateOne({ _id: valve._id }, { $set: { 'operationalData.autoOffAt': cmd.autoOffAt } });
+    // As commandValve() stores them: both belong to this command.
+    const requestedAt = new Date(new Date(cmd.expiresAt).getTime() - VALVE_COMMAND_TIMEOUT_MS);
+    if (durationSec) await Valve.updateOne({ _id: valve._id }, { $set: { 'operationalData.autoOffAt': cmd.autoOffAt, 'operationalData.requestedAt': requestedAt } });
     return { valve, cmd };
   }
 

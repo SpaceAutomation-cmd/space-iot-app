@@ -38,6 +38,19 @@ export interface IValve extends mongoose.Document {
     reportedAt?: Date;
     /** When a timed ON must be turned OFF (SCADA-01, DB-backed sweep in services/valveCommands.ts). */
     autoOffAt?: Date;
+    /** Start of the current ON period (N-01). Removed only when the device confirms OFF. */
+    onSince?: Date;
+    /** An OFF was sent and is not confirmed yet: since when, sends so far, next retry (none = stopped), alarm time. */
+    offPendingSince?: Date;
+    offAttempts?: number;
+    offRetryAt?: Date;
+    offAlarmAt?: Date;
+    /** Why and when the valve went OFF, as reported by the board (e.g. MAX_ON, LINK_LOSS). Gone while it is ON. */
+    offReason?: string;
+    offAt?: Date;
+    /** "Checked on site, valve is closed": when and by whom. Not a device report. */
+    siteCheckedAt?: Date;
+    siteCheckedBy?: mongoose.Types.ObjectId;
   };
 
   position: {
@@ -198,7 +211,16 @@ const valveSchema = new mongoose.Schema({
     requestedAt: { type: Date },
     reportedStatus: { type: String, enum: ['ON', 'OFF', 'FAULT'] },
     reportedAt: { type: Date },
-    autoOffAt: { type: Date }
+    autoOffAt: { type: Date },
+    onSince: { type: Date },
+    offPendingSince: { type: Date },
+    offAttempts: { type: Number, min: 0 },
+    offRetryAt: { type: Date },
+    offAlarmAt: { type: Date },
+    offReason: { type: String },
+    offAt: { type: Date },
+    siteCheckedAt: { type: Date },
+    siteCheckedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
   },
 
   position: {
@@ -349,6 +371,10 @@ valveSchema.index({ manifoldId: 1, valveNumber: 1 }, { unique: true });
 // Auto-off sweep: only valves with a pending timed OFF carry autoOffAt.
 valveSchema.index({ 'operationalData.autoOffAt': 1 }, { sparse: true });
 valveSchema.index({ 'operationalData.currentStatus': 1 });
+// Read by the same sweep every few seconds (services/valveCommands.ts).
+valveSchema.index({ 'operationalData.requestedStatus': 1 }, { sparse: true });
+valveSchema.index({ 'operationalData.offRetryAt': 1 }, { sparse: true });
+valveSchema.index({ 'operationalData.offPendingSince': 1 }, { sparse: true });
 
 /**
  * Pre-save middleware

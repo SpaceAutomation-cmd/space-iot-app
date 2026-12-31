@@ -209,6 +209,14 @@ export function memoryCollection(uniqueKeys: string[][] = []): MemoryCollection 
       hit.forEach((d) => applyUpdate(d, update));
       return { matchedCount: hit.length };
     },
+    findOneAndDelete: async (filter: Record<string, unknown>) => {
+      const i = col.docs.findIndex((d) => matches(d, filter));
+      return i >= 0 ? col.docs.splice(i, 1)[0] : null;
+    },
+    findByIdAndDelete: async (id: unknown) => {
+      const i = col.docs.findIndex((d) => String(d._id) === String(id));
+      return i >= 0 ? col.docs.splice(i, 1)[0] : null;
+    },
     aggregate: async (pipeline: any[]) => aggregate(col.docs, pipeline),
     deleteOne: async (filter: any) => {
       const i = col.docs.findIndex((d) => matches(d, filter));

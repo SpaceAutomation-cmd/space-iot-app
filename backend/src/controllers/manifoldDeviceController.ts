@@ -9,6 +9,8 @@ import { sendServerError } from '../utils/httpErrors';
  * Settings of the manifold driven by the calling ESP32 (audit F-02): its code and valve pin map.
  * The device proves its identity with the same Device _id + API key it uses for MQTT, and only ever
  * gets its own manifold. An unknown device and a wrong key give the same answer.
+ * `serverTime` (ms) is the board's clock: with it the board refuses an old, retained or repeated ON
+ * by the `timestamp` of the command (esp32/spaceiot_valve_guard.h).
  *
  * @route GET /api/manifolds/device-config
  * @access Device (X-Device-Id + X-API-Key)
@@ -31,6 +33,7 @@ export const getOwnManifoldConfig = async (req: Request, res: Response): Promise
     const valves = await Valve.find({ manifoldId: manifold._id }).sort({ valveNumber: 1 });
     res.json({
       manifoldId: manifold.manifoldId,
+      serverTime: Date.now(),
       valves: valves.map((v) => ({ valveNumber: v.valveNumber, esp32PinNumber: v.esp32PinNumber })),
     });
   } catch (error) {

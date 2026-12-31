@@ -31,6 +31,7 @@ router.delete('/:id', valveController.deleteValve);
 
 // Control Operations (with rate limiting to prevent hardware damage)
 router.post('/:id/command', requireEquipmentControlRole('valves', 'command'), valveCommandLimiter, valveController.sendValveCommand);
+router.post('/:id/confirm-closed', requireEquipmentControlRole('valves', 'confirm_closed'), valveController.confirmValveClosed);
 router.patch('/:id/mode', requireEquipmentControlRole('valves', 'set_mode'), valveController.updateValveMode);
 router.patch('/:id/alarm-config', requireEquipmentControlRole('valves', 'alarm_config'), valveController.configureValveAlarm);
 router.patch('/:id/timer', requireEquipmentControlRole('valves', 'set_timer'), valveController.configureValveTimer);

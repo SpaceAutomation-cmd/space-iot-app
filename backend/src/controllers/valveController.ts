@@ -4,7 +4,9 @@ import { Valve } from '../models/Valve';
 import { Manifold } from '../models/Manifold';
 import { ValveCommand } from '../models/ValveCommand';
 import { randomUUID as uuidv4 } from 'crypto';   // built-in (L-11: no uuid package)
-import { issueValveCommand, parseValveDuration } from '../services/valveCommands';
+import {
+  MAX_VALVE_DURATION_S, commandValve, confirmClosedOnSite, offNotConfirmedBody, parseValveDuration, switchOffAndConfirm,
+} from '../services/valveCommands';
 import { logActivity } from '../utils/logActivity';
 import { auditSnapshot } from '../utils/auditSanitize';
 
@@ -383,10 +385,11 @@ export const configureValveAlarm = async (req: Request, res: Response): Promise<
 export const configureValveTimer = async (req: Request, res: Response): Promise<void> => {
   try {
     const { autoOffDurationSec } = req.body;
-    if (autoOffDurationSec === undefined || autoOffDurationSec < 0) {
+    if (typeof autoOffDurationSec !== 'number' || !Number.isInteger(autoOffDurationSec)
+      || autoOffDurationSec < 0 || autoOffDurationSec > MAX_VALVE_DURATION_S) {
       res.status(400).json({
         error: 'VALIDATION_ERROR',
-        message: 'autoOffDurationSec must be a non-negative number'
+        message: `autoOffDurationSec must be a whole number of seconds from 0 to ${MAX_VALVE_DURATION_S}`
       });
       return;
     }
@@ -446,7 +449,8 @@ export const configureValveTimer = async (req: Request, res: Response): Promise<
 };
 
 /**
- * Delete valve
+ * Delete valve. OFF is sent first; a valve that is (or may be) ON and does not confirm OFF is not
+ * deleted (409 VALVE_OFF_NOT_CONFIRMED), because nothing could switch it OFF afterwards.
  *
  * @route DELETE /api/valves/:id
  * @access Private
@@ -477,6 +481,17 @@ export const deleteValve = async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
+    const io = req.app.get('io');
+    const unconfirmed = await switchOffAndConfirm({
+      manifold, valves: [valve], issuedBy: req.user._id, publisher: req.app.get('mqttClient'),
+      emit: io ? (room, event, data) => io.to(room).emit(event, data) : undefined,
+    });
+    if (unconfirmed.length > 0) {
+      auditValve(req, 'VALVE_DELETE_BLOCKED', valve, { reason: 'off_not_confirmed', manifoldId: manifold.manifoldId });
+      res.status(409).json(offNotConfirmedBody('Valve', unconfirmed));
+      return;
+    }
+
     await Valve.findByIdAndDelete(req.params.id);
 
     res.json({
@@ -495,9 +510,10 @@ export const deleteValve = async (req: Request, res: Response): Promise<void> =>
  * Lifecycle (services/valveCommands.ts): ValveCommand PENDING → MQTT publish, callback awaited →
  * SENT (200) or FAILED (503, nothing changes on the valve). The valve records `requestedStatus`;
  * `currentStatus` (= `reportedStatus`) changes only when the device ACKs or reports its status
- * (SCADA-02). A timed ON (`duration`, 1..MAX_VALVE_DURATION_S s, SCADA-05) stores `autoOffAt` in
- * MongoDB and sends `duration` to the firmware; the DB sweep sends the OFF even across restarts
- * (SCADA-01).
+ * (SCADA-02). Every ON is timed (`duration`, 1..MAX_VALVE_DURATION_S s, default the maximum, N-01):
+ * it stores `autoOffAt` in MongoDB and sends `duration` to the firmware; the DB sweep sends the OFF
+ * even across restarts (SCADA-01).
+ * OFF is accepted in every mode, ignores `duration` and is not rate limited (N-04, N-15).
  *
  * @route POST /api/valves/:id/command
  * @access Private (control roles; rate limited)
@@ -514,13 +530,12 @@ export const sendValveCommand = async (req: Request, res: Response): Promise<voi
       });
       return;
     }
-    const parsedDuration = parseValveDuration(req.body?.duration);
+    // A duration only means something for ON. A bad one must never stop an OFF.
+    const parsedDuration = parseValveDuration(action === 'ON' ? req.body?.duration : undefined);
     if (!parsedDuration.ok) {
       res.status(400).json({ error: 'VALIDATION_ERROR', code: 'INVALID_DURATION', message: parsedDuration.message });
       return;
     }
-    // A duration only means something for ON (OFF is immediate and final).
-    const durationSec = action === 'ON' ? parsedDuration.value : undefined;
 
     const valve = await Valve.findById(req.params.id);
 
@@ -546,25 +561,43 @@ export const sendValveCommand = async (req: Request, res: Response): Promise<voi
       return;
     }
 
-    // Check if valve is in MANUAL mode (AUTO mode uses schedules)
-    if (valve.operationalData.mode === 'AUTO') {
+    // AUTO mode refuses a manual ON (it uses schedules). OFF must work in every mode (N-04).
+    if (action === 'ON' && valve.operationalData.mode === 'AUTO') {
       res.status(400).json({
         error: 'INVALID_MODE',
-        message: 'Cannot send manual commands when valve is in AUTO mode'
+        message: 'Cannot switch a valve ON manually when it is in AUTO mode'
       });
       return;
     }
 
     const io = req.app.get('io');
-    const command: any = await issueValveCommand({
+    const before = auditSnapshot(valve, ['operationalData.requestedStatus', 'operationalData.autoOffAt']);
+    const result = await commandValve({
       manifold,
       valve,
       action,
-      durationSec,
+      durationSec: parsedDuration.value,
       issuedBy: req.user._id,
       publisher: req.app.get('mqttClient'),
       emit: io ? (room, event, data) => io.to(room).emit(event, data) : undefined,
     });
+
+    if (result.outcome === 'skipped') {
+      res.status(404).json({ error: 'VALVE_NOT_FOUND', message: 'Valve not found' });
+      return;
+    }
+    if (result.outcome === 'max_on_reached') {
+      res.status(409).json({
+        success: false,
+        error: 'MAX_ON_REACHED',
+        code: 'MAX_ON_REACHED',
+        message: `This valve has been ON for the maximum time (${MAX_VALVE_DURATION_S / 3600} hours). It must go OFF before it can be switched ON again.`,
+      });
+      return;
+    }
+    const { command, durationSec } = result;
+    // The document as stored after the command (services/valveCommands.ts wrote the command fields).
+    const sent = result.valve;
 
     if (command.status !== 'SENT') {
       auditValve(req, 'VALVE_COMMAND_FAILED', valve,
@@ -583,27 +616,12 @@ export const sendValveCommand = async (req: Request, res: Response): Promise<voi
       return;
     }
 
-    const before = auditSnapshot(valve, ['operationalData.requestedStatus', 'operationalData.autoOffAt']);
-    const now = new Date();
-    valve.operationalData.lastCommand = {
-      action,
-      timestamp: now,
-      issuedBy: req.user._id
-    };
-    valve.operationalData.requestedStatus = action;
-    valve.operationalData.requestedAt = now;
-    valve.operationalData.cycleCount += 1;
-    if (durationSec !== undefined) {
-      valve.operationalData.autoOffDurationSec = durationSec;
-      valve.operationalData.autoOffAt = command.autoOffAt;
-    } else {
-      // OFF, or an untimed ON, cancels any pending timed OFF.
-      valve.operationalData.autoOffAt = undefined;
-    }
-    await valve.save();
-    auditValve(req, 'VALVE_COMMAND_SENT', valve,
+    sent.operationalData.cycleCount += 1;
+    if (parsedDuration.value !== undefined) sent.operationalData.autoOffDurationSec = parsedDuration.value;
+    await sent.save();
+    auditValve(req, 'VALVE_COMMAND_SENT', sent,
       { command: action, durationSec: durationSec ?? null, commandId: command.commandId, manifoldId: manifold.manifoldId },
-      before, auditSnapshot(valve, ['operationalData.requestedStatus', 'operationalData.autoOffAt']));
+      before, auditSnapshot(sent, ['operationalData.requestedStatus', 'operationalData.autoOffAt']));
 
     // Get queue position
     const queuePosition = await ValveCommand.countDocuments({
@@ -619,14 +637,54 @@ export const sendValveCommand = async (req: Request, res: Response): Promise<voi
       status: command.status,
       requestedStatus: action,
       // Device-confirmed state: unchanged until the ACK / status message arrives.
-      reportedStatus: valve.operationalData.currentStatus,
-      ...(valve.operationalData.autoOffAt ? { autoOffAt: valve.operationalData.autoOffAt } : {}),
+      reportedStatus: sent.operationalData.currentStatus,
+      ...(durationSec !== undefined ? { durationSec, autoOffAt: command.autoOffAt } : {}),
       queuePosition,
       estimatedExecutionTime: new Date(Date.now() + (queuePosition * 500)) // 500ms per command
     });
   } catch (error: any) {
     console.error('Error sending valve command:', error);
     sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error sending valve command');
+  }
+};
+
+/**
+ * "Checked on site, valve is closed": clears a waiting "OFF not confirmed" block. Sends nothing to the
+ * board. Body `{ confirm: true }` is required. The user and time are kept on the valve and in the
+ * activity log.
+ *
+ * @route POST /api/valves/:id/confirm-closed
+ * @access Private (control roles, owner of the manifold)
+ */
+export const confirmValveClosed = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const valve = await Valve.findById(req.params.id);
+    if (!valve) {
+      res.status(404).json({ error: 'VALVE_NOT_FOUND', message: 'Valve not found' });
+      return;
+    }
+    const manifold = await Manifold.findOne({ _id: valve.manifoldId, owner: req.user._id });
+    if (!manifold) {
+      res.status(403).json({ error: 'UNAUTHORIZED', message: 'You do not have access to this valve' });
+      return;
+    }
+    if (req.body?.confirm !== true) {
+      res.status(400).json({ error: 'CONFIRMATION_REQUIRED', code: 'CONFIRMATION_REQUIRED', message: 'Confirm that the valve was checked on site and is closed.' });
+      return;
+    }
+    const cleared = await confirmClosedOnSite(valve._id, req.user._id);
+    if (!cleared) {
+      res.status(409).json({ error: 'NOTHING_TO_CONFIRM', code: 'NOTHING_TO_CONFIRM', message: 'No OFF is waiting for confirmation on this valve. Send OFF first.' });
+      return;
+    }
+    await logActivity(req.user, 'VALVE_CLOSED_CONFIRMED_ON_SITE', 'valves', `Valve ${valve.valveNumber}`, String(valve._id), {
+      manifoldId: manifold.manifoldId, valveNumber: valve.valveNumber,
+      offPendingSince: cleared.offPendingSince, checkedAt: cleared.siteCheckedAt, reportedStatus: valve.operationalData.currentStatus,
+    });
+    res.json({ success: true, message: 'Recorded: checked on site, valve is closed. No command was sent.', valveId: valve._id, siteCheckedAt: cleared.siteCheckedAt });
+  } catch (error: unknown) {
+    console.error('Error confirming valve closed:', error);
+    sendServerError(res, error, 'INTERNAL_SERVER_ERROR', 'Error confirming valve closed');
   }
 };
 
@@ -672,6 +730,8 @@ export const getValveStatus = async (req: Request, res: Response): Promise<void>
         reportedStatus: valve.operationalData.reportedStatus ?? valve.operationalData.currentStatus,
         reportedAt: valve.operationalData.reportedAt ?? null,
         autoOffAt: valve.operationalData.autoOffAt ?? null,
+        // Set while an OFF is not confirmed by the device: the valve may still be ON.
+        offPendingSince: valve.operationalData.offPendingSince ?? null,
         mode: valve.operationalData.mode,
         cycleCount: valve.operationalData.cycleCount,
         totalRuntime: valve.operationalData.totalRuntime,

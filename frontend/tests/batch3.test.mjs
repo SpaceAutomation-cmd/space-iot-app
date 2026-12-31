@@ -178,7 +178,8 @@ describe('P2-4 — /scada joins the selected manifold room by its code', () => {
     assert.doesNotMatch(page, /\[dispatch, manifoldId, selectedManifold\]/);
     assert.doesNotMatch(page, /'deviceUplink'/);
     assert.match(page, /socket\.on\('manifoldOnline'/);
-    assert.match(page, /\|\| \(!isOn && !isFault\)\}/, 'OFF stays available for a valve in FAULT: its relay can still be on');
+    assert.match(page, /onOff=\{\(\) => \{ void sendOff\(\[valve\]\); \}\}/);
+    assert.match(read('frontend/src/components/valves/valveActions.tsx'), /onClick=\{onOff\}\s*\/\/[^\n]*\s*disabled=\{!canControl\}/, 'OFF is always available to a control role, whatever status is shown (N-03)');
     assert.match(page, /socket\.on\('commandAcknowledged'/);
     assert.match(page, /socket\.emit\('joinManifold', manifoldCode\)/);
   });

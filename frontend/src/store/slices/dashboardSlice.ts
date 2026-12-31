@@ -1,4 +1,5 @@
 import { createSlice, createAsyncThunk, PayloadAction } from '@reduxjs/toolkit';
+import { valveDisplay } from '@/lib/valveStatus';
 import { apiFetch } from '@/lib/apiFetch';
 import { API_BASE_URL } from '@/lib/config';
 
@@ -178,7 +179,7 @@ export const fetchDashboardStats = createAsyncThunk(
           if (valvesRes.ok) {
             const valves: ValveResponse[] = await valvesRes.json();
             valvesOn += valves.filter((v) => v.operationalData?.currentStatus === 'ON').length;
-            valvesOff += valves.filter((v) => v.operationalData?.currentStatus === 'OFF').length;
+            valvesOff += valves.filter((v) => ['OFF', 'CLOSED_ON_SITE'].includes(valveDisplay(v.operationalData))).length;
             valves.forEach((v) => {
               activeAlerts += (v.alarms || []).filter((a) => !a.acknowledged).length;
             });

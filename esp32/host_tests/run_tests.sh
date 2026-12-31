@@ -35,3 +35,7 @@ $CXX -std=c++11 -Wall -Wextra -Werror -Wno-cpp -DARDUINO -DSPACEIOT_ALLOW_PLAINT
 echo "== output safety (spaceiot_device_safety.h)"
 $CXX $FLAGS "$HERE/safety_test.cpp" -o "$OUT/spaceiot_esp32_safety"
 "$OUT/spaceiot_esp32_safety"
+
+echo "== manifold valves (spaceiot_valve_guard.h)"
+$CXX $FLAGS "$HERE/valve_guard_test.cpp" -o "$OUT/spaceiot_esp32_valve_guard"
+"$OUT/spaceiot_esp32_valve_guard"

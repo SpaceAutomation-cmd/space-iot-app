@@ -1,5 +1,6 @@
 import type { ConsoleWidget } from '@/store/slices/consoleSlice';
 import { API_ENDPOINTS } from '@/lib/config';
+import { serverReason } from '@/lib/valveStatus';
 import { apiFetch } from '@/lib/apiFetch';
 
 /**
@@ -9,7 +10,9 @@ import { apiFetch } from '@/lib/apiFetch';
  */
 export async function sendWidgetControl(
   widget: ConsoleWidget,
-  value: number | boolean
+  value: number | boolean,
+  /** Valve widgets: what to send. ON needs the time the user chose. */
+  valve: { action: 'ON'; durationSec: number } | { action: 'OFF' } = { action: 'OFF' }
 ): Promise<void> {
   const op = widget.onPress;
   if (!op || op.apiType === 'none') return;
@@ -53,11 +56,8 @@ export async function sendWidgetControl(
     const res = await apiFetch(API_ENDPOINTS.VALVE_COMMAND(op.valveId), {
       method: 'POST',
       headers,
-      body: JSON.stringify({ action: op.valveAction ?? 'ON' }),
+      body: JSON.stringify(valve.action === 'ON' ? { action: 'ON', duration: valve.durationSec } : { action: 'OFF' }),
     });
-    if (!res.ok) {
-      const msg = await res.text().catch(() => `HTTP ${res.status}`);
-      throw new Error(`Valve command failed: ${msg}`);
-    }
+    if (!res.ok) throw new Error(await serverReason(res, 'Valve command failed'));
   }
 }

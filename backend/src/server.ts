@@ -42,7 +42,7 @@ import { parseGsmMessage } from './services/gsmPayload';
 import { handleMqttListenError } from './services/mqttListenError';
 import { TTNApplication } from './models/TTNApplication';
 import { syncAllTTNApplications } from './services/ttnSync';
-import { AUTO_OFF_SWEEP_INTERVAL_MS, expireValveCommands, handleManifoldAck, runValveAutoOffSweep, validStatusEntries } from './services/valveCommands';
+import { AUTO_OFF_SWEEP_INTERVAL_MS, expireValveCommands, handleManifoldAck, reportedStatusUpdate, resumeUnconfirmedOffs, runValveAutoOffSweep, settleReportedStatus, validStatusEntries } from './services/valveCommands';
 import { ValveCommand } from './models/ValveCommand';
 import { DeviceCommand } from './models/DeviceCommand';
 import { expireDeviceCommands, handleDeviceAck } from './services/deviceCommands';
@@ -373,22 +373,18 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
         try { statusData = JSON.parse(message.toString()); } catch { console.warn(`Invalid JSON in manifold status from ${manifoldId}`); return; }
         // Only well-formed entries (valveNumber + ON/OFF/FAULT) reach the valves (services/valveCommands.ts).
         const reported = validStatusEntries(statusData?.valves);
+        const unconfirmedOff = new Set<number>();
         const manifold = await Manifold.findOne({ manifoldId });
         if (manifold) {
           for (const valveData of reported) {
             const reportedAt = new Date();
             const updatedValve = await Valve.findOneAndUpdate(
               { manifoldId: manifold._id, valveNumber: valveData.valveNumber },
-              {
-                // Device-reported state (SCADA-02): currentStatus mirrors reportedStatus.
-                'operationalData.currentStatus': valveData.status,
-                'operationalData.reportedStatus': valveData.status,
-                'operationalData.reportedAt': reportedAt,
-                ...(valveData.mode ? { 'operationalData.mode': valveData.mode } : {}),
-                updatedAt: reportedAt
-              },
+              reportedStatusUpdate(valveData, reportedAt),
               { returnDocument: 'after' }
             );
+            // A reported OFF ends the ON period and confirms a pending OFF (N-01).
+            if (updatedValve && !(await settleReportedStatus(updatedValve, valveData.status, reportedAt.getTime()))) unconfirmedOff.add(valveData.valveNumber);
             if (
               updatedValve?.alarmConfig?.enabled &&
               updatedValve.alarmConfig.ruleType === 'STATUS' &&
@@ -414,7 +410,7 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
         }
         io.to(`manifold-${manifoldId}`).emit('manifoldStatus', {
           manifoldId,
-          valves: reported,
+          valves: reported.map((v) => (unconfirmedOff.has(v.valveNumber) ? { ...v, unconfirmed: true } : v)),
           timestamp: statusData?.timestamp || Date.now()
         });
       } else if (type === 'online') {
@@ -422,9 +418,11 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
         const manifold = await Manifold.findOneAndUpdate(
           { manifoldId },
           { status: isOnline ? 'Active' : 'Offline', updatedAt: new Date() },
-          { returnDocument: 'after' }
+          { returnDocument: 'before' }
         );
         if (manifold) {
+          // Back online: OFFs that were given up while it was unreachable are sent again.
+          if (isOnline && manifold.status !== 'Active') await resumeUnconfirmedOffs(manifold._id);
           io.to(`manifold-${manifoldId}`).emit('manifoldOnline', manifoldOnlineEvent(manifoldId, isOnline));
         }
       } else if (type === 'ack') {

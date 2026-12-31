@@ -187,19 +187,15 @@ manifoldSchema.index({ 'installationDetails.location': 1 });
 // manifoldId: unique index is declared on the field (duplicate .index() removed, DB-03).
 
 /**
- * Pre-delete middleware
- * Cascade delete associated valves and components when manifold is deleted
+ * Cascade: delete the valves and components of a manifold that WAS deleted. It runs after the delete
+ * and only when a document matched the whole filter, owner included: a request for someone else's
+ * manifold must not remove that person's valve records.
  */
-manifoldSchema.pre('findOneAndDelete', async function() {
-  const manifoldId = this.getQuery()._id;
-
-  // Delete all valves associated with this manifold
-  await mongoose.model('Valve').deleteMany({ manifoldId });
-
-  // Delete all components associated with this manifold
-  await mongoose.model('Component').deleteMany({ manifoldId });
-
-  console.log(`Cascade delete completed for manifold: ${manifoldId}`);
+manifoldSchema.post('findOneAndDelete', async function(deleted: { _id?: unknown } | null) {
+  if (!deleted?._id) return;
+  await mongoose.model('Valve').deleteMany({ manifoldId: deleted._id });
+  await mongoose.model('Component').deleteMany({ manifoldId: deleted._id });
+  console.log(`Cascade delete completed for manifold: ${deleted._id}`);
 });
 
 /**
