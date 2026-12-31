@@ -15,6 +15,7 @@ import adminRoutes from './routes/adminRoutes';
 import deviceRoutes, { deviceRegistrationRouter } from './routes/deviceRoutes';
 import wifiRoutes from './routes/wifiRoutes';
 import manifoldRoutes from './routes/manifoldRoutes';
+import manifoldDeviceRoutes from './routes/manifoldDeviceRoutes';
 import valveRoutes from './routes/valveRoutes';
 import componentRoutes from './routes/componentRoutes';
 import ttnRoutes from './routes/ttnRoutes';
@@ -148,6 +149,8 @@ app.use('/api/devices/register', deviceRegistrationRouter);
 app.use('/api/ttn/webhook', express.json(), ttnWebhookRoutes);
 // 4G controller zero-touch bootstrap (fleet commissioning) — also device-facing, no Origin header.
 app.use('/api/controllers/bootstrap', bootstrapRoutes);
+// Manifold controllers read their own code and valve pins (X-Device-Id + X-API-Key), no Origin header.
+app.use('/api/manifolds/device-config', manifoldDeviceRoutes);
 // Bulk CSV import sends up to 1000 rows; give only this route a larger JSON limit (default 100 kb).
 app.use('/api/controllers/bulk-import', express.json({ limit: '1mb' }));
 

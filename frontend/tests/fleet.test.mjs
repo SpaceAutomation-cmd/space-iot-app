@@ -86,6 +86,14 @@ describe('config.h generation', () => {
     assert.ok(!hasPlaceholders(filled));
   });
 
+  test('output fail-safe: 300 s by default, 0 (hold) only when chosen (F-01)', () => {
+    const value = (extra) => Number(/#define FAILSAFE_AFTER_S\s+(\d+)/.exec(generateConfigH({ profile, mode: 'zero-touch', ...extra }))?.[1]);
+    assert.equal(value({}), 300);
+    for (const bad of [null, undefined, NaN, -1, 1.5, 1e9]) assert.equal(value({ failsafeAfterS: bad }), 300, String(bad));
+    assert.equal(value({ failsafeAfterS: 600 }), 600);
+    assert.equal(value({ failsafeAfterS: 0 }), 0);
+  });
+
   test('single-device manual mode: CTRL_ID + one-time password; C strings are escaped', () => {
     const h = generateConfigH({ profile, mode: 'manual', ctrlId: 'c4g-0011223344556677', mqttPassword: 'abc_DEF-123', mqttHost: 'mqtt.example.com' });
     assert.match(h, /#define PROVISIONING_MODE\s+PROVISIONING_MANUAL/);

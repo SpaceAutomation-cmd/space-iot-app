@@ -62,6 +62,9 @@ Device-facing endpoints do not use the user token:
 - `POST /api/devices/register` — ESP32 provisioning, rate-limited per IP.
 - `POST /api/controllers/bootstrap` — 4G controllers, authenticated by IMEI and
   bootstrap secret; rate-limited per IP and per IMEI.
+- `GET /api/manifolds/device-config` — manifold controllers read their own manifold
+  code and valve pins, authenticated by `X-Device-Id` (Device `_id`) and
+  `X-API-Key`; rate-limited per IP.
 - `POST /api/ttn/webhook/:applicationId/...` — The Things Network, verified by
   the webhook signature.
 
@@ -207,6 +210,7 @@ apply it to every route in the file, in addition to the guards listed.
 | POST | `/api/ttn/webhook/:applicationId/downlink/failed` | `verifyWebhookSignature` | `routes/ttnWebhookRoutes.ts` |
 | POST | `/api/ttn/webhook/:applicationId/downlink/queued` | `verifyWebhookSignature` | `routes/ttnWebhookRoutes.ts` |
 | POST | `/api/controllers/bootstrap` | `bootstrapIpLimiter` `bootstrapImeiLimiter` | `routes/bootstrapRoutes.ts` |
+| GET | `/api/manifolds/device-config` | `manifoldDeviceConfigLimiter` | `routes/manifoldDeviceRoutes.ts` |
 | POST | `/api/auth/register` | `authLimiter` | `routes/authRoutes.ts` |
 | POST | `/api/auth/login` | `authLimiter` | `routes/authRoutes.ts` |
 | POST | `/api/auth/google` | `authLimiter` | `routes/authRoutes.ts` |

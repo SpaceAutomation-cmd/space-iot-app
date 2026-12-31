@@ -137,8 +137,23 @@ export interface ConfigHInput {
   mqttPort?: number | null;
   apn?: string | null;
   controllerLabel?: string | null;
+  /** Seconds without MQTT before outputs go safe. Omitted / invalid = 300; 0 (hold outputs) must be chosen explicitly. */
+  failsafeAfterS?: number | null;
   generatedAt?: Date;
 }
+
+/** Output fail-safe written into config.h unless the user chooses another value (audit F-01). */
+export const DEFAULT_FAILSAFE_AFTER_S = 300;
+export const FAILSAFE_CHOICES: ReadonlyArray<{ seconds: number; label: string }> = [
+  { seconds: 60, label: '1 minute' },
+  { seconds: 120, label: '2 minutes' },
+  { seconds: 300, label: '5 minutes (recommended)' },
+  { seconds: 600, label: '10 minutes' },
+  { seconds: 1800, label: '30 minutes' },
+  { seconds: 0, label: 'Never: hold outputs as they are' },
+];
+const failsafeSeconds = (v: number | null | undefined) =>
+  (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 86400 ? v : DEFAULT_FAILSAFE_AFTER_S);
 
 export const PLACEHOLDERS = {
   ctrlId: 'c4g-REPLACE0000000000',
@@ -239,7 +254,7 @@ export function generateConfigH(input: ConfigHInput): string {
   L.push(def('CELL_APN_PASS', str('')), '');
   L.push(n.ai > 0 ? '// ── Analog input scaling and output safety ──' : '// ── Output safety ──');
   if (n.ai > 0) L.push(`static const float AI_TERMINAL_SCALE[${n.ai}] = ${list(pins.ai.map(() => '1.0f'))};   // ADC pin volts -> terminal volts`);
-  L.push(def('FAILSAFE_AFTER_S', 0, 'seconds without MQTT before outputs go safe; 0 = hold'));
+  L.push(def('FAILSAFE_AFTER_S', failsafeSeconds(input.failsafeAfterS), 'seconds without MQTT before outputs go safe; 0 = hold'));
   return `${L.join('\n')}\n`;
 }
 

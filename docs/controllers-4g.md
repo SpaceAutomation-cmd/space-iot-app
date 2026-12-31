@@ -715,7 +715,8 @@ Connection presence (D3.3, local broker) adds `CONTROLLER_MQTT_CONNECTED`,
 
 **Fail-safe:** `FAILSAFE_AFTER_S` sets the seconds without a session before all outputs go to the safe state.
 - When config.h does not define it, the sketch uses **300 s** (FW-03).
-- An explicit `0` (still what `config.example.h` and the generated config.h contain) means hold the last state, as the prototype does. The compiler prints a warning for `0`.
+- The generated `config.h` and every `config.example.h` contain **300**. Files generated before audit fix F-01 contain `0`: check each unit built from one, change the value and flash it again.
+- An explicit `0` means hold the last state. Choose it on the config.h card only when holding is safe for the site. The compiler prints a warning for `0`.
 - Choose the value per installation.
 
 ## 10a. Network and deployment (4G reachability)

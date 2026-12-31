@@ -156,7 +156,7 @@ class SpaceIoTBoard {
     if (linkUp) { offlineSince_ = 0; tripped_ = false; return; }
     if (FAILSAFE_AFTER_S == 0 || tripped_) return;
     const uint32_t now = millis();
-    if (!offlineSince_) offlineSince_ = now ? now : 1;
+    if (!offlineSince_) { offlineSince_ = now ? now : 1; return; }  // 0 means "link up"; the count starts at the next call
     if ((uint32_t)(now - offlineSince_) >= (uint32_t)FAILSAFE_AFTER_S * 1000UL) { allSafe(); tripped_ = true; }
   }
 
