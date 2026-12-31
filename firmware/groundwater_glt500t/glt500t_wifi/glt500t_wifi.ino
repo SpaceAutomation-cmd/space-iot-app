@@ -31,6 +31,8 @@
 #include <Wire.h>
 #include <Adafruit_ADS1X15.h>
 #include <Preferences.h>
+#include <esp_system.h>
+#include <esp_task_wdt.h>
 #include "glt500t_calibration.h"
 
 // ===================================== Configuration =====================================
@@ -69,9 +71,13 @@
 static constexpr char MQTT_ROOT_CA[] = "REPLACE_WITH_BROKER_ROOT_CA_PEM";
 #endif
 
-#define FW_VERSION              "2.3.0-wifi"
+#define FW_VERSION              "2.3.1-wifi"
 #define PUBLISH_INTERVAL_S      60
 #define SAMPLE_INTERVAL_MS      1000
+// Task watchdog. Longest blocking call: mqtt.connect(), about 110 s at worst (DNS 31 s, TCP connect 30 s,
+// TLS handshake TLS_HANDSHAKE_S, MQTT CONNACK 15 s).
+#define WDT_TIMEOUT_S           150
+#define TLS_HANDSHAKE_S         30     // the core's default of 120 s would outlast the watchdog
 
 // Temperature input. NONE publishes no temperature. For GPIO34 / ADS A1 set the two-point
 // conversion from the temperature sensor's datasheet (volts -> deg C); the sketch refuses to
@@ -132,6 +138,24 @@ uint32_t lastPublishMs = 0;
 uint32_t lastMqttAttemptMs = 0;
 uint32_t mqttBackoffMs = 2000;
 char clientId[48];
+
+// ---------------------------------------------------------------- Watchdog ------------------
+// Restarts the ESP32 when the loop task has not called feedWdt() for WDT_TIMEOUT_S (audit F-07; same as
+// the 4G I/O controller). The stored calibration survives the restart (NVS).
+void feedWdt() { esp_task_wdt_reset(); }
+
+void beginWdt() {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  esp_task_wdt_config_t wdt = {};
+  wdt.timeout_ms = WDT_TIMEOUT_S * 1000;
+  wdt.trigger_panic = true;
+  if (esp_task_wdt_reconfigure(&wdt) != ESP_OK) esp_task_wdt_init(&wdt);
+#else
+  esp_task_wdt_init(WDT_TIMEOUT_S, true);
+#endif
+  esp_task_wdt_add(NULL);
+  if (esp_reset_reason() == ESP_RST_TASK_WDT) Serial.println("Restarted by the watchdog: the last run hung");
+}
 
 // ---------------------------------------------------------------- NVS -----------------------
 // Calibration lives in glt500t_calibration.h (namespace "glt500t"); the change counter stays in "gwctl".
@@ -232,7 +256,9 @@ void ensureMqtt() {
   if (millis() - lastMqttAttemptMs < mqttBackoffMs) return;
   lastMqttAttemptMs = millis();
   // LWT: the broker publishes a retained "offline" if this connection drops.
-  if (mqtt.connect(clientId, MQTT_USERNAME, MQTT_PASSWORD, TOPIC_STATUS, 1, true, "offline", true)) {
+  bool ok = mqtt.connect(clientId, MQTT_USERNAME, MQTT_PASSWORD, TOPIC_STATUS, 1, true, "offline", true);
+  feedWdt();                                        // the connect may have used most of the watchdog time
+  if (ok) {
     mqttBackoffMs = 2000;
     mqtt.publish(TOPIC_STATUS, "online", true);
     mqtt.subscribe(TOPIC_CMD, 1);
@@ -286,6 +312,7 @@ void publishTelemetry() {
 // ---------------------------------------------------------------- Arduino -------------------
 void setup() {
   Serial.begin(115200);
+  beginWdt();
   Wire.begin();
   adsReady = ads.begin(0x48);
   if (adsReady) ads.setGain(GAIN_ONE);              // +/-4.096 V: covers 0.5-2.5 V with headroom
@@ -302,6 +329,7 @@ void setup() {
   clientId[sizeof clientId - 1] = '\0';
 
   tlsClient.setCACert(MQTT_ROOT_CA);                 // certificate verified; never setInsecure()
+  tlsClient.setHandshakeTimeout(TLS_HANDSHAKE_S);
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setBufferSize(1024);
   mqtt.setKeepAlive(60);
@@ -310,9 +338,11 @@ void setup() {
 }
 
 void loop() {
+  feedWdt();
   ensureWifi();
   ensureMqtt();
   mqtt.loop();
+  feedWdt();
 
   uint32_t now = millis();
   if (now - lastSampleMs >= SAMPLE_INTERVAL_MS) {

@@ -32,6 +32,8 @@
 #include <Wire.h>
 #include <Preferences.h>
 #include <Adafruit_ADS1X15.h>
+#include <esp_system.h>
+#include <esp_task_wdt.h>
 #include "glt500t_calibration.h"
 
 // ===================================== Configuration =====================================
@@ -128,7 +130,8 @@ static const char MQTT_ROOT_CA_PEM[] = MQTT_ROOT_CA;
 #define PUBLISH_INTERVAL_MS 5000UL
 #define LEVEL_SAMPLE_MS     20UL        // ADS1115 level sample every 20 ms (64-sample ring = 1.28 s)
 #define TEMP_SAMPLE_MS      50UL        // temperature sample every 50 ms (32-sample blocks)
-#define FW_VERSION          "2.3.0-4g"
+#define FW_VERSION          "2.3.1-4g"
+#define WDT_TIMEOUT_S       150         // task watchdog, fed in loop() and inside every modem wait
 
 // EC200U-CN on Serial2
 #define MODEM_RX_PIN        16          // ESP32 RX2  <- EC200U TXD
@@ -234,6 +237,24 @@ uint32_t lastSampleMs = 0;
 void serviceSensors();                  // samples due now (also called while waiting on the modem)
 uint32_t nextPublishAt = 0;
 uint32_t lastCsqMs = 0;
+
+// ---------------------------------------------------------------- Watchdog ------------------
+// Restarts the ESP32 when the loop task has not called feedWdt() for WDT_TIMEOUT_S (audit F-07; same as
+// the 4G I/O controller). The stored calibration survives the restart (NVS).
+void feedWdt() { esp_task_wdt_reset(); }
+
+void beginWdt() {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  esp_task_wdt_config_t wdt = {};
+  wdt.timeout_ms = WDT_TIMEOUT_S * 1000;
+  wdt.trigger_panic = true;
+  if (esp_task_wdt_reconfigure(&wdt) != ESP_OK) esp_task_wdt_init(&wdt);
+#else
+  esp_task_wdt_init(WDT_TIMEOUT_S, true);
+#endif
+  esp_task_wdt_add(NULL);
+  if (esp_reset_reason() == ESP_RST_TASK_WDT) Serial.println("Restarted by the watchdog: the last run hung");
+}
 
 // ---------------------------------------------------------------- Modem I/O -----------------
 static char line[800];                  // one modem line (a +QMTRECV carries up to 512 payload bytes)
@@ -364,6 +385,7 @@ bool isFinalError(const char* s) { return strcmp(s, "ERROR") == 0 || prefixed(s,
 bool waitFor(const char* prefix, uint32_t timeoutMs, char* out = nullptr, size_t cap = 0) {
   uint32_t start = millis();
   while ((uint32_t)(millis() - start) < timeoutMs) {
+    feedWdt();
     if (!pollLine()) { serviceSensors(); delay(2); continue; }
     if (handleUrc(line)) continue;
     if (prefixed(line, prefix)) {
@@ -382,6 +404,7 @@ AtResult at(const char* cmd, uint32_t timeoutMs, const char* want = nullptr, cha
   if (out && cap) out[0] = 0;
   uint32_t start = millis();
   while ((uint32_t)(millis() - start) < timeoutMs) {
+    feedWdt();
     if (!pollLine()) { serviceSensors(); delay(2); continue; }
     if (handleUrc(line)) continue;
     if (strcmp(line, "OK") == 0) return AT_OK;
@@ -405,6 +428,7 @@ AtResult atf(uint32_t timeoutMs, const char* fmt, ...) {
 bool waitPrompt(uint32_t timeoutMs) {
   uint32_t start = millis();
   while ((uint32_t)(millis() - start) < timeoutMs) {
+    feedWdt();
     if (modem.available() <= 0) { serviceSensors(); delay(1); continue; }
     int c = modem.read();
     if (c == '>' && lineLen == 0) return true;
@@ -523,7 +547,7 @@ bool uploadCaOnce() {
 
 bool configureTls() {
   if (atf(5000, "AT+QMTCFG=\"ssl\",%u,1,%u", MQTT_IDX, SSL_CTX) != AT_OK) return false;
-  if (atf(5000, "AT+QSSLCFG=\"sslversion\",%u,4", SSL_CTX) != AT_OK) return false;      // 4 = all TLS versions
+  if (atf(5000, "AT+QSSLCFG=\"sslversion\",%u,3", SSL_CTX) != AT_OK) return false;      // 3 = TLS 1.2 only (audit F-08)
   if (atf(5000, "AT+QSSLCFG=\"ciphersuite\",%u,0xFFFF", SSL_CTX) != AT_OK) return false;
 #if MQTT_TLS_VERIFY_SERVER
   if (!uploadCaOnce()) { Serial.println("Root CA upload failed"); return false; }
@@ -913,6 +937,7 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.printf("\nGLT500T EC200U controller %s, topic %s\n", FW_VERSION, TOPIC_TELEMETRY);
+  beginWdt();
 
   Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
   Wire.setTimeOut(I2C_TIMEOUT_MS);
@@ -935,6 +960,7 @@ void setup() {
 }
 
 void loop() {
+  feedWdt();
   uint32_t now = millis();
   uptimeMs += (uint32_t)(now - uptimeLast);
   uptimeLast = now;
