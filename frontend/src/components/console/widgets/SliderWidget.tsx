@@ -39,7 +39,6 @@ export function SliderWidget({ widget, liveValue, isEditMode }: Props) {
     if (isEditMode || viewOnly) return;
     const val = Math.max(min, Math.min(max, vals[0])); // clamp to valid range
     try {
-      if (widget.onPress?.apiType === 'valve') throw new Error('A slider cannot operate a valve. Use a button or switch widget.');
       await sendWidgetControl(widget, val);
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Command failed');

@@ -18,7 +18,7 @@ import {
 // ─── Brand panel features ─────────────────────────────────────────────────────
 
 const FEATURES = [
-  { icon: Activity, label: 'Real-time SCADA', desc: 'Live valve control and process monitoring' },
+  { icon: Activity, label: 'Real-time SCADA', desc: 'Live equipment control and process monitoring' },
   { icon: Radio,    label: 'Multi-protocol IoT', desc: 'LoRaWAN, Wi-Fi, GSM, Bluetooth unified' },
   { icon: BarChart3, label: 'Advanced Analytics', desc: 'RSSI, runtime, pump reports & exports' },
   { icon: Ticket,   label: 'Ticket Management', desc: 'Multi-stage approval workflows' },

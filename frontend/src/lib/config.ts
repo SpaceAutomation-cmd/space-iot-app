@@ -55,36 +55,6 @@ export const API_ENDPOINTS = {
   WIFI_CONFIG_ROTATE_KEY: (deviceId: string) => `${API_BASE_URL}/api/device/wifi/${encodeURIComponent(deviceId)}/rotate-key`,
   WIFI_CONFIG_GET: (deviceId: string) => `${API_BASE_URL}/api/device/${deviceId}/wifi`,
 
-  // Manifolds
-  MANIFOLDS: `${API_BASE_URL}/api/manifolds`,
-  MANIFOLD_DETAIL: (id: string) => `${API_BASE_URL}/api/manifolds/${id}`,
-  MANIFOLD_STATUS: (id: string) => `${API_BASE_URL}/api/manifolds/${id}/status`,
-  MANIFOLD_CONFIG: (id: string) => `${API_BASE_URL}/api/manifolds/${id}/config`,
-  MANIFOLD_BY_DEVICE: (deviceId: string) => `${API_BASE_URL}/api/manifolds/device/${deviceId}`,
-
-  // Valves
-  VALVES: `${API_BASE_URL}/api/valves`,
-  VALVE_DETAIL: (id: string) => `${API_BASE_URL}/api/valves/${id}`,
-  VALVE_COMMAND: (id: string) => `${API_BASE_URL}/api/valves/${id}/command`,
-  VALVE_CONFIRM_CLOSED: (id: string) => `${API_BASE_URL}/api/valves/${id}/confirm-closed`,
-  VALVE_STATUS: (id: string) => `${API_BASE_URL}/api/valves/${id}/status`,
-  VALVE_HISTORY: (id: string) => `${API_BASE_URL}/api/valves/${id}/history`,
-  VALVE_ALARMS: (id: string) => `${API_BASE_URL}/api/valves/${id}/alarms`,
-  VALVE_ALARM_ACKNOWLEDGE: (valveId: string, alarmId: string) =>
-    `${API_BASE_URL}/api/valves/${valveId}/alarms/${alarmId}/acknowledge`,
-  VALVE_ALARM_RESOLVE: (valveId: string, alarmId: string) =>
-    `${API_BASE_URL}/api/valves/${valveId}/alarms/${alarmId}/resolve`,
-  VALVE_SCHEDULES: (id: string) => `${API_BASE_URL}/api/valves/${id}/schedules`,
-  VALVE_SCHEDULE_DETAIL: (valveId: string, scheduleId: string) =>
-    `${API_BASE_URL}/api/valves/${valveId}/schedules/${scheduleId}`,
-  VALVES_BY_MANIFOLD: (manifoldId: string) => `${API_BASE_URL}/api/valves/manifold/${manifoldId}`,
-
-  // Components
-  COMPONENTS: `${API_BASE_URL}/api/components`,
-  COMPONENT_DETAIL: (id: string) => `${API_BASE_URL}/api/components/${id}`,
-  COMPONENT_MAINTENANCE: (id: string) => `${API_BASE_URL}/api/components/${id}/maintenance`,
-  COMPONENTS_BY_MANIFOLD: (manifoldId: string) => `${API_BASE_URL}/api/components/manifold/${manifoldId}`,
-
   // Network Devices (LoRaWAN, Wi-Fi, Bluetooth, GSM)
   NETWORK_DEVICES: `${API_BASE_URL}/api/network-devices`,
   NETWORK_DEVICE_DETAIL: (id: string) => `${API_BASE_URL}/api/network-devices/${id}`,

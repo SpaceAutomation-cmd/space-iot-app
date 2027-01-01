@@ -114,7 +114,7 @@ const STATUS_PILL: Record<LiveRow['health'], string> = {
 
 function LiveMonitoringPanelImpl({ rows, total, now, loading }: { rows: LiveRow[]; total: number; now: number; loading: boolean }) {
   return (
-    <Panel id="cc-live" title="Live Monitoring" subtitle={total ? `Needs-attention first · ${rows.length} of ${total} assets` : 'Controllers, Groundwater sites and valve manifolds'}>
+    <Panel id="cc-live" title="Live Monitoring" subtitle={total ? `Needs-attention first · ${rows.length} of ${total} assets` : '4G controllers and Groundwater sites'}>
       {rows.length === 0 ? (
         <p className="py-8 text-sm text-muted-foreground text-center">{loading ? 'Loading assets…' : 'No monitored assets yet.'}</p>
       ) : (
@@ -143,7 +143,7 @@ function LiveMonitoringPanelImpl({ rows, total, now, loading }: { rows: LiveRow[
                   </td>
                   <td className="px-3 py-2.5 hidden md:table-cell text-xs tabular-nums text-foreground/90 whitespace-nowrap">{r.metric ?? <span className="text-muted-foreground">—</span>}</td>
                   <td className="px-3 py-2.5 hidden sm:table-cell text-xs text-muted-foreground whitespace-nowrap">
-                    {r.lastAt ? <time dateTime={r.lastAt} title={new Date(r.lastAt).toLocaleString()}>{relativeTime(r.lastAt, now)}</time> : r.kind === 'manifold' ? '—' : 'Never'}
+                    {r.lastAt ? <time dateTime={r.lastAt} title={new Date(r.lastAt).toLocaleString()}>{relativeTime(r.lastAt, now)}</time> : 'Never'}
                   </td>
                   <td className="px-4 sm:px-5 py-2.5 text-right">
                     <Link href={r.href} aria-label={`Open ${r.name}`} className="inline-grid place-items-center w-7 h-7 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">

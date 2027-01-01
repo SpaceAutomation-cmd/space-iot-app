@@ -16,7 +16,6 @@ function pairs(code, method) {
 describe('Socket.IO listener cleanup', () => {
   for (const file of [
     '../src/app/scada/ground-monitoring/page.tsx',
-    '../src/app/scada/page.tsx',
     '../src/hooks/useGroundOverview.ts',
     '../src/hooks/useControllerListSocket.ts',
   ]) {

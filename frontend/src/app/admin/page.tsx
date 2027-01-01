@@ -60,7 +60,6 @@ const LOG_MODULES: { id: string; label: string }[] = [
   { id: 'dashboard', label: 'Dashboard' },
   { id: 'devices',   label: 'Devices' },
   { id: 'scada',     label: 'SCADA' },
-  { id: 'oms',       label: 'OMS' },
   { id: 'reports',   label: 'Reports' },
   { id: 'tickets',   label: 'Tickets' },
   { id: 'documents', label: 'Documents' },

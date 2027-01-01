@@ -37,28 +37,28 @@ describe('controller KPIs', () => {
 describe('explainable health (no invented score)', () => {
   const ctrl = (o = {}) => ({ total: 2, online: 2, stale: 0, offline: 0, awaiting: 0, sites: 1, activeSites: 1, ...o });
   test('nothing monitored → unknown, never "100% healthy"', () => {
-    const h = assessHealth({ controllers: ctrl({ total: 0, online: 0 }), brokerConnected: null, valveAlarms: 0, devicesOnline: 0, devicesTotal: 0 });
+    const h = assessHealth({ controllers: ctrl({ total: 0, online: 0 }), brokerConnected: null, devicesOnline: 0, devicesTotal: 0 });
     assert.equal(h.level, 'unknown');
     assert.equal(h.label, 'No monitored assets');
   });
   test('all reporting → healthy with a reason', () => {
-    const h = assessHealth({ controllers: ctrl(), brokerConnected: true, valveAlarms: 0, devicesOnline: null, devicesTotal: null });
+    const h = assessHealth({ controllers: ctrl(), brokerConnected: true, devicesOnline: null, devicesTotal: null });
     assert.equal(h.level, 'healthy');
     assert.deepEqual(h.reasons, ['All monitored assets are reporting']);
   });
-  test('partial offline / stale / alarms → degraded with each reason listed', () => {
-    const h = assessHealth({ controllers: ctrl({ online: 0, offline: 1, stale: 1 }), brokerConnected: true, valveAlarms: 2, devicesOnline: 1, devicesTotal: 3 });
+  test('partial offline / stale → degraded with each reason listed', () => {
+    const h = assessHealth({ controllers: ctrl({ online: 0, offline: 1, stale: 1 }), brokerConnected: true, devicesOnline: 1, devicesTotal: 3 });
     assert.equal(h.level, 'degraded');
-    assert.deepEqual(h.reasons, ['1 controller offline', '1 controller with delayed telemetry', '2 unacknowledged valve alarms', '2 of 3 network devices not online']);
+    assert.deepEqual(h.reasons, ['1 controller offline', '1 controller with delayed telemetry', '2 of 3 network devices not online']);
   });
   test('all controllers offline or broker down → critical', () => {
-    assert.equal(assessHealth({ controllers: ctrl({ online: 0, offline: 2 }), brokerConnected: true, valveAlarms: 0, devicesOnline: null, devicesTotal: null }).level, 'critical');
-    const b = assessHealth({ controllers: ctrl(), brokerConnected: false, valveAlarms: null, devicesOnline: null, devicesTotal: null });
+    assert.equal(assessHealth({ controllers: ctrl({ online: 0, offline: 2 }), brokerConnected: true, devicesOnline: null, devicesTotal: null }).level, 'critical');
+    const b = assessHealth({ controllers: ctrl(), brokerConnected: false, devicesOnline: null, devicesTotal: null });
     assert.equal(b.level, 'critical');
     assert.match(b.reasons[0], /MQTT broker/);
   });
   test('unavailable inputs (null) are ignored, not treated as zero problems or zero devices', () => {
-    const h = assessHealth({ controllers: null, brokerConnected: null, valveAlarms: null, devicesOnline: null, devicesTotal: 4 });
+    const h = assessHealth({ controllers: null, brokerConnected: null, devicesOnline: null, devicesTotal: 4 });
     assert.equal(h.level, 'healthy');
   });
 });

@@ -17,7 +17,7 @@ import { controlDevice } from '../controllers/deviceController';
 import {
   DEVICE_COMMAND_TIMEOUT_MS, deviceControlTopic, expireDeviceCommands, handleDeviceAck, issueDeviceCommand, parseDeviceControl,
 } from '../services/deviceCommands';
-import type { MqttPublisher } from '../services/valveCommands';
+import type { MqttPublisher } from '../services/mqttPublisher';
 import { memoryCollection, installStubs, seed } from './helpers/memoryModel';
 
 function fakeRes() {

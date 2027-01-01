@@ -4,13 +4,12 @@
  *   - Anonymous clients (no recognised identity) are REFUSED by default (anonymous: 'deny').
  *     Opt-in transition mode (anonymous: 'telemetry-only', MQTT_ALLOW_ANONYMOUS_TELEMETRY=true)
  *     lets them connect and publish legacy TELEMETRY only (devices/{x}/data|online|status,
- *     manifolds/{x}/status|online|ack, gsm/{x}/data|online|location). Even then they can never
- *     publish or subscribe to command topics (devices/{x}/control, manifolds/{x}/command) or
+ *     gsm/{x}/data|online|location). Even then they can never
+ *     publish or subscribe to command topics (devices/{x}/control) or
  *     anything in controllers/.
  *   - An ESP32 device (models/Device) authenticates with client ID = username = its deviceId
  *     (24 hex) and password = its apiKey. It may publish only devices/{self}/data|online|status|ack
- *     and the status/online/ack topics of manifolds linked to it (Manifold.esp32DeviceId), and
- *     subscribe/receive only devices/{self}/control and those manifolds' command + config topics.
+ *     and subscribe/receive only devices/{self}/control.
  *   - A controller authenticates with username = clientId = its controllerId plus its own
  *     password; it may publish only controllers/{self}/state and controllers/{self}/ack
  *     (firmware v2 command acknowledgements) and subscribe/receive only
@@ -33,13 +32,13 @@ export type MqttIdentity =
   | { kind: 'anonymous' }
   | { kind: 'internal' }
   | { kind: 'controller'; controllerId: string }
-  | { kind: 'device'; deviceId: string; manifoldIds: string[] };
+  | { kind: 'device'; deviceId: string };
 
 /** ObjectId (24 hex) of a models/Device — the identity format reserved for ESP32 devices. */
 export const DEVICE_ID_REGEX = /^[0-9a-f]{24}$/;
 
-/** Result of checking an ESP32 device's apiKey. manifoldIds = manifolds this device drives. */
-export type DeviceVerification = { ok: true; manifoldIds: string[] } | { ok: false };
+/** Result of checking an ESP32 device's apiKey. */
+export type DeviceVerification = { ok: boolean };
 
 /** 'deny' (default): anonymous clients are refused. 'telemetry-only': legacy telemetry publish only. */
 export type AnonymousPolicy = 'deny' | 'telemetry-only';
@@ -82,29 +81,20 @@ export function isLegacyTelemetryTopic(topic: string): boolean {
   const p = topic.split('/');
   if (p.length !== 3 || !p[1] || /[+#]/.test(p[1])) return false;
   if (p[0] === 'devices') return p[2] === 'data' || p[2] === 'online' || p[2] === 'status';
-  if (p[0] === 'manifolds') return p[2] === 'status' || p[2] === 'online' || p[2] === 'ack';
   if (p[0] === 'gsm') return p[2] === 'data' || p[2] === 'online' || p[2] === 'location';
   return false;
 }
 
-function devicePublishAllowed(identity: { deviceId: string; manifoldIds: string[] }, topic: string): boolean {
+function devicePublishAllowed(identity: { deviceId: string }, topic: string): boolean {
   const p = topic.split('/');
   if (p.length !== 3) return false;
   // `ack`: acknowledgement of a devices/{self}/control command (services/deviceCommands.ts).
   if (p[0] === 'devices') return p[1] === identity.deviceId && (p[2] === 'data' || p[2] === 'online' || p[2] === 'status' || p[2] === 'ack');
-  if (p[0] === 'manifolds') return identity.manifoldIds.includes(p[1]) && (p[2] === 'status' || p[2] === 'online' || p[2] === 'ack');
   return false;
 }
 
-/**
- * The only topics a device may subscribe to and receive: its own command topics —
- * devices/{self}/control, and manifolds/{m}/command (valve ON/OFF) + manifolds/{m}/config
- * (valve MODE / ALARM_CONFIG, controllers/valveController.ts) of the manifolds it drives.
- */
-function deviceCommandTopic(identity: { deviceId: string; manifoldIds: string[] }, topic: string): boolean {
-  if (topic === `devices/${identity.deviceId}/control`) return true;
-  return identity.manifoldIds.some((m) => topic === `manifolds/${m}/command` || topic === `manifolds/${m}/config`);
-}
+/** The only topic a device may subscribe to and receive: its own devices/{self}/control. */
+const deviceCommandTopic = (identity: { deviceId: string }, topic: string): boolean => topic === `devices/${identity.deviceId}/control`;
 
 // ─── Pure decisions ───────────────────────────────────────────────────────────
 
@@ -212,7 +202,7 @@ export function createControllerAcl(opts: ControllerAclOptions) {
       let verdict: DeviceVerification;
       try { verdict = await opts.verifyDevice(username, password); } catch { verdict = { ok: false }; } // fail closed
       if (!verdict || verdict.ok !== true) return authError(4, 'device credentials rejected', 'device_credentials_rejected');
-      return { identity: { kind: 'device', deviceId: username, manifoldIds: [...verdict.manifoldIds] } };
+      return { identity: { kind: 'device', deviceId: username } };
     }
 
     // Anything else is anonymous: refused unless the opt-in telemetry-only transition mode is on.

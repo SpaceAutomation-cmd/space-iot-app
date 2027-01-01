@@ -48,44 +48,35 @@ describe('ACL decision table', () => {
   });
 
   test("anonymous 'telemetry-only' transition mode: telemetry publish only, never commands, never subscribe", () => {
-    for (const t of ['devices/x/data', 'devices/x/online', 'manifolds/m1/status', 'manifolds/m1/ack', 'gsm/x/data', 'gsm/x/location']) {
+    for (const t of ['devices/x/data', 'devices/x/online', 'gsm/x/data', 'gsm/x/location']) {
       assert.ok(decidePublish(anon, t, 'telemetry-only'), t);
     }
-    for (const t of ['devices/x/control', 'manifolds/m1/command', `controllers/${A}/cmd`, `controllers/${A}/state`, 'devices/+/data', 'devices/x/data/extra', 'other/x/data']) {
+    for (const t of ['devices/x/control', 'manifolds/m1/status', 'manifolds/m1/command', `controllers/${A}/cmd`, `controllers/${A}/state`, 'devices/+/data', 'devices/x/data/extra', 'other/x/data']) {
       assert.ok(!decidePublish(anon, t, 'telemetry-only'), t);
     }
     assert.ok(!decideSubscribe(anon, '#'));
     assert.ok(!decideForward(anon, 'devices/x/control'));
   });
 
-  test('ESP32 device: own telemetry and own command topics only (plus its linked manifolds)', () => {
-    const dev = { kind: 'device' as const, deviceId: 'a'.repeat(24), manifoldIds: ['MAN-1'] };
+  test('ESP32 device: own telemetry and own command topic only', () => {
+    const dev = { kind: 'device' as const, deviceId: 'a'.repeat(24) };
     const other = 'b'.repeat(24);
-    for (const t of [`devices/${dev.deviceId}/data`, `devices/${dev.deviceId}/online`, 'manifolds/MAN-1/status', 'manifolds/MAN-1/ack']) assert.ok(decidePublish(dev, t), t);
-    for (const t of [`devices/${dev.deviceId}/control`, `devices/${other}/data`, `devices/${other}/control`, 'manifolds/MAN-1/command', 'manifolds/MAN-2/status', `controllers/${A}/state`]) {
+    for (const t of [`devices/${dev.deviceId}/data`, `devices/${dev.deviceId}/online`]) assert.ok(decidePublish(dev, t), t);
+    for (const t of [`devices/${dev.deviceId}/control`, `devices/${other}/data`, `devices/${other}/control`, 'manifolds/MAN-1/command', 'manifolds/MAN-1/status', `controllers/${A}/state`]) {
       assert.ok(!decidePublish(dev, t), t);
     }
     assert.ok(decideSubscribe(dev, `devices/${dev.deviceId}/control`));
-    assert.ok(decideSubscribe(dev, 'manifolds/MAN-1/command'));
-    for (const f of ['#', 'devices/+/control', `devices/${other}/control`, 'manifolds/MAN-2/command', `devices/${dev.deviceId}/data`]) assert.ok(!decideSubscribe(dev, f), f);
+    for (const f of ['#', 'devices/+/control', `devices/${other}/control`, 'manifolds/MAN-1/command', `devices/${dev.deviceId}/data`]) assert.ok(!decideSubscribe(dev, f), f);
     assert.ok(decideForward(dev, `devices/${dev.deviceId}/control`));
     assert.ok(!decideForward(dev, `devices/${other}/control`));
   });
 
-  test('ESP32 device: control ACKs on its own ack topic; manifold config reaches only its manifolds (H-02, M-07)', () => {
-    const dev = { kind: 'device' as const, deviceId: 'a'.repeat(24), manifoldIds: ['MAN-1'] };
+  test('ESP32 device: control ACKs on its own ack topic (H-02)', () => {
+    const dev = { kind: 'device' as const, deviceId: 'a'.repeat(24) };
     const other = 'b'.repeat(24);
     assert.ok(decidePublish(dev, `devices/${dev.deviceId}/ack`));
     assert.ok(!decidePublish(dev, `devices/${other}/ack`), 'no ACKs for another device');
     assert.ok(!decidePublish({ kind: 'anonymous' }, `devices/${dev.deviceId}/ack`, 'telemetry-only'), 'anonymous clients cannot ACK');
-    assert.ok(decideSubscribe(dev, 'manifolds/MAN-1/config'));
-    assert.ok(decideForward(dev, 'manifolds/MAN-1/config'));
-    for (const t of ['manifolds/MAN-2/config', 'manifolds/+/config']) {
-      assert.ok(!decideSubscribe(dev, t), t);
-      assert.ok(!decideForward(dev, t), t);
-    }
-    assert.ok(!decidePublish(dev, 'manifolds/MAN-1/config'), 'devices cannot publish config');
-    assert.ok(!decideSubscribe({ kind: 'anonymous' }, 'manifolds/MAN-1/config'));
   });
 
   test('internal publisher may send commands but not fake controller state', () => {
@@ -137,9 +128,9 @@ describe('identity resolution', () => {
     const id = 'c'.repeat(24);
     const devAcl = createControllerAcl({
       ...INTERNAL, verifyController: async () => false, anonymous: 'telemetry-only',
-      verifyDevice: async (d, pw) => (d === id && pw === 'api-key-ok' ? { ok: true, manifoldIds: ['MAN-9'] } : { ok: false }),
+      verifyDevice: async (d, pw) => (d === id && pw === 'api-key-ok' ? { ok: true } : { ok: false }),
     });
-    assert.deepEqual(await devAcl.resolveIdentity(id, id, 'api-key-ok'), { kind: 'device', deviceId: id, manifoldIds: ['MAN-9'] });
+    assert.deepEqual(await devAcl.resolveIdentity(id, id, 'api-key-ok'), { kind: 'device', deviceId: id });
     // Even in telemetry-only mode a device-format client ID never falls back to anonymous.
     for (const [cid, user, pw] of [[id, id, 'wrong'], [id, undefined, undefined], [id, 'someone', 'api-key-ok'], ['x', id, 'api-key-ok']] as const) {
       assert.ok((await devAcl.resolveIdentity(cid, user, pw)) instanceof Error, `${cid}/${user}`);
@@ -217,7 +208,7 @@ describe('end-to-end with in-process Aedes (127.0.0.1, ephemeral port)', () => {
     applyControllerAcl(aedes, createControllerAcl({
       ...INTERNAL,
       verifyController: async (id, pw) => (id === A && pw === PW_A) || (id === B && pw === PW_B),
-      verifyDevice: async (id, pw) => (id === DEV && pw === DEV_KEY ? { ok: true, manifoldIds: ['MAN-1'] } : { ok: false }),
+      verifyDevice: async (id, pw) => (id === DEV && pw === DEV_KEY ? { ok: true } : { ok: false }),
       anonymous: 'telemetry-only',   // transition mode; default-deny is covered below
     }));
     aedes.on('publish', (packet: any, client: any) => { if (client) processed.push(packet.topic); });
@@ -301,12 +292,12 @@ describe('end-to-end with in-process Aedes (127.0.0.1, ephemeral port)', () => {
     assert.equal(processed.filter((t) => t === `controllers/${A}/cmd`).length, cmdBefore, 'attacker command must not be processed');
   });
 
-  test('C2: anonymous clients cannot command relays or valves (devices/+/control, manifolds/+/command)', async () => {
+  test('C2: anonymous clients cannot command relays (devices/+/control)', async () => {
     const dev = await connect({ clientId: DEV, username: DEV, password: DEV_KEY });
     assert.ok(dev.ok, 'device logs in with deviceId + apiKey');
     const devGot: string[] = [];
     dev.client.on('message', (t) => devGot.push(t));
-    await new Promise<void>((r) => dev.client.subscribe([`devices/${DEV}/control`, 'manifolds/MAN-1/command'], { qos: 0 }, () => r()));
+    await new Promise<void>((r) => dev.client.subscribe(`devices/${DEV}/control`, { qos: 0 }, () => r()));
 
     const attacker = await connect({ clientId: 'anon-attacker' });
     assert.ok(attacker.ok, 'transition mode admits the anonymous client…');
@@ -316,14 +307,12 @@ describe('end-to-end with in-process Aedes (127.0.0.1, ephemeral port)', () => {
     attacker.client.publish(`devices/${DEV}/data`, '{"pressure":1}', { qos: 0 });   // telemetry is allowed
     await sleep(150);
     attacker.client.publish(`devices/${DEV}/control`, '{"relay":1,"state":true}', { qos: 0 });
-    const attacker2 = await connect({ clientId: 'anon-attacker-2' });
-    attacker2.client.publish('manifolds/MAN-1/command', '{"action":"OPEN"}', { qos: 0 });
     await sleep(300);
 
     assert.equal(granted[0]?.qos, 128, '…but it cannot subscribe to command topics');
     assert.deepEqual(devGot, [], 'the device never receives an anonymous command');
     const after = processed.slice(before);
-    assert.ok(!after.includes(`devices/${DEV}/control`) && !after.includes('manifolds/MAN-1/command'), 'commands never reach the backend either');
+    assert.ok(!after.includes(`devices/${DEV}/control`), 'commands never reach the backend either');
     assert.ok(after.includes(`devices/${DEV}/data`), 'legacy telemetry still accepted in transition mode');
   });
 
@@ -333,13 +322,12 @@ describe('end-to-end with in-process Aedes (127.0.0.1, ephemeral port)', () => {
     assert.ok(dev.ok && backend.ok);
     const devGot: string[] = [];
     dev.client.on('message', (t) => devGot.push(t));
-    await new Promise<void>((r) => dev.client.subscribe([`devices/${DEV}/control`, 'manifolds/MAN-1/command'], { qos: 0 }, () => r()));
+    await new Promise<void>((r) => dev.client.subscribe(`devices/${DEV}/control`, { qos: 0 }, () => r()));
     const denied = await new Promise<any[]>((r) => dev.client.subscribe(`devices/${'e'.repeat(24)}/control`, { qos: 0 }, (_e, g) => r(g ?? [])));
     assert.equal(denied[0]?.qos, 128);
 
     const before = processed.length;
     backend.client.publish(`devices/${DEV}/control`, '{"relay":1}', { qos: 0 });
-    backend.client.publish('manifolds/MAN-1/command', '{"a":1}', { qos: 0 });
     backend.client.publish(`devices/${'e'.repeat(24)}/control`, '{"relay":1}', { qos: 0 });
     dev.client.publish(`devices/${DEV}/data`, '{}', { qos: 0 });   // allowed (sent first: a refused publish disconnects)
     await sleep(300);
@@ -349,7 +337,7 @@ describe('end-to-end with in-process Aedes (127.0.0.1, ephemeral port)', () => {
     selfCommander.client.publish(`devices/${DEV}/control`, '{}', { qos: 0 });
     await sleep(300);
 
-    assert.deepEqual(devGot.sort(), [`devices/${DEV}/control`, 'manifolds/MAN-1/command'].sort());
+    assert.deepEqual(devGot, [`devices/${DEV}/control`]);
     const after = processed.slice(before);
     assert.ok(!after.includes(`devices/${'e'.repeat(24)}/data`), 'no spoofing another device');
     assert.equal(after.filter((t) => t === `devices/${DEV}/control`).length, 1, "only the backend command, not the device's own");
@@ -364,7 +352,7 @@ describe('default-deny broker (no transition mode)', () => {
     applyControllerAcl(aedes, createControllerAcl({
       ...INTERNAL,
       verifyController: async () => false,
-      verifyDevice: async (id, pw) => (id === DEV && pw === DEV_KEY ? { ok: true, manifoldIds: [] } : { ok: false }),
+      verifyDevice: async (id, pw) => (id === DEV && pw === DEV_KEY ? { ok: true } : { ok: false }),
     }));
     const server = net.createServer(aedes.handle);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));

@@ -63,7 +63,8 @@ export function WidgetConfigPanel({ dashboardId }: Props) {
   const [form, setForm] = useState<Partial<ConsoleWidget>>({});
 
   useEffect(() => {
-    if (widget) setForm({ ...widget });
+    // A widget saved for a removed manifold valve is edited as "None": the API refuses the old type.
+    if (widget) setForm({ ...widget, ...(widget.onPress?.apiType === 'valve' ? { onPress: { apiType: 'none' as const } } : {}) });
   }, [widget?.widgetId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!widget || !editingId) return null;
@@ -277,7 +278,6 @@ export function WidgetConfigPanel({ dashboardId }: Props) {
                 { value: 'none', label: 'None (display only)' },
                 { value: 'mqtt', label: 'MQTT Device' },
                 { value: 'ttn-downlink', label: 'TTN Downlink' },
-                { value: 'valve', label: 'Valve Command' },
               ]} />
             </Field>
             {apiType === 'mqtt' && (
@@ -296,16 +296,6 @@ export function WidgetConfigPanel({ dashboardId }: Props) {
                 <Field label="fPort"><Input type="number" value={form.onPress?.fPort ?? 1} onChange={v => updateOP('fPort', Number(v))} /></Field>
               </>
             )}
-            {apiType === 'valve' && (
-              <>
-                <Field label="Valve ID"><Input value={form.onPress?.valveId ?? ''} onChange={v => updateOP('valveId', v)} placeholder="Valve _id" /></Field>
-                <Field label="Action">
-                  <Select value={form.onPress?.valveAction ?? 'ON'} onChange={v => updateOP('valveAction', v)} options={[
-                    { value: 'ON', label: 'ON' }, { value: 'OFF', label: 'OFF' },
-                  ]} />
-                </Field>
-              </>
-            )}
           </div>
         )}
         {/* Relay Grid-specific */}
@@ -319,7 +309,7 @@ export function WidgetConfigPanel({ dashboardId }: Props) {
               <Input type="number" value={(form as { relayCount?: number }).relayCount ?? 8} onChange={v => update('relayCount' as keyof ConsoleWidget, Number(v))} />
             </Field>
             <Field label="Relay labels (comma-separated)">
-              <Input value={((form as { relayLabels?: string[] }).relayLabels ?? []).join(',')} onChange={v => update('relayLabels' as keyof ConsoleWidget, v ? v.split(',') : [])} placeholder="Pump1,Valve2,…" />
+              <Input value={((form as { relayLabels?: string[] }).relayLabels ?? []).join(',')} onChange={v => update('relayLabels' as keyof ConsoleWidget, v ? v.split(',') : [])} placeholder="Pump1,Pump2,…" />
             </Field>
           </div>
         )}

@@ -9,7 +9,6 @@
  */
 import mongoose from 'mongoose';
 import { Device } from '../models/Device';
-import { Manifold } from '../models/Manifold';
 import { hashApiKey, verifyApiKey } from '../utils/apiKeys';
 import type { AnonymousPolicy, DeviceVerification } from './mqttAcl';
 
@@ -31,7 +30,7 @@ export function mqttAnonymousPolicy(env: NodeJS.ProcessEnv): AnonymousPolicy {
 
 /**
  * ESP32 device login: username = client ID = deviceId, password = the device's apiKey (issued once
- * by POST /api/devices/register). Returns the manifolds this device drives. Never throws.
+ * by POST /api/devices/register). Never throws.
  */
 export async function verifyDeviceLogin(deviceId: string, password: string): Promise<DeviceVerification> {
   try {
@@ -41,8 +40,7 @@ export async function verifyDeviceLogin(deviceId: string, password: string): Pro
     if (!verdict) return { ok: false };
     // Pre-M4 plaintext key: upgrade to the hashed form on first successful login.
     if (verdict === 'legacy') await Device.updateOne({ _id: device!._id }, { $set: { apiKey: hashApiKey(password) } });
-    const manifolds = await Manifold.find({ esp32DeviceId: device!._id }, { manifoldId: 1 });
-    return { ok: true, manifoldIds: manifolds.map((m: any) => String(m.manifoldId)).filter(Boolean) };
+    return { ok: true };
   } catch {
     return { ok: false };
   }

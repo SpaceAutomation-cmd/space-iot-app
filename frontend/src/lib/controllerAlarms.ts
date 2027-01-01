@@ -3,7 +3,7 @@
  *
  * Alarms come from GET /api/controllers/alarms and the `controllerAlarm` socket event (room
  * controller:{deviceId}, ownership-checked on join). Role rules mirror the backend:
- *   - acknowledge / resolve: CONTROL_ROLES (same as valve alarms) — lib/equipmentControl.ts
+ *   - acknowledge / resolve: CONTROL_ROLES — lib/equipmentControl.ts
  *   - change alarm limits / DI alarm rules: ALARM_CONFIG_ROLES (backend controllerDeviceController)
  * The UI only hides or disables actions; the backend enforces every rule.
  */
@@ -18,7 +18,7 @@ export type AlarmStatus = (typeof ALARM_STATUSES)[number];
 export const ALARM_CONFIG_ROLES = ['super_admin', 'admin', 'engineer'] as const;
 export const canConfigureAlarms = (role: string | null | undefined): boolean =>
   !!role && (ALARM_CONFIG_ROLES as readonly string[]).includes(role);
-/** Acknowledge / resolve: same roles as valve alarms and equipment control. */
+/** Acknowledge / resolve: same roles as equipment control. */
 export const canAcknowledgeAlarms = (role: string | null | undefined): boolean => canControlEquipment(role);
 
 export interface ControllerAlarm {

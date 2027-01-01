@@ -27,7 +27,6 @@ import { SystemConfig } from '../models/SystemConfig';
 import { Role } from '../models/Role';
 import { TTNApplication } from '../models/TTNApplication';
 import { DeviceCommand } from '../models/DeviceCommand';
-import { ValveCommand } from '../models/ValveCommand';
 import { signAccessToken } from '../utils/tokens';
 import { socketAuth, disconnectUserSockets, userSocketRoom } from '../middleware/socketAuth';
 import { CIPHERTEXT_PREFIX, decrypt, encrypt, isCurrentCiphertext, resetEncryptionKeyCacheForTests } from '../utils/encryption';
@@ -323,7 +322,7 @@ describe('L-06 — owner-scoped lists are capped and pageable', () => {
 // ─── L-07: duplicate indexes ─────────────────────────────────────────────────
 
 describe('L-07 — no duplicate schema indexes', () => {
-  for (const model of [Role, TTNApplication, DeviceCommand, ValveCommand] as Loose[]) {
+  for (const model of [Role, TTNApplication, DeviceCommand] as Loose[]) {
     test(`${model.modelName} declares each index once`, () => {
       const specs = model.schema.indexes().map(([fields]: [Record<string, unknown>]) => JSON.stringify(fields));
       assert.deepEqual(specs, [...new Set(specs)], `duplicate index on ${model.modelName}: ${specs.join(' ')}`);
@@ -364,14 +363,11 @@ describe('L-08 — HTTPS redirect never follows an arbitrary Host', () => {
 
 // ─── L-09: retention specs ───────────────────────────────────────────────────
 
-describe('L-09 — command collections have retention', () => {
-  test('valve and device command specs, defaults and TTL indexes', () => {
-    assert.equal(RETENTION.valveCommand.envVar, 'VALVE_COMMAND_RETENTION_DAYS');
-    assert.equal(ttlSeconds(RETENTION.valveCommand, {} as NodeJS.ProcessEnv), 180 * 86400);
+describe('L-09 — the command collection has retention', () => {
+  test('device command spec, defaults and TTL indexes', () => {
     assert.equal(ttlSeconds(RETENTION.deviceCommand, {} as NodeJS.ProcessEnv), 30 * 86400);
-    assert.equal(ttlSeconds(RETENTION.valveCommand, { VALVE_COMMAND_RETENTION_DAYS: '0' } as NodeJS.ProcessEnv), null);
     assert.equal(ttlSeconds(RETENTION.groundTelemetry, {} as NodeJS.ProcessEnv), null, 'historian stays permanent by default');
-    for (const [model, spec] of [[ValveCommand, RETENTION.valveCommand], [DeviceCommand, RETENTION.deviceCommand]] as const) {
+    for (const [model, spec] of [[DeviceCommand, RETENTION.deviceCommand]] as const) {
       const ttl = (model as Loose).schema.indexes().find(([, o]: [unknown, Loose]) => o?.name === spec.indexName);
       assert.ok(ttl, `${spec.label} TTL index declared`);
       assert.deepEqual(ttl[0], { createdAt: 1 });

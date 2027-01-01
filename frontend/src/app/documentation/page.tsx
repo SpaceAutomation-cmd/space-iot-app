@@ -19,7 +19,6 @@ import {
   Sparkles,
   FileCode,
   GitBranch,
-  Workflow,
   ExternalLink,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -174,56 +173,6 @@ void loop() {
     ],
   },
   {
-    id: 'manifolds',
-    title: 'Manifold Systems',
-    icon: <Workflow className="h-5 w-5" />,
-    content: [
-      {
-        title: 'Understanding Manifolds',
-        description:
-          'Manifolds are 4-valve irrigation systems that can be controlled and monitored through the platform.',
-        features: [
-          'Control up to 4 valves per manifold',
-          'Real-time status monitoring',
-          '3D visualization of manifold state',
-          'Scheduling and automation support',
-          'Historical data tracking',
-        ],
-      },
-      {
-        title: 'Creating a Manifold',
-        description: 'Set up a new manifold system in your account:',
-        steps: [
-          'Navigate to the Manifolds page',
-          "Click 'Create Manifold'",
-          'Enter manifold name and identifier',
-          'Configure installation details (location, date)',
-          'Set up valve specifications',
-          'Save and start monitoring',
-        ],
-      },
-      {
-        title: 'Valve Control',
-        description: 'Control individual valves through the API or dashboard:',
-        code: {
-          language: 'javascript',
-          content: `// Send valve command via API
-const response = await fetch('/api/manifolds/:id/valve', {
-  method: 'POST',
-  headers: {
-    'Content-Type': 'application/json',
-    'Authorization': 'Bearer your-jwt-token'
-  },
-  body: JSON.stringify({
-    valve: 1,        // Valve number (1-4)
-    action: 'open'   // 'open' or 'close'
-  })
-});`,
-        },
-      },
-    ],
-  },
-  {
     id: 'dashboard',
     title: 'Dashboard',
     icon: <Server className="h-5 w-5" />,
@@ -237,7 +186,7 @@ const response = await fetch('/api/manifolds/:id/valve', {
           'System health monitoring',
           'Active alerts and notifications',
           'Analytics and data visualization',
-          'Quick access to all devices and manifolds',
+          'Quick access to all devices',
         ],
       },
       {
@@ -245,10 +194,10 @@ const response = await fetch('/api/manifolds/:id/valve', {
         description:
           'The dashboard displays key metrics at a glance:',
         list: [
-          'Devices Online - Number of connected devices',
-          'Active Manifolds - Manifolds currently operating',
-          'Valves Running - Total active valves',
-          'Active Alerts - Issues requiring attention',
+          'Assets reporting - Devices, controllers and sites that are sending data',
+          'Active alarms & faults - Issues requiring attention',
+          'Not reporting - Offline, delayed or never reported',
+          'Open tickets - Tickets that are not closed yet',
         ],
       },
       {
@@ -283,17 +232,6 @@ const response = await fetch('/api/manifolds/:id/valve', {
         ],
       },
       {
-        title: 'Manifold API',
-        description: 'Endpoints for managing manifold systems:',
-        endpoints: [
-          { method: 'GET', path: '/api/manifolds', desc: 'List all manifolds' },
-          { method: 'POST', path: '/api/manifolds', desc: 'Create a new manifold' },
-          { method: 'GET', path: '/api/manifolds/:id', desc: 'Get manifold details' },
-          { method: 'POST', path: '/api/manifolds/:id/valve', desc: 'Control a valve' },
-          { method: 'PUT', path: '/api/manifolds/:id/status', desc: 'Update manifold status' },
-        ],
-      },
-      {
         title: 'MQTT Topics',
         description: 'The platform uses standardized MQTT topics for device communication.',
         topics: [
@@ -301,7 +239,6 @@ const response = await fetch('/api/manifolds/:id/valve', {
           { topic: 'devices/{device_id}/status', desc: 'Device status updates' },
           { topic: 'devices/{device_id}/control', desc: 'Send control commands to a device' },
           { topic: 'devices/{device_id}/online', desc: 'Device connection status' },
-          { topic: 'manifolds/{manifold_id}/valve/{n}', desc: 'Valve control commands' },
         ],
       },
       {
@@ -397,12 +334,6 @@ const faqs: Faq[] = [
     question: 'Can I access my devices when I\'m offline?',
     answer:
       'The web interface requires an internet connection to access your devices. However, you can implement local fallback in your device firmware to maintain basic functionality when cloud connectivity is lost.',
-  },
-  {
-    id: 'faq-5',
-    question: 'How do manifolds differ from regular devices?',
-    answer:
-      'Manifolds are specialized 4-valve irrigation systems with dedicated management features including 3D visualization, valve scheduling, and agricultural-specific monitoring capabilities.',
   },
 ];
 

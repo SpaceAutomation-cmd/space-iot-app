@@ -11,8 +11,8 @@ import { RootState } from '@/store/store';
 
 // Routes that use the sidebar app-shell layout
 const APP_ROUTE_PREFIXES = [
-  '/dashboard', '/devices', '/scada', '/oms', '/reports',
-  '/tickets', '/documents', '/admin', '/manifolds', '/ttn',
+  '/dashboard', '/devices', '/scada', '/reports',
+  '/tickets', '/documents', '/admin', '/ttn',
   '/sld', '/command-area-map', '/settings', '/console',
 ];
 

@@ -10,8 +10,7 @@ import { shouldAuditDenial } from './modulePermission';
  * requirePage(['devices', 'console']) lets an authenticated request through when the user may open
  * ANY of those pages (models/modulePermissions.ts canAccessPage: admin bypass in 'super' mode,
  * single-user mode, otherwise the effective page list). Several pages are listed where several
- * screens use the same API, e.g. the OMS and Reports pages read manifolds, so turning SCADA off
- * does not break them. Runs after `auth`. Refusals answer 403 PAGE_FORBIDDEN and are audited
+ * screens use the same API, e.g. Devices and Console both read network devices. Runs after `auth`. Refusals answer 403 PAGE_FORBIDDEN and are audited
  * (PAGE_ACCESS_DENIED), at most once per user + route + minute.
  *
  * Device-facing endpoints never pass through these routers: POST /api/devices/register,
@@ -23,15 +22,9 @@ import { shouldAuditDenial } from './modulePermission';
  * of them opens the API.
  */
 export const API_PAGE_ACCESS = {
-  /** ESP32 devices: Devices page, manifold creation (SCADA), console widgets. */
+  /** ESP32 devices: Devices page, SCADA, console widgets. */
   devices:        ['devices', 'scada', 'console'],
-  /** Manifolds: SCADA and manifold pages, OMS, Reports, Console, and the Devices page. */
-  manifolds:      ['scada', 'oms', 'reports', 'console', 'devices'],
-  /** Valves (commands, schedules, alarms): SCADA, OMS alarm handling, console widgets. */
-  valves:         ['scada', 'oms', 'console'],
-  /** Manifold components and their maintenance records. */
-  components:     ['scada', 'oms'],
-  /** LoRaWAN / TTN: Devices and TTN pages, manifold detail (SCADA), Reports, console widgets. */
+  /** LoRaWAN / TTN: Devices and TTN pages, SCADA, Reports, console widgets. */
   ttn:            ['devices', 'scada', 'reports', 'console'],
   /** Network devices (LoRaWAN / Wi-Fi / GSM / Bluetooth): Devices page, console device picker. */
   networkDevices: ['devices', 'console'],

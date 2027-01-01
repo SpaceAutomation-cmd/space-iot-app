@@ -14,10 +14,6 @@ import authRoutes from './routes/authRoutes';
 import adminRoutes from './routes/adminRoutes';
 import deviceRoutes, { deviceRegistrationRouter } from './routes/deviceRoutes';
 import wifiRoutes from './routes/wifiRoutes';
-import manifoldRoutes from './routes/manifoldRoutes';
-import manifoldDeviceRoutes from './routes/manifoldDeviceRoutes';
-import valveRoutes from './routes/valveRoutes';
-import componentRoutes from './routes/componentRoutes';
 import ttnRoutes from './routes/ttnRoutes';
 import ttnWebhookRoutes from './routes/ttnWebhookRoutes';
 import networkDeviceRoutes from './routes/networkDeviceRoutes';
@@ -29,8 +25,6 @@ import consoleDashboardRoutes from './routes/consoleDashboardRoutes';
 import { Device } from './models/Device';
 import { DeviceData, deviceDataRetentionDays, syncDeviceDataRetention } from './models/DeviceData';
 import { NetworkDevice } from './models/NetworkDevice';
-import { Manifold } from './models/Manifold';
-import { Valve } from './models/Valve';
 import { ensureSystemConfig } from './models/SystemConfig';
 
 // Import utilities and services
@@ -42,8 +36,6 @@ import { parseGsmMessage } from './services/gsmPayload';
 import { handleMqttListenError } from './services/mqttListenError';
 import { TTNApplication } from './models/TTNApplication';
 import { syncAllTTNApplications } from './services/ttnSync';
-import { AUTO_OFF_SWEEP_INTERVAL_MS, expireValveCommands, handleManifoldAck, reportedStatusUpdate, resumeUnconfirmedOffs, runValveAutoOffSweep, settleReportedStatus, validStatusEntries } from './services/valveCommands';
-import { ValveCommand } from './models/ValveCommand';
 import { DeviceCommand } from './models/DeviceCommand';
 import { expireDeviceCommands, handleDeviceAck } from './services/deviceCommands';
 import { DEVICE_OFFLINE_SWEEP_INTERVAL_MS, markSilentDevicesOffline } from './services/deviceOfflineSweep';
@@ -53,7 +45,7 @@ import { apiLimiter } from './middleware/rateLimiter';
 import { seedDefaultRoles } from './controllers/roleController';
 import { backfillDeviceTopicKeys, updateDeviceByTopicSegment } from './services/deviceTopicLookup';
 import { reencryptLegacyCiphertexts } from './services/ciphertextMigration';
-import { deviceDataEvent, deviceTelemetryEvent, manifoldOnlineEvent } from './utils/realtimeEvents';
+import { deviceDataEvent, deviceTelemetryEvent } from './utils/realtimeEvents';
 import { forceHttps, secureCookieFlags, securityHeaders } from './middleware/securityHeaders';
 import { socketAuth } from './middleware/socketAuth';
 import crypto from 'crypto';
@@ -149,8 +141,6 @@ app.use('/api/devices/register', deviceRegistrationRouter);
 app.use('/api/ttn/webhook', express.json(), ttnWebhookRoutes);
 // 4G controller zero-touch bootstrap (fleet commissioning) — also device-facing, no Origin header.
 app.use('/api/controllers/bootstrap', bootstrapRoutes);
-// Manifold controllers read their own code and valve pins (X-Device-Id + X-API-Key), no Origin header.
-app.use('/api/manifolds/device-config', manifoldDeviceRoutes);
 // Bulk CSV import sends up to 1000 rows; give only this route a larger JSON limit (default 100 kb).
 app.use('/api/controllers/bulk-import', express.json({ limit: '1mb' }));
 
@@ -294,16 +284,8 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
               pressure, relays, inputs, setpoint, rssi, temperature, humidity, value,
             }, receivedAt));
 
-            // Sensor readings for the SCADA, manifold and console screens: the device room and, when
-            // the device drives a manifold, that manifold's room (named after its code).
-            try {
-              const linked = await Manifold.findOne({ esp32DeviceId: updatedDevice._id }).select('manifoldId');
-              const code = linked?.manifoldId ? String(linked.manifoldId) : undefined;
-              const target = code ? io.to(`device_${devId}`).to(`manifold-${code}`) : io.to(`device_${devId}`);
-              target.emit('deviceTelemetry', deviceTelemetryEvent(devId, data, receivedAt, code));
-            } catch (telemetryErr) {
-              console.error('deviceTelemetry emit error:', telemetryErr);
-            }
+            // Sensor readings for the console screens.
+            io.to(`device_${devId}`).emit('deviceTelemetry', deviceTelemetryEvent(devId, data, receivedAt));
 
             // Also update linked NetworkDevice (Wi-Fi) and emit to room
             try {
@@ -364,75 +346,6 @@ const handleMqttMessage = async (topic: string, message: Buffer) => {
       } catch (gsmErr) {
         console.error('Error processing GSM MQTT message:', gsmErr);
       }
-    } else if (prefix === 'manifolds') {
-      const manifoldId = deviceId;
-      mqttDebugLog(`Processing manifold ${type} for ${manifoldId}`);
-
-      if (type === 'status') {
-        let statusData: any;
-        try { statusData = JSON.parse(message.toString()); } catch { console.warn(`Invalid JSON in manifold status from ${manifoldId}`); return; }
-        // Only well-formed entries (valveNumber + ON/OFF/FAULT) reach the valves (services/valveCommands.ts).
-        const reported = validStatusEntries(statusData?.valves);
-        const unconfirmedOff = new Set<number>();
-        const manifold = await Manifold.findOne({ manifoldId });
-        if (manifold) {
-          for (const valveData of reported) {
-            const reportedAt = new Date();
-            const updatedValve = await Valve.findOneAndUpdate(
-              { manifoldId: manifold._id, valveNumber: valveData.valveNumber },
-              reportedStatusUpdate(valveData, reportedAt),
-              { returnDocument: 'after' }
-            );
-            // A reported OFF ends the ON period and confirms a pending OFF (N-01).
-            if (updatedValve && !(await settleReportedStatus(updatedValve, valveData.status, reportedAt.getTime()))) unconfirmedOff.add(valveData.valveNumber);
-            if (
-              updatedValve?.alarmConfig?.enabled &&
-              updatedValve.alarmConfig.ruleType === 'STATUS' &&
-              updatedValve.alarmConfig.metric === 'status' &&
-              valveData.status === updatedValve.alarmConfig.triggerStatus
-            ) {
-              const existingActive = updatedValve.alarms.find(
-                (alarm) => !alarm.acknowledged && alarm.message === `Valve ${updatedValve.valveNumber} status ${valveData.status}`
-              );
-              if (!existingActive) {
-                updatedValve.alarms.push({
-                  alarmId: `AL-${Date.now()}-${updatedValve.valveNumber}`,
-                  severity: valveData.status === 'FAULT' ? 'CRITICAL' : 'WARNING',
-                  message: `Valve ${updatedValve.valveNumber} status ${valveData.status}`,
-                  timestamp: new Date(),
-                  acknowledged: false
-                } as any);
-                await updatedValve.save();
-              }
-            }
-          }
-          await Manifold.findByIdAndUpdate(manifold._id, { updatedAt: new Date() });
-        }
-        io.to(`manifold-${manifoldId}`).emit('manifoldStatus', {
-          manifoldId,
-          valves: reported.map((v) => (unconfirmedOff.has(v.valveNumber) ? { ...v, unconfirmed: true } : v)),
-          timestamp: statusData?.timestamp || Date.now()
-        });
-      } else if (type === 'online') {
-        const isOnline = message.toString() === 'true';
-        const manifold = await Manifold.findOneAndUpdate(
-          { manifoldId },
-          { status: isOnline ? 'Active' : 'Offline', updatedAt: new Date() },
-          { returnDocument: 'before' }
-        );
-        if (manifold) {
-          // Back online: OFFs that were given up while it was unreachable are sent again.
-          if (isOnline && manifold.status !== 'Active') await resumeUnconfirmedOffs(manifold._id);
-          io.to(`manifold-${manifoldId}`).emit('manifoldOnline', manifoldOnlineEvent(manifoldId, isOnline));
-        }
-      } else if (type === 'ack') {
-        // { commandId, manifoldId } lookup (MQTT-02); success:false → FAILED (SCADA-03); a successful
-        // ACK records the device-reported valve state and emits commandAcknowledged + manifoldStatus.
-        const outcome = await handleManifoldAck(manifoldId, message, { emit: emitToRoom });
-        if (outcome.result !== 'acknowledged' && outcome.result !== 'failed') {
-          console.warn(`[Manifold ACK] ${manifoldId}: ${outcome.result}`);
-        }
-      }
     }
   } catch (error) {
     console.error('Error processing MQTT message:', error);
@@ -471,9 +384,6 @@ async function setupMqtt() {
     await awsIotService.subscribe('devices/+/data');
     await awsIotService.subscribe('devices/+/online');
     await awsIotService.subscribe('devices/+/ack');
-    await awsIotService.subscribe('manifolds/+/status');
-    await awsIotService.subscribe('manifolds/+/online');
-    await awsIotService.subscribe('manifolds/+/ack');
     await awsIotService.subscribe('gsm/+/data');
     await awsIotService.subscribe('gsm/+/online');
     await awsIotService.subscribe('gsm/+/location');
@@ -512,9 +422,6 @@ async function setupMqtt() {
         'devices/+/data',
         'devices/+/online',
         'devices/+/ack',
-        'manifolds/+/status',
-        'manifolds/+/online',
-        'manifolds/+/ack',
         'gsm/+/data',
         'gsm/+/online',
         'gsm/+/location'
@@ -531,7 +438,7 @@ async function setupMqtt() {
     });
 
     cloudMqttClient.on('message', async (topic, message) => {
-      if (topic.startsWith('devices/') || topic.startsWith('manifolds/') || topic.startsWith('gsm/') || topic.startsWith('controllers/')) {
+      if (topic.startsWith('devices/') || topic.startsWith('gsm/') || topic.startsWith('controllers/')) {
         try {
           await handleMqttMessage(topic, message);
         } catch (err) {
@@ -631,7 +538,7 @@ async function setupMqtt() {
 
       if (client) mqttDebugLog(`MQTT Publish from ${client.id}: ${topic}`);
 
-      if (topic.startsWith('devices/') || topic.startsWith('manifolds/') || topic.startsWith('gsm/') || topic.startsWith('controllers/')) {
+      if (topic.startsWith('devices/') || topic.startsWith('gsm/') || topic.startsWith('controllers/')) {
         try {
           await handleMqttMessage(topic, packet.payload as Buffer);
         } catch (err) {
@@ -662,7 +569,7 @@ async function setupMqtt() {
   }
 }
 
-// Background sweeps (device offline, valve command expiry, valve auto-off, TTN sync) start in
+// Background sweeps (device offline, device command expiry, TTN sync) start in
 // startServer() once MongoDB is connected, and are stopped by shutdown().
 
 // Socket.io authentication middleware — accepts access tokens only
@@ -677,7 +584,7 @@ io.on('connection', (socket) => {
   // Plug & Approve inbox — engineering roles only; content-free "changed" signals.
   registerProvisioningSocketHandlers(socket);
 
-  // Device / network-device / manifold / TTN rooms and manifold status — ownership-checked
+  // Device / network-device / TTN rooms — ownership-checked
   // (sockets/resourceSocket.ts). Room names and payloads are unchanged.
   registerResourceSocketHandlers(socket);
   // Ground Monitoring site rooms (private HiveMQ broker) — page + module checked joins.
@@ -750,9 +657,6 @@ app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/devices', deviceRoutes);
 app.use('/api/device', wifiRoutes);
-app.use('/api/manifolds', manifoldRoutes);
-app.use('/api/valves', valveRoutes);
-app.use('/api/components', componentRoutes);
 app.use('/api/ttn', ttnRoutes);   // its webhooks are mounted above, before CORS and auth
 app.use('/api/network-devices', networkDeviceRoutes);
 app.use('/api/tickets', ticketRoutes);
@@ -839,7 +743,7 @@ async function startServer() {
     for (const [spec, model] of [
       [RETENTION.activityLog, ActivityLog], [RETENTION.controllerCommand, ControllerCommand],
       [RETENTION.alarm, Alarm], [RETENTION.groundTelemetry, GroundTelemetryModel],
-      [RETENTION.valveCommand, ValveCommand], [RETENTION.deviceCommand, DeviceCommand],
+      [RETENTION.deviceCommand, DeviceCommand],
     ] as const) {
       try {
         const days = retentionDays(spec);
@@ -988,19 +892,8 @@ console.log('[GSM] Separate MQTT service initialized');
   // Legacy device offline detection from MongoDB lastSeen (OPS-05): survives restarts.
   const offlineSweep = guarded('Devices', () => markSilentDevicesOffline({ emit: emitToRoom }));
   intervals.push(setInterval(offlineSweep, DEVICE_OFFLINE_SWEEP_INTERVAL_MS));
-  // Valve commands without an ACK → EXPIRED, announced with `commandStatus`.
-  intervals.push(setInterval(guarded('ValveCommands', () => expireValveCommands({ emit: emitToRoom })), 60_000));
   // Device relay/setpoint commands without an ACK → EXPIRED, announced with `controlAck` (H-02).
   intervals.push(setInterval(guarded('DeviceCommands', () => expireDeviceCommands({ emit: emitToRoom })), 15_000));
-  // Valve auto-off (SCADA-01): DB-backed, never an in-memory timer. The first run, shortly after
-  // startup (once the MQTT publisher is connected), reconciles timed ONs that fell due while the
-  // server was down.
-  const autoOffSweep = guarded('ValveAutoOff', async () => {
-    const sent = await runValveAutoOffSweep({ publisher: app.get('mqttClient'), emit: emitToRoom });
-    if (sent.length > 0) console.log(`[ValveAutoOff] ${sent.length} auto-OFF command(s): ${sent.map((r) => r.status).join(', ')}`);
-  });
-  timeouts.push(setTimeout(autoOffSweep, 2_000));
-  intervals.push(setInterval(autoOffSweep, AUTO_OFF_SWEEP_INTERVAL_MS));
   // Periodic TTN sync every 5 minutes; one client per application (SEC-03).
   intervals.push(setInterval(guarded('TTN Sync', () => syncAllTTNApplications()), 5 * 60 * 1000));
 

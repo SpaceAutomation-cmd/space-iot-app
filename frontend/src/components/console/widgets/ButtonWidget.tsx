@@ -6,7 +6,6 @@ import type { ConsoleWidget, WidgetLiveValue } from '@/store/slices/consoleSlice
 import { sendWidgetControl } from './shared/sendControl';
 import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
 import { CONTROL_DENIED_HINT } from '@/lib/equipmentControl';
-import { ValveOnDialog } from '@/components/valves/valveActions';
 
 interface Props {
   widget: ConsoleWidget;
@@ -21,32 +20,13 @@ export function ButtonWidget({ widget, isEditMode }: Props) {
   const [error, setError] = useState<string | null>(null);
   const color = widget.color || '#00e5ff';
 
-  // Valve buttons act once per click: ON asks for a time first, OFF goes at once.
-  const isValve = widget.onPress?.apiType === 'valve';
-  const [askTime, setAskTime] = useState(false);
-
   const showError = (msg: string) => {
     setError(msg);
     setTimeout(() => setError(null), 4000);
   };
 
-  const handleValveClick = async () => {
-    if (isEditMode || viewOnly) return;
-    const action = widget.onPress?.valveAction ?? 'ON';
-    if (action === 'ON') { setAskTime(true); return; }
-    if (action !== 'OFF') { showError('PULSE is not supported. Choose ON or OFF in the widget settings.'); return; }
-    setLoading(true);
-    try {
-      await sendWidgetControl(widget, 0, { action: 'OFF' });
-    } catch (err) {
-      showError(err instanceof Error ? err.message : 'Command failed');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleMouseDown = async () => {
-    if (isValve || isEditMode || viewOnly || loading) return;
+    if (isEditMode || viewOnly || loading) return;
     setLoading(true);
     try {
       await sendWidgetControl(widget, widget.onPress?.pressValue ?? 1);
@@ -58,7 +38,7 @@ export function ButtonWidget({ widget, isEditMode }: Props) {
   };
 
   const handleMouseUp = async () => {
-    if (isValve || isEditMode || viewOnly || loading) return;
+    if (isEditMode || viewOnly || loading) return;
     const rv = widget.onPress?.releaseValue;
     if (rv !== undefined && rv !== null) {
       try {
@@ -72,7 +52,6 @@ export function ButtonWidget({ widget, isEditMode }: Props) {
   return (
     <div className="w-full h-full flex flex-col items-center justify-center p-3 gap-1.5">
       <button
-        onClick={isValve ? () => { void handleValveClick(); } : undefined}
         onMouseDown={handleMouseDown}
         onMouseUp={handleMouseUp}
         onTouchStart={handleMouseDown}
@@ -90,13 +69,6 @@ export function ButtonWidget({ widget, isEditMode }: Props) {
         {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />}
         {widget.label || 'Press'}
       </button>
-      {askTime && (
-        <ValveOnDialog
-          names={[widget.label || 'this valve']}
-          onConfirm={(durationSec) => sendWidgetControl(widget, 1, { action: 'ON', durationSec })}
-          onClose={() => setAskTime(false)}
-        />
-      )}
       {error && (
         <div className="flex items-center gap-1 text-[10px] text-red-400 w-full px-1">
           <AlertCircle className="h-3 w-3 shrink-0" />

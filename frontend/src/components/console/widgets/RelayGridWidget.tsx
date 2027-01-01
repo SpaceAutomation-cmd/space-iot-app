@@ -6,8 +6,8 @@ import { apiFetch } from '@/lib/apiFetch';
 import type { ConsoleWidget } from '@/store/slices/consoleSlice';
 import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
 import { CONTROL_DENIED_HINT } from '@/lib/equipmentControl';
-import { serverReason } from '@/lib/valveStatus';
-import { AllRelaysOnDialog } from '@/components/valves/valveActions';
+import { serverReason } from '@/lib/serverReason';
+import { AllRelaysOnDialog } from '@/components/controls/ConfirmDialog';
 
 interface Props {
   widget: ConsoleWidget;

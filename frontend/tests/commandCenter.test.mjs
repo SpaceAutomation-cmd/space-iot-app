@@ -48,8 +48,8 @@ describe('module summaries: real counts, never invented', () => {
     assert.match(empty.note, /No groundwater sites/);
     const loading = C.controllerSummary({ loading: true, error: null, controllers: null, unackedAlarms: null, criticalAlarms: null, brokerConnected: null });
     assert.deepEqual([loading.state, loading.online, loading.total], ['loading', null, null]);
-    const failed = C.manifoldSummary({ loading: false, error: 'Manifolds could not be loaded', manifolds: null, capped: false });
-    assert.deepEqual([failed.state, failed.total, failed.note], ['error', null, 'Manifolds could not be loaded']);
+    const failed = C.lorawanSummary({ loading: false, error: 'TTN data could not be loaded', apps: null, stats: null, statsOf: 0, capped: false });
+    assert.deepEqual([failed.state, failed.total, failed.note], ['error', null, 'TTN data could not be loaded']);
   });
 
   test('4G controllers: awaiting first telemetry is not "offline"; unknown alarms are "—"; broker down is critical', () => {
@@ -63,21 +63,6 @@ describe('module summaries: real counts, never invented', () => {
     assert.equal(C.controllerSummary({ ...base, controllers: [ctrl()], unackedAlarms: 2, criticalAlarms: 1, brokerConnected: true }).state, 'critical');
     assert.equal(C.controllerSummary({ ...base, controllers: [ctrl()], unackedAlarms: 0, criticalAlarms: 0, brokerConnected: true }).state, 'ok');
     assert.equal(C.controllerSummary({ ...base, controllers: [ctrl({ link: 'provisioning', health: 'nodata' })], unackedAlarms: 0, criticalAlarms: 0, brokerConnected: true }).state, 'ok', 'only awaiting: not critical');
-  });
-
-  test('valve manifolds: fault is critical; valve and alarm totals only when every manifold reports them', () => {
-    const list = [
-      { id: 'm1', name: 'North', status: 'Active', valvesOn: 2, valvesTotal: 4, alarms: 0 },
-      { id: 'm 2', name: 'South', status: 'Fault', valvesOn: 0, valvesTotal: 4, alarms: 1 },
-    ];
-    const m = C.manifoldSummary({ ...base, manifolds: list, capped: false });
-    assert.deepEqual([m.state, m.online, m.total], ['critical', 1, 2]);
-    assert.equal(fact(m, 'Valves on'), '2 / 8');
-    assert.equal(fact(m, 'Unacknowledged alarms'), '1');
-    const partial = C.manifoldSummary({ ...base, manifolds: [{ ...list[0], valvesOn: null, alarms: null }], capped: true });
-    assert.equal(fact(partial, 'Valves on'), '—');
-    assert.equal(fact(partial, 'Unacknowledged alarms'), '—');
-    assert.match(partial.note, /first 1 manifolds/);
   });
 
   test('legacy and network devices: only permitted protocols count; last heard is a time', () => {
@@ -114,7 +99,7 @@ describe('module summaries: real counts, never invented', () => {
 describe('platform roll-up', () => {
   test('totals cover modules with known counts only; null when none are known', () => {
     const g = C.groundSummary({ ...base, sites: [ground(), ground({ key: 'x', health: 'offline', freshness: 'OFFLINE' })], broker: null });
-    const loading = C.manifoldSummary({ loading: true, error: null, manifolds: null, capped: false });
+    const loading = C.lorawanSummary({ loading: true, error: null, apps: null, stats: null, statsOf: 0, capped: false });
     assert.deepEqual(C.platformTotals([g, loading]), { online: 1, total: 2, alarms: 0, down: 1 });
     assert.deepEqual(C.platformTotals([loading]), { online: null, total: null, alarms: null, down: null });
   });
@@ -150,7 +135,6 @@ describe('needs attention', () => {
     const { items, more } = C.attentionItems({
       controllers, unackedAlarms: 2, criticalAlarms: 0,
       grounds: [ground({ key: 'f', name: 'Faulty', fault: true, health: 'alarm', reading: { level_status: 'ADC_MISSING' } }), ground({ key: 'o', name: 'Quiet', freshness: 'OFFLINE', health: 'offline' })],
-      manifolds: [{ id: 'm/1', name: 'North', status: 'Active', valvesOn: 0, valvesTotal: 4, alarms: 2 }],
       modules: [], services,
     });
     assert.equal(more, 2, 'six controllers, four shown');
@@ -158,16 +142,15 @@ describe('needs attention', () => {
     assert.ok(items.findIndex((i) => i.severity === 'warning') > items.findLastIndex((i) => i.severity === 'critical'), 'critical before warnings');
     assert.ok(items.some((i) => i.key === 'svc:ground-broker'));
     assert.equal(items.find((i) => i.key === 'ground:f').detail, 'ADC_MISSING');
-    assert.equal(items.find((i) => i.key === 'manifold:m/1').href, '/manifolds/m%2F1');
     assert.equal(items.find((i) => i.key === 'ctrl-alarms').href, '#dash-controller-alarms');
     for (const i of items) assert.match(i.href, /^(\/(?!\/)|#)/);
   });
 
   test('fleet-level problems and load errors of modules without per-asset detail', () => {
     const legacy = C.legacySummary({ ...base, devices: [{ status: 'offline', lastSeen: iso(T0) }] });
-    const failed = C.manifoldSummary({ loading: false, error: 'Manifolds could not be loaded', manifolds: null, capped: false });
+    const failed = C.lorawanSummary({ loading: false, error: 'TTN data could not be loaded', apps: null, stats: null, statsOf: 0, capped: false });
     const { items } = C.attentionItems({ modules: [legacy, failed], services: [] });
-    assert.deepEqual(items.map((i) => i.key).sort(), ['err:manifolds', 'mod:legacy']);
+    assert.deepEqual(items.map((i) => i.key).sort(), ['err:lorawan', 'mod:legacy']);
   });
 });
 
@@ -201,7 +184,7 @@ describe('role-aware and safe by construction', () => {
   const dir = ['CommandCenter', 'CommandCenterPanels', 'CommandCenterWidgets', 'CommandCenterCharts', 'ModuleCard', 'ActivityFeed', 'DashboardPanels', 'KpiTile'].map((f) => src(`../src/components/dashboard/${f}.tsx`)).join('\n');
 
   test('every module card is built only with its permission', () => {
-    for (const [gate, builder] of [['canGround', 'groundSummary'], ['canControllers', 'controllerSummary'], ['canScada', 'manifoldSummary'], ['canLegacy', 'legacySummary'], ['canNetwork', 'networkSummary'], ['canTtn', 'lorawanSummary']]) {
+    for (const [gate, builder] of [['canGround', 'groundSummary'], ['canControllers', 'controllerSummary'], ['canLegacy', 'legacySummary'], ['canNetwork', 'networkSummary'], ['canTtn', 'lorawanSummary']]) {
       assert.match(view, new RegExp(`if \\(access\\.${gate}\\)[^;]*?out\\.push\\(${builder}\\(`, 's'), `${builder} behind ${gate}`);
     }
     assert.match(hook, /const canGround = overview\.canGround;/);
@@ -269,7 +252,6 @@ describe('Command Center hooks settle (no render loop)', async () => {
   const STATE = {
     controllers: { entries: [], alarms: { items: [], error: null }, thresholds: {}, loaded: true, loading: false, error: null, lastLoadedAt: null, brokerConnected: true, activity: { items: [] } },
     hierarchy: { tree: [], scope: {} },
-    manifolds: { manifolds: [], error: null },
     networkDevices: { devices: [], error: null },
     devices: { devices: [], error: null },
   };
@@ -318,7 +300,7 @@ describe('online vs offline breakdown', () => {
   test('sums real segments only; loading, failed and empty modules are left out', () => {
     const g = C.groundSummary({ ...base, sites: [ground(), ground({ key: 'x', health: 'offline', freshness: 'OFFLINE' })], broker: null });
     const c = C.controllerSummary({ ...base, controllers: [ctrl(), ctrl({ id: 'c2', link: 'stale', health: 'stale' })], unackedAlarms: 0, criticalAlarms: 0, brokerConnected: true });
-    const loading = C.manifoldSummary({ loading: true, error: null, manifolds: null, capped: false });
+    const loading = C.lorawanSummary({ loading: true, error: null, apps: null, stats: null, statsOf: 0, capped: false });
     const failed = C.legacySummary({ loading: false, error: 'x', devices: null });
     const empty = C.networkSummary({ ...base, devices: [], protocols: ['wifi'] });
     const b = C.statusBreakdown([g, c, loading, failed, empty]);
@@ -386,16 +368,15 @@ describe('device activity trend (sampled, never invented)', () => {
 describe('live monitoring rows', () => {
   test('alarm, offline and delayed first, then most recently heard; bounded; encoded links', () => {
     const { rows, total } = C.liveRows({
-      controllers: [ctrl({ id: 'ok', name: 'OK', lastTelemetryAt: iso(T0) }), ctrl({ id: 'a/b', name: 'Down', link: 'offline', health: 'offline', activeAlarms: 0 }), ctrl({ id: 'al', name: 'Hot', health: 'alarm', activeAlarms: 2 })],
+      controllers: [ctrl({ id: 'ok', name: 'OK', lastTelemetryAt: iso(T0) }), ctrl({ id: 'a/b', name: 'Down', link: 'offline', health: 'offline', activeAlarms: 0 }), ctrl({ id: 'al', name: 'Hot', health: 'alarm', activeAlarms: 2 }), ctrl({ id: 'n', name: 'North', link: 'stale', health: 'stale', activeAlarms: 0 })],
       grounds: [ground({ name: 'Well', reading: { water_level_bgl_m: 12.345 }, telemetryAt: iso(T0 + 1000) }), ground({ key: 'off', enabled: false })],
-      manifolds: [{ id: 'm1', name: 'North', status: 'Maintenance', valvesOn: 1, valvesTotal: 4, alarms: 0 }],
     }, 4);
     assert.equal(total, 5, 'disabled sites are not monitored');
     assert.deepEqual(rows.map((r) => r.name), ['Hot', 'Down', 'North', 'Well']);
     assert.equal(rows[0].metric, '2 alarms');
     assert.equal(rows[1].href, '/scada/controllers/a%2Fb');
-    assert.equal(rows[2].status, 'Maintenance');
-    assert.equal(rows[2].metric, '1 / 4 valves on');
+    assert.equal(rows[2].status, 'Delayed');
+    assert.equal(rows[2].metric, null);
     assert.equal(rows[3].metric, '12.35 m bgl');
     assert.deepEqual(C.liveRows({}), { rows: [], total: 0 });
   });
@@ -423,24 +404,22 @@ describe('CommandCenter renders and settles (no render loop) with the new widget
   // Stable data, but (like the real hook) a NEW outer object and new functions on every render.
   const CONTROLLERS = [ctrl(), ctrl({ id: 'c2', name: 'Well House', link: 'offline', health: 'offline' })];
   const GROUNDS = [ground()];
-  const MANIFOLDS = [{ id: 'm1', name: 'North', status: 'Active', valvesOn: 1, valvesTotal: 4, alarms: 0 }];
   const ALARMS = { items: [], loaded: true, loading: false, error: null };
   const EMPTY = [];
   const SCOPE = {};
   const TTN = { apps: EMPTY, stats: null, statsOf: 0, capped: false, loading: false, error: null };
   const ACTIVITY = { items: EMPTY, loading: false, error: null };
-  const MAN = { list: MANIFOLDS, capped: false, loading: false, error: null };
   const LIST = { list: EMPTY, loading: false, error: null };
   const TICKETS = { list: EMPTY, stats: null, open: 0, urgent: 0, loading: false, error: null };
   globalThis.__ccv = () => ({
     role: 'admin',
-    access: { canScada: true, canControllers: true, canGround: true, canTickets: true, canNetwork: true, canLegacy: true, canTtn: true, networkProtocols: ['wifi'], hasPermission: () => true },
+    access: { canControllers: true, canGround: true, canTickets: true, canNetwork: true, canLegacy: true, canTtn: true, networkProtocols: ['wifi'], hasPermission: () => true },
     overview: {
       canControllers: true, canGround: true, tree: null, scope: SCOPE, controllers: CONTROLLERS, grounds: GROUNDS, loading: false, errors: EMPTY,
       retry: () => {}, lastUpdate: null, groundLinked: true, groundBroker: { configured: true, connected: true, state: 'connected' }, groundTruncated: false,
       controllersLoaded: true, groundLoaded: true, controllerError: null, groundError: null, alarms: ALARMS, brokerConnected: true, entryCount: 2,
     },
-    manifolds: MAN, network: LIST, legacy: LIST, ttn: TTN, activity: ACTIVITY, tickets: TICKETS,
+    network: LIST, legacy: LIST, ttn: TTN, activity: ACTIVITY, tickets: TICKETS,
     refresh: () => {}, refreshing: false, lastRefreshed: null,
   });
   const store = configureStore({ reducer: (s = { auth: { user: { _id: 'u1', name: 'Test User' } } }) => s });
@@ -453,9 +432,9 @@ describe('CommandCenter renders and settles (no render loop) with the new widget
     const el = (name) => findAll(tree, (n) => typeof n.type === 'function' && n.type.name === name)[0];
     const samples = el('ActivityTrendPanel').props.samples;
     assert.equal(samples.length, 1);
-    assert.deepEqual({ online: samples[0].online, down: samples[0].down }, { online: 3, down: 1 }, '2 controllers (1 live) + 1 well + 1 manifold');
-    assert.equal(el('StatusBreakdownPanel').props.breakdown.total, 4);
-    assert.deepEqual(el('LiveMonitoringPanel').props.rows.map((r) => r.name), ['Well House', 'Pump House', 'Well 1', 'North'], 'problems first; equal report times by name');
+    assert.deepEqual({ online: samples[0].online, down: samples[0].down }, { online: 2, down: 1 }, '2 controllers (1 live) + 1 well');
+    assert.equal(el('StatusBreakdownPanel').props.breakdown.total, 3);
+    assert.deepEqual(el('LiveMonitoringPanel').props.rows.map((r) => r.name), ['Well House', 'Pump House', 'Well 1'], 'problems first; equal report times by name');
     assert.equal(el('DeviceLocationsPanel').props.canOpenMap, true);
     for (const w of widgets) assert.ok(el(w), `${w} is rendered`);
     } finally { h.unmount(); }

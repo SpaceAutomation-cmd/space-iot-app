@@ -1,7 +1,7 @@
 // Batch 3 — realtime, UI stability and deploy config.
 // Components run for real under tests/helpers/hookRuntime.mjs (hook semantics + a real Redux store,
-// stubbed fetch, recording socket): /scada and HierarchyScopeFilter must not loop on an empty or
-// failing API; /scada joins / leaves the manifold room by CODE. Every "pre-fix" check re-creates the
+// stubbed fetch, recording socket): HierarchyScopeFilter must not loop on an empty or
+// failing API. Every "pre-fix" check re-creates the
 // old code with `transform` to prove the harness would have caught the bug.
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,7 +26,6 @@ const { loadComponent, cleanupComponents } = await import('./helpers/componentHa
 const { mount, findAll, textOf } = await import('./helpers/hookRuntime.mjs');
 const fakeSocket = await import('./helpers/fakeSocket.mjs');
 const { configureStore } = await import('@reduxjs/toolkit');
-const manifoldSlice = await import('../src/store/slices/manifoldSlice.ts');
 const hierarchySlice = await import('../src/store/slices/hierarchySlice.ts');
 const controllerSlice = await import('../src/store/slices/controllerSlice.ts');
 const consoleSlice = await import('../src/store/slices/consoleSlice.ts');
@@ -59,133 +58,6 @@ function stubFetch(handler) {
 const count = (calls, re) => calls.filter((u) => re.test(u)).length;
 
 after(() => cleanupComponents());
-
-// ─── P1-6: /scada ──────────────────────────────────────────────────────────────
-
-describe('P1-6 — /scada loads the manifold list once (no refetch loop)', () => {
-  const LIST = /\/api\/manifolds$/;
-  const loadScada = (transform) => loadComponent('app/scada/page.tsx', {
-    real: ['@/store/slices/manifoldSlice'],
-    fakes: { '@/lib/socket': FAKE_SOCKET },
-    transform,
-  });
-  const newStore = () => configureStore({ reducer: { manifolds: manifoldSlice.default } });
-  let ScadaPage;
-  before(async () => { ScadaPage = (await loadScada()).default; });
-
-  test('4G-only site: an empty list is requested exactly once', async () => {
-    const calls = stubFetch(() => json(200, { manifolds: [] }));
-    const page = mount(ScadaPage, newStore());
-    const tree = await page.settle();
-    assert.equal(count(calls, LIST), 1);
-    assert.equal(calls.length, 1, 'no detail request without a manifold');
-    assert.match(textOf(tree), /No manifolds found/);
-    page.unmount();
-  });
-
-  for (const [label, handler] of [
-    ['500', () => json(500, { error: 'boom' })],
-    ['429', () => json(429, { error: 'Too many requests' })],
-    ['network error', () => { throw new TypeError('Failed to fetch'); }],
-  ]) {
-    test(`failing API (${label}): one request, an error with Retry, and Retry asks once more`, async () => {
-      const calls = stubFetch(handler);
-      const page = mount(ScadaPage, newStore());
-      let tree = await page.settle();
-      assert.equal(count(calls, LIST), 1, 'no automatic retry');
-      const alert = findAll(tree, (n) => n.props.role === 'alert');
-      assert.equal(alert.length, 1);
-      assert.match(textOf(alert[0]), /Could not load manifolds/);
-      const retry = findAll(tree, (n) => /Retry/.test(textOf(n)) && typeof n.props.onClick === 'function');
-      assert.equal(retry.length, 1, 'a Retry button');
-      retry[0].props.onClick();
-      tree = await page.settle();
-      assert.equal(count(calls, LIST), 2, 'exactly one more request per Retry');
-      page.unmount();
-    });
-  }
-
-  test('harness sanity: the pre-fix effect DOES loop on an empty list', async () => {
-    const { default: OldPage } = await loadScada((src) => src.replace(
-      'useEffect(() => {\n    void loadManifolds();\n  }, [loadManifolds]);',
-      'useEffect(() => {\n    if (manifolds.length === 0 && !loading) dispatch(fetchManifolds({}));\n  }, [dispatch, manifolds.length, loading]);',
-    ));
-    const calls = stubFetch(() => json(200, { manifolds: [] }));
-    const page = mount(OldPage, newStore());
-    await page.settle({ maxRounds: 12 }).catch(() => undefined);
-    page.unmount();
-    assert.ok(count(calls, LIST) >= 3, `old code refetched ${count(calls, LIST)} times`);
-  });
-});
-
-// ─── P2-4: /scada realtime ─────────────────────────────────────────────────────
-
-describe('P2-4 — /scada joins the selected manifold room by its code', () => {
-  const MANIFOLDS = [
-    { _id: '665f00000000000000000a01', manifoldId: 'MF-01', name: 'One', status: 'Active', esp32DeviceId: 'dev-1' },
-    { _id: '665f00000000000000000a02', manifoldId: 'MF-02', name: 'Two', status: 'Active' },
-  ];
-  const api = (url) => {
-    if (/\/api\/manifolds$/.test(url)) return json(200, { manifolds: MANIFOLDS });
-    const id = url.split('/').pop();
-    return json(200, { manifold: MANIFOLDS.find((m) => m._id === id), valves: [], components: [] });
-  };
-
-  test('join on connect, leave + join on switch, re-join after reconnect, disconnect on unmount', async () => {
-    const { default: ScadaPage } = await loadComponent('app/scada/page.tsx', { real: ['@/store/slices/manifoldSlice'], fakes: { '@/lib/socket': FAKE_SOCKET } });
-    const calls = stubFetch(api);
-    const store = configureStore({ reducer: { manifolds: manifoldSlice.default } });
-    fakeSocket.sockets.length = 0;
-    const page = mount(ScadaPage, store);
-    let tree = await page.settle();
-    assert.equal(fakeSocket.sockets.length, 1, 'one socket per visit');
-    const socket = fakeSocket.sockets[0];
-    assert.equal(count(calls, /\/api\/manifolds$/), 1);
-    assert.equal(count(calls, /a01$/), 1, 'first manifold detail loaded once (no duplicate fetch)');
-
-    socket.fire('connect');
-    assert.deepEqual(socket.emits, [['joinManifold', 'MF-01']], 'room = manifold CODE, not the _id');
-
-    const select = findAll(tree, (n) => n.type === 'select')[0];
-    select.props.onChange({ target: { value: MANIFOLDS[1]._id } });
-    tree = await page.settle();
-    assert.deepEqual(socket.emits.slice(1), [['leaveManifold', 'MF-01'], ['joinManifold', 'MF-02']]);
-
-    socket.fire('connect');   // rooms do not survive a reconnect
-    assert.deepEqual(socket.emits.at(-1), ['joinManifold', 'MF-02']);
-
-    // Listeners for the events the backend emits to manifold-{code}.
-    for (const ev of ['manifoldStatus', 'manifoldOnline', 'commandAcknowledged', 'deviceTelemetry']) {
-      assert.ok(socket.handlers.get(ev)?.length, `listens to ${ev}`);
-    }
-    assert.equal(socket.handlers.has('deviceUplink'), false);
-    socket.fire('manifoldOnline', { manifoldId: 'MF-02', isOnline: false, status: 'Offline', timestamp: new Date().toISOString() });
-    assert.equal(store.getState().manifolds.manifolds.find((m) => m.manifoldId === 'MF-02').status, 'Offline');
-    socket.fire('commandAcknowledged', { commandId: 'cmd-1', manifoldId: 'MF-02', timestamp: '2026-01-01T00:00:00.000Z' });
-    assert.deepEqual(store.getState().manifolds.lastCommandAck, { commandId: 'cmd-1', manifoldId: 'MF-02', at: '2026-01-01T00:00:00.000Z' });
-    socket.fire('deviceTelemetry', { deviceId: 'dev-1', manifoldId: 'MF-01', receivedAt: 'x', pt1: 2.5, pt2: null, battery: null, solar: null, tamper: false, rssi: -60, snr: null });
-    assert.equal(store.getState().manifolds.sensorData['dev-1'].pt1, 2.5);
-    socket.fire('manifoldStatus', { manifoldId: 'MF-02' });   // malformed: ignored, no crash
-
-    page.unmount();
-    assert.equal(socket.disconnected, true);
-  });
-
-  test('manifold detail page: socket keyed on the manifold code, no deviceUplink, online/ack listeners', () => {
-    const page = read('frontend/src/app/manifolds/[id]/page.tsx');
-    assert.match(page, /const manifoldCode = selectedManifold\?\.manifoldId \?\? null;/);
-    assert.match(page, /\}, \[dispatch, manifoldId, manifoldCode\]\);/, 'not re-created when the selectedManifold object changes');
-    assert.doesNotMatch(page, /\[dispatch, manifoldId, selectedManifold\]/);
-    assert.doesNotMatch(page, /'deviceUplink'/);
-    assert.match(page, /socket\.on\('manifoldOnline'/);
-    assert.match(page, /onOff=\{\(\) => \{ void sendOff\(\[valve\]\); \}\}/);
-    assert.match(read('frontend/src/components/valves/valveActions.tsx'), /onClick=\{onOff\}\s*\/\/[^\n]*\s*disabled=\{!canControl\}/, 'OFF is always available to a control role, whatever status is shown (N-03)');
-    assert.match(page, /socket\.on\('commandAcknowledged'/);
-    assert.match(page, /socket\.emit\('joinManifold', manifoldCode\)/);
-  });
-});
-
-// ─── P2-4: event names line up across backend and frontend ─────────────────────
 
 describe('P2-4 — Socket.IO event names line up', () => {
   const files = (dir, exts) => {
@@ -223,7 +95,7 @@ describe('P2-4 — Socket.IO event names line up', () => {
   });
 
   test('the audited events are both emitted and listened to; deviceUplink is gone', () => {
-    for (const ev of ['deviceTelemetry', 'manifoldOnline', 'commandAcknowledged', 'networkDeviceStatus', 'controlAck', 'deviceData']) {
+    for (const ev of ['deviceTelemetry', 'networkDeviceStatus', 'controlAck', 'deviceData']) {
       assert.ok(backendEmits.has(ev), `backend emits ${ev}`);
       assert.ok(frontendListens.includes(ev), `a screen listens to ${ev}`);
     }
@@ -258,16 +130,20 @@ describe('P2-4 — console widgets receive the aligned payloads', () => {
     return { h, socket, value };
   };
 
-  test('manifold dashboard: flat deviceTelemetry and manifoldOnline reach the widgets', async () => {
-    const { h, socket, value } = await run({ _id: 'd1', name: 'M', deviceRef: { deviceType: 'manifold', manifoldId: 'MF-01' }, widgets: [widget('pt1', 'pt1'), widget('online', 'online'), widget('status', 'status')], isPublic: false });
-    assert.deepEqual(socket.emits[0], ['joinManifold', 'MF-01']);
-    socket.fire('deviceTelemetry', { deviceId: 'dev-1', manifoldId: 'MF-01', receivedAt: 'x', pt1: 3.5, pt2: null, tamper: false });
+  test('deviceTelemetry: flat and nested payloads reach the widgets', async () => {
+    const { h, socket, value } = await run({ _id: 'd1', name: 'M', deviceRef: { deviceType: 'mqtt', deviceId: 'dev-1' }, widgets: [widget('pt1', 'pt1')], isPublic: false });
+    assert.deepEqual(socket.emits[0], ['joinDevice', 'dev-1']);
+    socket.fire('deviceTelemetry', { deviceId: 'dev-1', receivedAt: 'x', pt1: 3.5, pt2: null, tamper: false });
     assert.equal(value('pt1'), 3.5, 'flat payload (no nested data)');
     socket.fire('deviceTelemetry', { deviceId: 'dev-1', data: { pt1: 4 } });
     assert.equal(value('pt1'), 4, 'legacy nested payload still accepted');
-    socket.fire('manifoldOnline', { manifoldId: 'MF-01', isOnline: false, status: 'Offline' });
-    assert.equal(value('online'), 0);
-    assert.equal(value('status'), 'Offline');
+    h.unmount();
+  });
+
+  test('a dashboard saved for a removed manifold still opens: no room to join, no error', async () => {
+    const { h, socket, value } = await run({ _id: 'd0', name: 'Old', deviceRef: { deviceType: 'manifold', manifoldId: 'MF-01' }, widgets: [widget('pt1', 'pt1')], isPublic: false });
+    assert.deepEqual(socket.emits, []);
+    assert.equal(value('pt1'), undefined);
     h.unmount();
   });
 

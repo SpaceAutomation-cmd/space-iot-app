@@ -16,7 +16,7 @@ import { motion } from 'framer-motion';
 import { RoleBadge } from '@/components/RoleBadge';
 import { UserRole, PagePermission, ALL_ROLES, ALL_PAGES, ROLE_LABELS, PAGE_LABELS, SUBPAGE_DEFINITIONS } from '@/hooks/useRole';
 import {
-  PERMISSION_CATEGORIES, PAGE_CATALOGUE, MODULE_DESCRIPTIONS, SUBPAGE_LABELS, FULL_SCADA_MODULES,
+  PERMISSION_CATEGORIES, PAGE_CATALOGUE, MODULE_DESCRIPTIONS, SUBPAGE_LABELS, FULL_SCADA_MODULES, RETIRED_PERMISSIONS,
   PermissionSelection, togglePageSelection, toggleModuleSelection, setPageModules, roleDefaultSelection, customRoleSelection,
   effectivePages, effectiveSubpages,
 } from '@/lib/modulePermissions';
@@ -102,6 +102,8 @@ function CheckBox({ checked, small = false }: { checked: boolean; small?: boolea
  */
 export type PermissionScope = 'pages' | 'scada';
 
+const isShownPage = (p: string) => !RETIRED_PERMISSIONS.includes(p);
+
 export function CategorizedPermissionGrid({
   role,
   selected,
@@ -141,7 +143,7 @@ export function CategorizedPermissionGrid({
         </p>
       )}
       {PERMISSION_CATEGORIES.map(cat => {
-        const pages = cat.pages.filter(p => (p !== 'super_admin' || canGrantSuperAdmin) && inScope(p));
+        const pages = cat.pages.filter(p => (p !== 'super_admin' || canGrantSuperAdmin) && inScope(p) && !RETIRED_PERMISSIONS.includes(p));
         if (pages.length === 0) return null;
         return (
           <section key={cat.id} aria-labelledby={showHeadings ? `perm-cat-${cat.id}` : undefined} aria-label={showHeadings ? undefined : 'SCADA modules'} className="space-y-1.5">
@@ -155,7 +157,7 @@ export function CategorizedPermissionGrid({
               const page = p as PagePermission;
               const pageOn = selected.includes(page);
               const isLocked = p === 'admin' || p === 'super_admin';
-              const modules = SUBPAGE_DEFINITIONS[p] || [];
+              const modules = (SUBPAGE_DEFINITIONS[p] || []).filter(k => !RETIRED_PERMISSIONS.includes(k));
               const isCollapsed = collapsed.has(p);
               const onCount = modules.filter(k => selectedSubpages.includes(k)).length;
               const info = PAGE_CATALOGUE[p];
@@ -863,7 +865,7 @@ export function EditUserDrawer({
             <>
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-muted-foreground">
-                  {form.permissions.length} of {ALL_PAGES.length} pages · {FULL_SCADA_MODULES.filter(k => form.permissions.includes('scada') && form.subpagePermissions.includes(k)).length} of {FULL_SCADA_MODULES.length} SCADA modules
+                  {form.permissions.filter(isShownPage).length} of {ALL_PAGES.filter(isShownPage).length} pages · {FULL_SCADA_MODULES.filter(k => form.permissions.includes('scada') && form.subpagePermissions.includes(k)).length} of {FULL_SCADA_MODULES.length} SCADA modules
                 </span>
                 <button
                   type="button"

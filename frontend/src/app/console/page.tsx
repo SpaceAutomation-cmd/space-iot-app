@@ -5,7 +5,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import {
-  LayoutGrid, Plus, Radio, Wifi, Activity, Cpu,
+  LayoutGrid, Plus, Radio, Wifi, Cpu,
   Loader2, Clock, LayoutDashboard, Copy, Search, ArrowUpDown,
 } from 'lucide-react';
 import { MainLayout } from '@/components/MainLayout';
@@ -15,19 +15,16 @@ import { RootState, AppDispatch } from '@/store/store';
 import { fetchDashboards, fetchTemplates, duplicateDashboard } from '@/store/slices/consoleSlice';
 import type { ConsoleDashboard, DeviceType } from '@/store/slices/consoleSlice';
 import { CreateDashboardModal } from '@/components/console/CreateDashboardModal';
-import { fetchManifolds } from '@/store/slices/manifoldSlice';
 
 const DEVICE_TYPE_ICONS: Record<DeviceType, React.ElementType> = {
   ttn:      Radio,
   wifi:     Wifi,
-  manifold: Activity,
   mqtt:     Cpu,
 };
 
 const DEVICE_TYPE_COLORS: Record<DeviceType, string> = {
   ttn:      'text-purple-400 bg-purple-500/10 border-purple-500/20',
   wifi:     'text-blue-400   bg-blue-500/10   border-blue-500/20',
-  manifold: 'text-cyan-400   bg-cyan-500/10   border-cyan-500/20',
   mqtt:     'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
 };
 
@@ -107,7 +104,6 @@ export default function ConsolePage() {
   useEffect(() => {
     dispatch(fetchDashboards());
     dispatch(fetchTemplates());
-    dispatch(fetchManifolds({}));
   }, [dispatch]);
 
   const filtered = dashboards

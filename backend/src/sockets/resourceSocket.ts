@@ -1,5 +1,5 @@
 /**
- * Socket.io handlers for legacy resource rooms (devices, network devices, manifolds, TTN apps).
+ * Socket.io handlers for legacy resource rooms (devices, network devices, TTN apps).
  *
  * Every join and every status read is OWNERSHIP-CHECKED, following the controller-room pattern
  * (sockets/controllerSocket.ts): the authenticated user must exist, be active, have a verified
@@ -7,15 +7,12 @@
  * ignored — no error is emitted, so the existence of other users' resources is never revealed.
  *
  * Room names and event payloads are unchanged:
- *   device_{deviceId} · netdev-{networkDeviceId} · manifold-{manifoldId|_id} · ttn-{applicationId}
+ *   device_{deviceId} · netdev-{networkDeviceId} · ttn-{applicationId}
  */
 import mongoose from 'mongoose';
 import { User, requiresEmailVerification } from '../models/User';
 import { Device } from '../models/Device';
 import { NetworkDevice } from '../models/NetworkDevice';
-import { Manifold } from '../models/Manifold';
-import { statusEntry } from '../services/valveCommands';
-import { Valve } from '../models/Valve';
 import { TTNApplication } from '../models/TTNApplication';
 
 export interface ResourceSocketLike {
@@ -56,20 +53,6 @@ export async function authorizeNetworkDeviceRoom(socket: ResourceSocketLike, id:
   return device ? `netdev-${id}` : null;
 }
 
-/**
- * manifold-{ref}: the backend emits to manifold-{manifold.manifoldId} (the device code). Clients
- * may pass that code or the manifold's _id (existing callers do both); the room name stays exactly
- * what the client asked for, so behaviour for authorized users is unchanged.
- */
-export async function authorizeManifoldRoom(socket: ResourceSocketLike, manifoldRef: unknown): Promise<string | null> {
-  if (!isRef(manifoldRef)) return null;
-  const owner = await authorizedUserId(socket);
-  if (!owner) return null;
-  let manifold = await Manifold.findOne({ manifoldId: manifoldRef, owner });
-  if (!manifold && mongoose.isValidObjectId(manifoldRef)) manifold = await Manifold.findOne({ _id: manifoldRef, owner });
-  return manifold ? `manifold-${manifoldRef}` : null;
-}
-
 /** ttn-{applicationId}: TTN application (globally unique id) owned by the user. */
 export async function authorizeTTNApplicationRoom(socket: ResourceSocketLike, applicationId: unknown): Promise<string | null> {
   if (!isRef(applicationId)) return null;
@@ -77,24 +60,6 @@ export async function authorizeTTNApplicationRoom(socket: ResourceSocketLike, ap
   if (!owner) return null;
   const app = await TTNApplication.findOne({ applicationId, owner });
   return app ? `ttn-${applicationId}` : null;
-}
-
-/** Current valve states of an OWNED manifold (by _id), in the existing `manifoldStatus` shape; null otherwise. */
-export async function ownedManifoldStatus(socket: ResourceSocketLike, manifoldId: unknown) {
-  if (!isRef(manifoldId) || !mongoose.isValidObjectId(manifoldId)) return null;
-  const owner = await authorizedUserId(socket);
-  if (!owner) return null;
-  const manifold = await Manifold.findOne({ _id: manifoldId, owner });
-  if (!manifold) return null;
-  const valves = await Valve.find({ manifoldId: manifold._id }).sort({ valveNumber: 1 });
-  return {
-    manifoldId: manifold.manifoldId,
-    valves: (valves as any[]).map((v) => ({
-      ...statusEntry(v),
-      mode: v.operationalData?.mode,
-    })),
-    timestamp: new Date(),
-  };
 }
 
 const joinIfAuthorized = (socket: ResourceSocketLike, authorize: (s: ResourceSocketLike, ref: unknown) => Promise<string | null>) =>
@@ -125,18 +90,11 @@ export function registerResourceSocketHandlers(socket: ResourceSocketLike): void
   socket.on('leaveDevice', leave(socket, 'device_'));
   socket.on('joinNetworkDevice', joinIfAuthorized(socket, authorizeNetworkDeviceRoom));
   socket.on('leaveNetworkDevice', leave(socket, 'netdev-'));
-  socket.on('joinManifold', joinIfAuthorized(socket, authorizeManifoldRoom));
-  socket.on('leaveManifold', leave(socket, 'manifold-'));
   socket.on('joinTTNApplication', joinIfAuthorized(socket, authorizeTTNApplicationRoom));
   socket.on('leaveTTNApplication', leave(socket, 'ttn-'));
   socket.on('requestDeviceStatus', (deviceId: unknown) => {
     ownedDeviceStatus(socket, deviceId)
       .then((status) => { if (status) socket.emit('deviceStatus', status); })
-      .catch(() => undefined);
-  });
-  socket.on('requestManifoldStatus', (manifoldId: unknown) => {
-    ownedManifoldStatus(socket, manifoldId)
-      .then((status) => { if (status) socket.emit('manifoldStatus', status); })
       .catch(() => undefined);
   });
 }

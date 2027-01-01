@@ -10,8 +10,7 @@ const footerLinks = [
     title: 'Platform',
     links: [
       { name: 'Dashboard', href: '/dashboard' },
-      { name: 'SCADA Control', href: '/scada' },
-      { name: 'Operations (OMS)', href: '/oms' },
+      { name: 'SCADA', href: '/scada' },
       { name: 'Devices', href: '/devices' },
     ],
   },

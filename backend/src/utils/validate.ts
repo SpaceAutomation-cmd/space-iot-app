@@ -21,11 +21,10 @@ export const createDashboardSchema = z.object({
   icon:        z.string().max(50).optional(),
   color:       hexColor,
   deviceRef: z.object({
-    deviceType:       z.enum(['ttn', 'wifi', 'manifold', 'mqtt']),
+    deviceType:       z.enum(['ttn', 'wifi', 'mqtt']),
     ttnApplicationId: z.string().max(200).optional(),
     ttnDeviceId:      z.string().max(200).optional(),
     deviceId:         z.string().max(200).optional(),
-    manifoldId:       z.string().max(200).optional(),
     deviceName:       z.string().max(100).optional(),
   }),
   templateId: z.string().max(80).optional(),
@@ -47,15 +46,13 @@ const dataSourceSchema = z.object({
 });
 
 const onPressSchema = z.object({
-  apiType:     z.enum(['mqtt', 'ttn-downlink', 'valve', 'none']),
+  apiType:     z.enum(['mqtt', 'ttn-downlink', 'none']),
   mqttDeviceId: z.string().max(200).optional(),
   pressValue:  z.number().optional(),
   releaseValue: z.number().optional(),
   ttnAppId:    z.string().max(200).optional(),
   ttnDeviceId: z.string().max(200).optional(),
   fPort:       z.number().int().min(1).max(223).optional(),
-  valveId:     z.string().max(200).optional(),
-  valveAction: z.enum(['ON', 'OFF', 'PULSE']).optional(),
 });
 
 export const addWidgetSchema = z.object({

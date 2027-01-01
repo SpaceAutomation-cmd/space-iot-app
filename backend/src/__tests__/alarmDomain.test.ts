@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { Types } from 'mongoose';
 import {
   ALARM_SEVERITIES, ALARM_CODES, ALARM_SOURCE_TYPES, isAlarmSeverity, severityRank, compareSeverityDesc, maxSeverity,
-  fromLegacyValveSeverity, isAlarmCode, alarmCodeDefinition, alarmFingerprint, AlarmFingerprintError,
+  isAlarmCode, alarmCodeDefinition, alarmFingerprint, AlarmFingerprintError,
   reduceAlarm, alarmStatus, isAlarmOpen, AlarmLifecycleState, AlarmAction,
 } from '../services/alarmDomain';
 
@@ -31,11 +31,6 @@ describe('severities', () => {
     assert.equal(maxSeverity('LOW', 'HIGH'), 'HIGH');
     assert.equal(maxSeverity('MEDIUM', 'MEDIUM'), 'MEDIUM');
   });
-  test('legacy valve severities map for reading only (CRITICAL stays CRITICAL)', () => {
-    assert.equal(fromLegacyValveSeverity('CRITICAL'), 'CRITICAL');
-    assert.equal(fromLegacyValveSeverity('WARNING'), 'MEDIUM');
-    assert.equal(fromLegacyValveSeverity('INFO'), 'INFO');
-  });
 });
 
 describe('alarm code registry', () => {
@@ -52,8 +47,8 @@ describe('alarm code registry', () => {
   test('no codes for data sources that do not exist yet; offline is not CRITICAL by default', () => {
     for (const code of Object.keys(ALARM_CODES)) assert.ok(!/PUMP|FLOW|PRESSURE|TANK|BATTERY/.test(code), code);
     assert.notEqual(alarmCodeDefinition('CONTROLLER_OFFLINE').defaultSeverity, 'CRITICAL');
-    assert.ok(isAlarmCode('VALVE_FAULT'));
-    assert.ok(!isAlarmCode('valve_fault'));
+    assert.ok(isAlarmCode('DEVICE_OFFLINE'));
+    assert.ok(!isAlarmCode('device_offline'));
     assert.ok(!isAlarmCode('toString'));
   });
 });
@@ -62,7 +57,7 @@ describe('fingerprint', () => {
   test('deterministic and in owner:sourceType:sourceId:code[:channel] form', () => {
     assert.equal(fp(), fp());
     assert.equal(fp(), `${OWNER_A}:controller:c4g-0123456789abcdef:CONTROLLER_OFFLINE`);
-    assert.equal(fp({ sourceType: 'valve', sourceId: 'v1', code: 'VALVE_FAULT', channel: 'pos2' }), `${OWNER_A}:valve:v1:VALVE_FAULT:POS2`);
+    assert.equal(fp({ sourceType: 'device', sourceId: 'v1', code: 'DEVICE_OFFLINE', channel: 'pos2' }), `${OWNER_A}:device:v1:DEVICE_OFFLINE:POS2`);
   });
   test('owner, source, code and channel each isolate fingerprints', () => {
     const base = fp();
@@ -78,11 +73,11 @@ describe('fingerprint', () => {
     assert.equal(fp({ channel: ' di1 ' }), fp({ channel: 'DI1' }));
     assert.equal(fp({ channel: '' }), fp(), 'empty channel = no channel');
     assert.equal(fp({ channel: null }), fp());
-    assert.notEqual(fp({ sourceType: 'manifold', code: 'MANIFOLD_OFFLINE', sourceId: 'MF-01' }), fp({ sourceType: 'manifold', code: 'MANIFOLD_OFFLINE', sourceId: 'mf-01' }));
+    assert.notEqual(fp({ sourceType: 'device', code: 'DEVICE_OFFLINE', sourceId: 'MF-01' }), fp({ sourceType: 'device', code: 'DEVICE_OFFLINE', sourceId: 'mf-01' }));
   });
   test('delimiters inside a source id cannot collide with another identity', () => {
-    const a = fp({ sourceType: 'manifold', code: 'MANIFOLD_OFFLINE', sourceId: 'a:b' });
-    const b = fp({ sourceType: 'manifold', code: 'MANIFOLD_OFFLINE', sourceId: 'a%3Ab' });
+    const a = fp({ sourceType: 'device', code: 'DEVICE_OFFLINE', sourceId: 'a:b' });
+    const b = fp({ sourceType: 'device', code: 'DEVICE_OFFLINE', sourceId: 'a%3Ab' });
     assert.notEqual(a, b);
     assert.equal(a.split(':').length, 4, 'segment count unaffected by ":" in the id');
     assert.ok(a.includes('a%3Ab'));
@@ -90,7 +85,7 @@ describe('fingerprint', () => {
   test('invalid inputs throw AlarmFingerprintError', () => {
     const bad: Array<Record<string, unknown>> = [
       { owner: 'not-an-id' }, { owner: '' }, { sourceType: 'pump' }, { sourceId: '' }, { sourceId: '   ' },
-      { sourceId: 'x'.repeat(129) }, { code: 'UNKNOWN_CODE' }, { code: 'VALVE_FAULT' } /* wrong source type */,
+      { sourceId: 'x'.repeat(129) }, { code: 'UNKNOWN_CODE' }, { code: 'DEVICE_OFFLINE' } /* wrong source type */,
       { channel: 'DI 1' }, { channel: 'x'.repeat(33) },
     ];
     for (const b of bad) assert.throws(() => fp(b), AlarmFingerprintError, JSON.stringify(b).slice(0, 60));

@@ -129,9 +129,8 @@ describe('role matrix: only View grants access', () => {
 });
 
 describe('dashboard loads only the APIs of pages the user has', () => {
-  test('manifolds with SCADA, network devices with Devices + a protocol module, ESP32 and TTN with their modules', () => {
+  test('network devices with Devices + a protocol module, ESP32 and TTN with their modules', () => {
     const dash = src('../src/hooks/useCommandCenter.ts');
-    assert.match(dash, /\.\.\.\(canScada \? \[mark\('manifolds'\)\(dispatch\(fetchManifolds\(\{ limit: MANIFOLD_LIMIT \}\)\)\)\] : \[\]\)/);
     assert.match(dash, /\.\.\.\(canNetwork \? \[mark\('network'\)\(dispatch\(fetchNetworkDevices\(\)\)\)\] : \[\]\)/);
     assert.match(dash, /\.\.\.\(canLegacy \? \[mark\('legacy'\)\(dispatch\(fetchDevices\(\)\)\)\] : \[\]\)/);
     assert.match(dash, /canDevices \? NETWORK_PROTOCOLS\.filter\(\(p\) => canAccessModule\(`devices\.\$\{p\}`\)\)\.join\(','\) : ''/);

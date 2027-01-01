@@ -84,11 +84,6 @@ describe('manifold config reaches the device (M-07)', () => {
     assert.match(src, /type == "ALARM_CONFIG"/);
     assert.match(src, /type == "AUTO_OFF_TIMER"/);
   });
-  test('valveController publishes MODE / ALARM_CONFIG / AUTO_OFF_TIMER on manifolds/{code}/config at QoS 0, no retain', () => {
-    const src = readRepo('backend/src/controllers/valveController.ts');
-    assert.equal(src.match(/`manifolds\/\$\{manifold\.manifoldId\}\/config`/g)?.length, 3);
-    assert.equal(src.match(/\{ qos: 0, retain: false \}/g)?.length, 3);
-  });
 });
 
 describe('GLT500T EC200U TLS verification default (M-08)', () => {

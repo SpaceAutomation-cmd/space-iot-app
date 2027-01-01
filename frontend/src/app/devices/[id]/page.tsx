@@ -2,8 +2,8 @@
 
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { serverReason } from '@/lib/valveStatus';
-import { AllRelaysOnDialog } from '@/components/valves/valveActions';
+import { serverReason } from '@/lib/serverReason';
+import { AllRelaysOnDialog } from '@/components/controls/ConfirmDialog';
 import { API_ENDPOINTS } from '@/lib/config';
 import { apiFetch } from '@/lib/apiFetch';
 import { createAuthenticatedSocket } from '@/lib/socket';

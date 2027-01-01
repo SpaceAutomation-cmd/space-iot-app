@@ -30,7 +30,7 @@ import { ActivityLog } from '../models/ActivityLog';
 import { signAccessToken } from '../utils/tokens';
 import { controllerService, controllerFeatureFlags } from '../services/controllerService';
 import { createCorsOriginCheck, socketCorsOptions } from '../utils/corsPolicy';
-import { controlAckEvent, deviceDataEvent, deviceTelemetryEvent, manifoldOnlineEvent } from '../utils/realtimeEvents';
+import { controlAckEvent, deviceDataEvent, deviceTelemetryEvent } from '../utils/realtimeEvents';
 import { memoryCollection, installStubs, seed } from './helpers/memoryModel';
 
 const users = memoryCollection();
@@ -311,8 +311,7 @@ describe('P2-4 — realtime event payloads', () => {
   test('deviceTelemetry: numbers only, missing readings null, ESP32 pressure → pt1', () => {
     const e = deviceTelemetryEvent('dev1', { pressure: 4.2, rssi: -71, battery: 'x', tamper: 'yes' }, at);
     assert.deepEqual(e, { deviceId: 'dev1', receivedAt: at.toISOString(), pt1: 4.2, pt2: null, battery: null, solar: null, tamper: false, rssi: -71, snr: null });
-    const m = deviceTelemetryEvent('dev1', { pt1: 1, pt2: 2, pressure: 9, tamper: true, snr: 7.5, solar: Number.NaN }, at, 'MANIFOLD-01');
-    assert.equal(m.manifoldId, 'MANIFOLD-01');
+    const m = deviceTelemetryEvent('dev1', { pt1: 1, pt2: 2, pressure: 9, tamper: true, snr: 7.5, solar: Number.NaN }, at);
     assert.equal(m.pt1, 1, 'pt1 wins over pressure');
     assert.equal(m.pt2, 2);
     assert.equal(m.tamper, true);
@@ -320,9 +319,7 @@ describe('P2-4 — realtime event payloads', () => {
     assert.equal(m.solar, null, 'NaN is not a reading');
   });
 
-  test('manifoldOnline carries the flag and the stored status; controlAck names the device', () => {
-    assert.deepEqual(manifoldOnlineEvent('M-1', true, at), { manifoldId: 'M-1', isOnline: true, status: 'Active', timestamp: at });
-    assert.deepEqual(manifoldOnlineEvent('M-1', false, at), { manifoldId: 'M-1', isOnline: false, status: 'Offline', timestamp: at });
+  test('controlAck names the device', () => {
     assert.deepEqual(controlAckEvent('dev1', { relay: 2, state: true }, at), { deviceId: 'dev1', payload: { relay: 2, state: true }, timestamp: at });
     assert.deepEqual(
       controlAckEvent('dev1', { setpoint: 3 }, at, { commandId: 'c1', status: 'ACKNOWLEDGED' }),
@@ -336,8 +333,6 @@ describe('P2-4 — realtime event payloads', () => {
     assert.equal(server.match(/\.emit\('deviceData'/g)?.length, 1, 'one deviceData event per device message');
     assert.match(server, /\.emit\('deviceData', deviceDataEvent\(/);
     assert.match(server, /\.emit\('deviceTelemetry', deviceTelemetryEvent\(/);
-    assert.match(server, /\.to\(`manifold-\$\{code\}`\)/, 'telemetry also reaches the manifold-{code} room');
-    assert.match(server, /\.emit\('manifoldOnline', manifoldOnlineEvent\(/);
     assert.match(server, /cors: socketCorsOptions\(process\.env, isProduction\)/);
     assert.match(server, /origin: createCorsOriginCheck\(process\.env, isProduction\)/);
     assert.match(server, /app\.get\('\/api\/health', healthHandler\(/);

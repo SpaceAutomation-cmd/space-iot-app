@@ -316,11 +316,11 @@ export const PAGE_CATALOGUE: Readonly<Record<string, { label: string; descriptio
   dashboard:    { label: 'Dashboard',      description: 'Main dashboard overview and live KPIs.' },
   devices:      { label: 'Devices',        description: 'Network device management. Master switch for the protocol tabs below.' },
   console:      { label: 'Console',        description: 'IoT Console dashboards.' },
-  oms:          { label: 'OMS',            description: 'Operations management workspace.' },
+  oms:          { label: 'OMS',            description: 'Not in use: its screen was removed.' },
   tickets:      { label: 'Tickets',        description: 'Ticket management workflow.' },
   documents:    { label: 'Documents',      description: 'Document management.' },
   billing_view: { label: 'Billing',        description: 'Billing & finance.' },
-  scada:        { label: 'SCADA Overview', description: 'Valve & manifold control screen. Master switch: every SCADA module below needs it.' },
+  scada:        { label: 'SCADA Overview', description: 'SCADA home screen. Master switch: every SCADA module below needs it.' },
   reports:      { label: 'Reports',        description: 'Reports & analytics. Master switch for the report tabs below.' },
   admin:        { label: 'Admin Panel',    description: 'Users, roles, teams and system (restricted).' },
   super_admin:  { label: 'Super Admin',    description: 'Super Admin features.' },
@@ -335,9 +335,9 @@ export const MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   'scada.ground_calibration': 'Allow Air Calibration, Wire/Casing/Correction updates, and Factory Reset on assigned Groundwater sites.',
   'reports.controllers':     'Telemetry, alarm and health exports for 4G controllers.',
   'reports.ground_monitoring': 'Groundwater (GLT500T) history: water level, temperature and sensor status exports (CSV, Excel, PDF).',
-  'reports.pump':            'Pump reports tab.',
-  'reports.electrical':      'Electrical reports tab.',
-  'reports.oms':             'OMS maintenance reports tab.',
+  'reports.pump':            'Not in use: its report tab was removed.',
+  'reports.electrical':      'Not in use: its report tab was removed.',
+  'reports.oms':             'Not in use: its report tab was removed.',
   'reports.rssi':            'RSSI / TTN signal reports tab.',
   'devices.lorawan':         'LoRaWAN devices tab.',
   'devices.wifi':            'Wi-Fi devices tab.',
@@ -351,6 +351,12 @@ export const MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   'admin.infrastructure':    'Infrastructure section.',
   'admin.activity':          'Activity log section.',
 };
+
+/**
+ * Keys whose screens no longer exist. They stay in the shared catalogue, because stored users and roles
+ * may hold them and the API refuses unknown keys; the Admin Panel does not show them.
+ */
+export const RETIRED_PERMISSIONS: readonly string[] = ['oms', 'reports.pump', 'reports.electrical', 'reports.oms'];
 
 export interface PermissionCategory {
   id: 'core' | 'scada' | 'reports' | 'management';

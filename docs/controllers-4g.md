@@ -626,7 +626,7 @@ packet**, in engineering units (the same linear scaling the UI shows; volts when
   `alarms` collection. Writes happen only on transitions, never per packet.
 - **Roles:** changing alarm rules needs engineer / admin / super_admin (`ALARM_CONFIG_FORBIDDEN`
   otherwise; other control roles may still edit names and units). Acknowledge / resolve need a
-  control role, like valve alarms. Listing is owner-scoped for every role.
+  control role. Listing is owner-scoped for every role.
 - **API:** `GET /api/controllers/alarms?deviceId&severity&status&from&to&limit` (status: `open`
   default, `active`, `unacknowledged`, `history`, `all` or lifecycle values);
   `POST /api/controllers/alarms/:alarmId/acknowledge` and `/resolve` (`{ note? }`; resolve returns

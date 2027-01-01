@@ -25,7 +25,7 @@ import { bulkImportLimiter, pendingDecisionLimiter } from '../middleware/rateLim
  * (/api/controllers/bootstrap) is mounted separately in server.ts and is not affected.
  * Viewing: authenticated owner (any role). Registration, registration edits, commands and
  * credential rotation: owner + CONTROL_ROLE. Alarms (Phase 2A): list = own controllers, any role;
- * acknowledge / resolve = owner + CONTROL_ROLE (same as valve alarms); changing alarm limits in
+ * acknowledge / resolve = owner + CONTROL_ROLE; changing alarm limits in
  * PUT /:id/channels additionally needs engineer / admin / super_admin. Deletion: admin / super_admin only, any owner
  * (DELETE /:id; the legacy DELETE /api/network-devices/:id applies the same rule to controllers).
  */

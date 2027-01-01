@@ -7,7 +7,8 @@ import { apiFetch } from '@/lib/apiFetch';
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export type WidgetType = 'gauge' | 'value' | 'chart' | 'button' | 'switch' | 'slider' | 'led' | 'terminal' | 'bar-chart' | 'stat' | 'progress' | 'map' | 'relay-grid' | 'input-status' | 'pressure-gauge';
-export type DeviceType = 'ttn' | 'wifi' | 'manifold' | 'mqtt';
+export type DeviceType = 'ttn' | 'wifi' | 'mqtt';
+/** 'valve' only occurs in widgets saved before the manifold feature was removed; it cannot be chosen any more. */
 export type ApiType = 'mqtt' | 'ttn-downlink' | 'valve' | 'none';
 
 export interface WidgetDataSource {
@@ -31,8 +32,6 @@ export interface WidgetOnPress {
   ttnAppId?: string;
   ttnDeviceId?: string;
   fPort?: number;
-  valveId?: string;
-  valveAction?: 'ON' | 'OFF' | 'PULSE';
 }
 
 export interface ConsoleWidget {
@@ -64,7 +63,6 @@ export interface DeviceRef {
   ttnApplicationId?: string;
   ttnDeviceId?: string;
   deviceId?: string;
-  manifoldId?: string;
   deviceName?: string;
 }
 

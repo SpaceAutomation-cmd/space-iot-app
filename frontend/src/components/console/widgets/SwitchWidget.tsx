@@ -7,8 +7,6 @@ import type { ConsoleWidget, WidgetLiveValue } from '@/store/slices/consoleSlice
 import { sendWidgetControl } from './shared/sendControl';
 import { useCanControlEquipment } from '@/hooks/useCanControlEquipment';
 import { CONTROL_DENIED_HINT } from '@/lib/equipmentControl';
-import { ValveOnDialog } from '@/components/valves/valveActions';
-import { VALVE_DISPLAY_LABEL } from '@/lib/valveStatus';
 
 interface Props {
   widget: ConsoleWidget;
@@ -26,19 +24,13 @@ export function SwitchWidget({ widget, liveValue, isEditMode }: Props) {
   const [error, setError] = useState<string | null>(null);
   const color = widget.color || '#22c55e';
 
-  const isValve = widget.onPress?.apiType === 'valve';
-  const notConfirmed = raw === VALVE_DISPLAY_LABEL.NOT_CONFIRMED;
-  const [askTime, setAskTime] = useState(false);
-
   const showError = (msg: string) => {
     setError(msg);
     setTimeout(() => setError(null), 4000);
   };
 
   const handleChange = async (checked: boolean) => {
-    if (isEditMode || viewOnly || (pending && !(isValve && !checked))) return;
-    // A valve ON asks for a time first. A widget set to OFF never switches ON.
-    if (isValve && checked && widget.onPress?.valveAction !== 'OFF') { setAskTime(true); return; }
+    if (isEditMode || viewOnly || pending) return;
     setPending(true);
     try {
       const pressVal = checked
@@ -75,19 +67,8 @@ export function SwitchWidget({ widget, liveValue, isEditMode }: Props) {
         <p className="text-xs text-muted-foreground text-center truncate w-full">{widget.label}</p>
       )}
       <p className="text-[10px]" style={{ color: isOn ? color : 'rgba(255,255,255,0.3)' }}>
-        {notConfirmed ? VALVE_DISPLAY_LABEL.NOT_CONFIRMED : isOn ? 'ON' : 'OFF'}
+        {isOn ? 'ON' : 'OFF'}
       </p>
-      {/* The switch may show OFF while the valve is ON: OFF must stay reachable. */}
-      {isValve && !isOn && !viewOnly && !isEditMode && (
-        <button type="button" onClick={() => { void handleChange(false); }} className="text-[10px] px-2 py-0.5 rounded border border-border/50 hover:bg-muted/40">Send OFF</button>
-      )}
-      {askTime && (
-        <ValveOnDialog
-          names={[widget.label || 'this valve']}
-          onConfirm={(durationSec) => sendWidgetControl(widget, 1, { action: 'ON', durationSec })}
-          onClose={() => setAskTime(false)}
-        />
-      )}
       {error && (
         <div className="flex items-center gap-1 text-[10px] text-red-400 w-full px-1">
           <AlertCircle className="h-3 w-3 shrink-0" />

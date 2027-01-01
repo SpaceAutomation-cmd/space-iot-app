@@ -8,7 +8,6 @@
  *   ESP32 SCADA board         AddEspWizard            /api/devices (pair / claim)     devices.esp32
  *   4G I/O controller         RegisterControllerModal POST /api/controllers           scada page + scada.controllers + control role
  *   Groundwater site          GroundSitesManagerDialog /api/ground-monitoring/sites  scada page + scada.ground_monitoring + site-manager role
- *   Valve manifold            /manifolds/create        POST /api/manifolds            (the Devices page opens the manifolds API)
  * The backend enforces every one of these again (page / module guards, role middleware, ownership).
  *
  * Deletion: what the backend allows, with the consequence spelled out for the confirmation dialog.
@@ -17,8 +16,8 @@
 import { canDeleteControllers, canManageControllers } from './controllerRegistry';
 import { canManageGroundSites } from './groundSites';
 
-export type RegisterKind = 'wifi' | 'gsm' | 'bluetooth' | 'lorawan' | 'esp32' | 'controller' | 'ground_site' | 'manifold';
-export type RegisterFlow = 'network' | 'ttn' | 'esp32' | 'controller' | 'ground' | 'link';
+export type RegisterKind = 'wifi' | 'gsm' | 'bluetooth' | 'lorawan' | 'esp32' | 'controller' | 'ground_site';
+export type RegisterFlow = 'network' | 'ttn' | 'esp32' | 'controller' | 'ground';
 
 export interface RegisterOption {
   kind: RegisterKind;
@@ -29,7 +28,7 @@ export interface RegisterOption {
   /** false = shown but not selectable (e.g. no TTN application yet); `reason` says why. */
   available: boolean;
   reason: string | null;
-  /** For `link` flows, and for unavailable options that have a fix elsewhere. */
+  /** Set for unavailable options that have a fix elsewhere. */
   href: string | null;
 }
 
@@ -68,9 +67,6 @@ export function registrationOptions(a: HubAccess): RegisterOption[] {
   }
   if (a.hasPage('scada') && a.hasModule('scada.ground_monitoring') && canManageGroundSites(a.role)) {
     out.push({ kind: 'ground_site', label: 'Groundwater site', desc: 'Well with a GLT500T level sensor (site id, location, owner)', group: 'SCADA & field assets', flow: 'ground', available: true, reason: null, href: null });
-  }
-  if (devices) {
-    out.push({ kind: 'manifold', label: 'Valve manifold', desc: 'Manifold with its valves (opens the manifold builder)', group: 'SCADA & field assets', flow: 'link', available: true, reason: null, href: '/manifolds/create' });
   }
   return out;
 }

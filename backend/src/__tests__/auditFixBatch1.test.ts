@@ -241,7 +241,7 @@ describe('M5: GSM payload validation', () => {
 
   test('server.ts validates GSM messages before the database write and the broadcast', () => {
     const server = readRepo('backend/src/server.ts');
-    const branch = server.slice(server.indexOf("} else if (prefix === 'gsm') {"), server.indexOf("} else if (prefix === 'manifolds') {"));
+    const branch = server.slice(server.indexOf("} else if (prefix === 'gsm') {"), server.indexOf("console.error('Error processing MQTT message:'"));
     const parseAt = branch.indexOf('parseGsmMessage(topic, message)');
     assert.ok(parseAt > 0);
     assert.ok(parseAt < branch.indexOf('findOneAndUpdate'), 'validated before the DB write');

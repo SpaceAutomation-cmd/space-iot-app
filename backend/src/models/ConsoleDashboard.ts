@@ -21,6 +21,8 @@ const dataSourceSchema = new mongoose.Schema({
   transformValue: { type: Number },
 }, { _id: false });
 
+// 'valve' and 'manifold' stay in the enums (with their id fields) only so that dashboards saved before
+// the manifold feature was removed still load and save; the API accepts neither for new ones.
 const widgetSchema = new mongoose.Schema({
   widgetId:         { type: String, required: true },
   type:             { type: String, required: true, enum: ['gauge','value','chart','button','switch','slider','led','terminal','bar-chart','stat','progress','map'] },
